@@ -33,7 +33,7 @@ import sys
 import tempfile
 
 WIX_VERSION = "4.0.6"
-PRODUCT_NAME = "OBS-Studio-Rust BETA"
+PRODUCT_NAME = "DROBS"
 EXECUTABLE = Path("bin/64bit/obs64.exe")
 TIMESTAMP_URL = "http://timestamp.digicert.com"
 

@@ -173,7 +173,7 @@ cache = "machine"
 
 # -- Allowlists ---------------------------------------------------------------
 [allow]
-workflows = { "ci.yml" = ["workflow_dispatch", "pull_request", "merge_group"], "cache-probe.yml" = ["workflow_dispatch"], "ci-pre.yml" = ["workflow_call"], "push.yaml" = ["push"], "build-project.yaml" = ["workflow_call"], "analyze-project.yaml" = ["workflow_call"], "ai-rebase.yaml" = ["schedule", "workflow_dispatch", "workflow_run"], "check-format.yaml" = ["workflow_call"], "sign-windows.yaml" = ["workflow_call"], "appimage.yaml" = ["push", "workflow_call", "workflow_dispatch"], "claim-bot.yaml" = ["issue_comment", "pull_request", "schedule", "workflow_dispatch"], "dispatch.yaml" = ["workflow_dispatch"], "leaderboard.yml" = ["schedule", "workflow_dispatch"], "publish.yaml" = ["release"], "release-rust.yaml" = ["schedule", "workflow_dispatch"], "release-hygiene.yaml" = ["schedule", "workflow_dispatch"], "sanitizers.yaml" = ["workflow_call", "workflow_dispatch", "schedule"], "apt-seed.yaml" = ["workflow_dispatch", "schedule"], "apt-seed-request.yaml" = ["pull_request"], "apt-updates.yaml" = ["schedule", "workflow_dispatch"], "pool-signal-canary.yaml" = ["schedule", "workflow_dispatch", "push"], "s3-cache-canary.yaml" = ["schedule", "workflow_dispatch"], "scheduled.yaml" = ["workflow_dispatch", "schedule"], "welcome.yaml" = ["issues", "pull_request_target"], "vcam-audio-hardware.yaml" = ["workflow_dispatch", "schedule"] }
+workflows = { "ci.yml" = ["workflow_dispatch", "pull_request", "merge_group"], "cache-probe.yml" = ["workflow_dispatch"], "ci-pre.yml" = ["workflow_call"], "push.yaml" = ["push"], "build-project.yaml" = ["workflow_call"], "analyze-project.yaml" = ["workflow_call"], "ai-rebase.yaml" = ["schedule", "workflow_dispatch", "workflow_run"], "check-format.yaml" = ["workflow_call"], "sign-windows.yaml" = ["workflow_call"], "appimage.yaml" = ["push", "workflow_call", "workflow_dispatch"], "claim-bot.yaml" = ["issue_comment", "pull_request", "schedule", "workflow_dispatch"], "dispatch.yaml" = ["workflow_dispatch"], "leaderboard.yml" = ["schedule", "workflow_dispatch"], "publish.yaml" = ["release"], "release-rust.yaml" = ["schedule", "workflow_dispatch"], "release-hygiene.yaml" = ["schedule", "workflow_dispatch"], "sanitizers.yaml" = ["workflow_call", "workflow_dispatch", "schedule"], "apt-seed.yaml" = ["workflow_dispatch", "schedule"], "apt-seed-request.yaml" = ["pull_request"], "apt-updates.yaml" = ["schedule", "workflow_dispatch"], "pool-signal-canary.yaml" = ["schedule", "workflow_dispatch", "push"], "s3-cache-canary.yaml" = ["schedule", "workflow_dispatch"], "scheduled.yaml" = ["workflow_dispatch", "schedule"], "welcome.yaml" = ["issues", "pull_request_target"], "vcam-audio-hardware.yaml" = ["workflow_dispatch", "schedule"], "drobs-windows.yaml" = ["push", "pull_request", "workflow_dispatch"] }
 actions = [
   "actions/attest", "actions/cache", "actions/checkout", "actions/download-artifact", "actions/upload-artifact",
   "andriivitiv/setup-steamcmd", "andriivitiv/steam-totp", "astral-sh/setup-uv", "cloudflare/wrangler-action",
@@ -338,6 +338,12 @@ rule = "GEN-002"
 path = ".github/workflows/sign-windows.yaml"
 reason = "Non-Linux jobs are gated by check-event outputs (ci/ci_scope.py), not the ci-lint plan."
 issue = "https://github.com/obs-rust/obs-studio/issues/962"
+expires = "2027-04-15"
+[[exceptions]]
+rule = "GEN-002"
+path = ".github/workflows/drobs-windows.yaml"
+reason = "DROBS ships Windows x64 only; this workflow builds that app on a hosted Windows runner for every change so it can be downloaded and tested."
+issue = "https://github.com/indicouchcoding/DRO-BS/pull/1"
 expires = "2027-04-15"
 
 # GEN-005: Upstream OBS build/packaging scripts (zsh, PowerShell, shell); porting CI logic to Python is tracked in #962.

@@ -1,0 +1,81 @@
+name: DROBS Windows build
+
+# Builds the DROBS Windows x64 portable ZIP and MSI installer on a
+# GitHub-hosted runner and uploads both as workflow artifacts to download and
+# test. No secrets, signing or shared caches: this runs as-is on the fork.
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: drobs-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-x64:
+    name: Windows x64 🪟
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      # The fork has no tags; the OBS base version CMake reports to plugins
+      # comes from upstream's release tags.
+      - name: Fetch upstream version tags 🏷️
+        run: git fetch --no-recurse-submodules --tags https://github.com/obs-rust/obs-studio
+
+      - name: Set Up soldr 🦀
+        uses: zackees/setup-soldr@4e3a44497eb88880af87296957204db23452c2fe
+        with:
+          job-status: ${{ job.status }}
+          version: 0.9.61
+          build-cache: false
+          prebuild-deps-flags: --release
+          save-cache-remote: ${{ github.ref == 'refs/heads/master' }}
+          shims: true
+
+      - name: Build DROBS 🧱
+        uses: ./.github/actions/build-obs
+        with:
+          target: x64
+          config: RelWithDebInfo
+
+      - name: Package DROBS ZIP 📀
+        uses: ./.github/actions/package-obs
+        with:
+          target: x64
+          config: RelWithDebInfo
+          package: true
+
+      - name: Build DROBS MSI installer 📦
+        run: |
+          uv run --no-project ci/windows_msi.py build --build-dir build_x64 --config RelWithDebInfo
+          if ( $LASTEXITCODE -ne 0 ) { exit $LASTEXITCODE }
+
+      - name: Upload DROBS ZIP 📡
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: DROBS-windows-x64-zip-${{ github.sha }}
+          path: build_x64/obs-studio-*-windows-x64.zip
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Upload DROBS MSI 📡
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: DROBS-windows-x64-installer-${{ github.sha }}
+          path: build_x64/*.msi
+          retention-days: 14
+          if-no-files-found: error
