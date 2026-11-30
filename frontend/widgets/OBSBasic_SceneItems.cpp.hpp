@@ -175,9 +175,32 @@ void OBSBasic::RefreshSources(OBSScene scene)
 	SaveProject();
 }
 
+/* DROBS: a browser source runs only while it is showing (program, preview or
+ * a projector) unless the user chose otherwise on that source. Every browser
+ * source is a Chromium renderer of 100-250 MB, and scenes that are not on
+ * screen would otherwise keep all of theirs running. */
+static void ApplyLeanBrowserDefault(obs_source_t *source)
+{
+	const char *id = obs_source_get_unversioned_id(source);
+	if (!id || strcmp(id, "browser_source") != 0) {
+		return;
+	}
+
+	OBSDataAutoRelease settings = obs_source_get_settings(source);
+	if (!settings || obs_data_has_user_value(settings, "shutdown")) {
+		return;
+	}
+
+	OBSDataAutoRelease update = obs_data_create();
+	obs_data_set_bool(update, "shutdown", true);
+	obs_source_update(source, update);
+}
+
 void OBSBasic::SourceCreated(void *data, calldata_t *params)
 {
 	OBSSource source = (obs_source_t *)calldata_ptr(params, "source");
+
+	ApplyLeanBrowserDefault(source);
 
 	if (obs_scene_from_source(source) != NULL) {
 		QMetaObject::invokeMethod(static_cast<OBSBasic *>(data), &OBSBasic::AddScene, WaitConnection(), source);

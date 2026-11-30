@@ -1225,6 +1225,9 @@ static void GetDShowDefaults(obs_data_t *settings)
 	obs_data_set_default_int(settings, AUDIO_OUTPUT_MODE, (int)AudioMode::Capture);
 	obs_data_set_default_bool(settings, AUTOROTATION, true);
 	obs_data_set_default_bool(settings, HW_DECODE, false);
+	/* DROBS: a camera that is not on screen releases the device and stops
+	 * decoding, so hidden or off-scene webcams cost nothing on older PCs. */
+	obs_data_set_default_bool(settings, DEACTIVATE_WNS, true);
 }
 
 struct Resolution {
