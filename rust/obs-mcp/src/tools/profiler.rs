@@ -35,7 +35,7 @@ pub struct ProfilerStatus {
     pub seconds_left: Option<u64>,
 }
 
-/// One plugin's values over a run, CPU time in nanoseconds.
+/// One plugin's values over a run, times in nanoseconds.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProfilerPlugin {
     /// The module's `mod_name`, or `core`.
@@ -44,13 +44,54 @@ pub struct ProfilerPlugin {
     pub render_avg_ns: u64,
     /// The highest such value of one frame.
     pub render_max_ns: u64,
+    /// GPU self time per frame (#5957), over the frames with a GPU value;
+    /// absent when the run had none (no GPU timing, or a renderer without
+    /// GPU timers).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_render_avg_ns: Option<u64>,
+    /// The highest such value of one frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_render_max_ns: Option<u64>,
     /// Tick time per frame.
     pub tick_avg_ns: u64,
     /// Frames in which one of its sources was over one frame interval.
     pub late_frames: u64,
+    /// The highest frame queue of its async video sources (#5992); absent
+    /// without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_max: Option<u64>,
+    /// Frames pacing dropped from those queues.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dropped_frames: Option<u64>,
+    /// Frames those sources output into a full queue (30 queued).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused_frames: Option<u64>,
+    /// The most audio buffered in one frame by one of its sources with audio,
+    /// in ns (#5996); the audio fields are absent without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_queued_max_ns: Option<u64>,
+    /// Audio buffering libobs added because of its sources, in ns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_buffering_added_ns: Option<u64>,
+    /// Audio its sources dropped, in ns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_dropped_ns: Option<u64>,
+    /// Times libobs restarted the audio of its sources.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_restarts: Option<u64>,
+    /// Time in its audio filters' `filter_audio` per frame, in ns (#6015);
+    /// the audio filter fields are absent without an audio filter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_filter_ns: Option<u64>,
+    /// The slowest `filter_audio` call of its filters, in ns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_filter_max_ns: Option<u64>,
+    /// The `filter_audio` calls of its filters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_filter_calls: Option<u64>,
 }
 
-/// One source's values over a run, CPU time in nanoseconds.
+/// One source's values over a run, times in nanoseconds.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProfilerSource {
     /// The name at its first profiled tick.
@@ -61,10 +102,63 @@ pub struct ProfilerSource {
     pub render_avg_ns: u64,
     /// The highest such value of one frame.
     pub render_max_ns: u64,
+    /// GPU self time per frame (#5957), over the frames with a GPU value;
+    /// absent when the run had none (no GPU timing, or a renderer without
+    /// GPU timers).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_render_avg_ns: Option<u64>,
+    /// The highest such value of one frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_render_max_ns: Option<u64>,
     /// Tick time per frame.
     pub tick_avg_ns: u64,
     /// Frames in which it was over one frame interval.
     pub late_frames: u64,
+    /// Frames queued per frame, in thousandths (#5992); the frame queue
+    /// fields are absent for a source that is not async video.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_avg_milli: Option<u64>,
+    /// The most frames queued in one frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_max: Option<u64>,
+    /// Frames pacing dropped from the queue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dropped_frames: Option<u64>,
+    /// Frames output into a full queue (30 queued).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused_frames: Option<u64>,
+    /// Frames output per second, in thousandths.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_fps_milli: Option<u64>,
+    /// Frames drawn per second, in thousandths.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rendered_fps_milli: Option<u64>,
+    /// Audio buffered per frame, in ns (#5996); the audio fields are absent
+    /// for a source without audio.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_queued_avg_ns: Option<u64>,
+    /// The most audio buffered in one frame, in ns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_queued_max_ns: Option<u64>,
+    /// Audio buffering libobs added because of this source, in ns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_buffering_added_ns: Option<u64>,
+    /// Audio this source dropped, in ns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_dropped_ns: Option<u64>,
+    /// Times libobs restarted this source's audio.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_restarts: Option<u64>,
+    /// Time in its `filter_audio` per frame, in ns (#6015); the audio filter
+    /// fields are absent for a source that is not an audio filter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_filter_ns: Option<u64>,
+    /// The slowest `filter_audio` call, in ns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_filter_max_ns: Option<u64>,
+    /// The `filter_audio` calls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_filter_calls: Option<u64>,
     /// The source was removed during the run.
     pub removed: bool,
 }

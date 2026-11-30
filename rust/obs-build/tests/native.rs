@@ -73,10 +73,16 @@ mod canonical_source_configurable_swap_is_registered;
 mod canonical_source_convert_render_swap_is_registered;
 #[path = "native/registration/canonical_source_copy_filters_swap_is_registered.rs"]
 mod canonical_source_copy_filters_swap_is_registered;
+#[path = "native/registration/canonical_source_create_internal_swap_is_registered.rs"]
+mod canonical_source_create_internal_swap_is_registered;
 #[path = "native/registration/canonical_source_default_render_swap_is_registered.rs"]
 mod canonical_source_default_render_swap_is_registered;
 #[path = "native/registration/canonical_source_defaults_swap_is_registered.rs"]
 mod canonical_source_defaults_swap_is_registered;
+#[path = "native/registration/canonical_source_destroy_defer_swap_is_registered.rs"]
+mod canonical_source_destroy_defer_swap_is_registered;
+#[path = "native/registration/canonical_source_destroy_swap_is_registered.rs"]
+mod canonical_source_destroy_swap_is_registered;
 #[path = "native/registration/canonical_source_draw_swap_is_registered.rs"]
 mod canonical_source_draw_swap_is_registered;
 #[path = "native/registration/canonical_source_duplicate_entry_swap_is_registered.rs"]
@@ -105,6 +111,12 @@ mod canonical_source_frame_wrappers_swap_is_registered;
 mod canonical_source_get_release_frame_swap_is_registered;
 #[path = "native/registration/canonical_source_get_weak_swap_is_registered.rs"]
 mod canonical_source_get_weak_swap_is_registered;
+#[path = "native/registration/canonical_source_info_versioned_swap_is_registered.rs"]
+mod canonical_source_info_versioned_swap_is_registered;
+#[path = "native/registration/canonical_source_init_finalize_swap_is_registered.rs"]
+mod canonical_source_init_finalize_swap_is_registered;
+#[path = "native/registration/canonical_source_init_swap_is_registered.rs"]
+mod canonical_source_init_swap_is_registered;
 #[path = "native/registration/canonical_source_last_async_ts_swap_is_registered.rs"]
 mod canonical_source_last_async_ts_swap_is_registered;
 #[path = "native/registration/canonical_source_media_actions_swap_is_registered.rs"]
@@ -123,12 +135,16 @@ mod canonical_source_output_cea708_swap_is_registered;
 mod canonical_source_output_flags_swap_is_registered;
 #[path = "native/registration/canonical_source_output_video_internal_swap_is_registered.rs"]
 mod canonical_source_output_video_internal_swap_is_registered;
+#[path = "native/registration/canonical_source_owners_swap_is_registered.rs"]
+mod canonical_source_owners_swap_is_registered;
 #[path = "native/registration/canonical_source_preload_video_internal_swap_is_registered.rs"]
 mod canonical_source_preload_video_internal_swap_is_registered;
 #[path = "native/registration/canonical_source_process_filter_begin_swap_is_registered.rs"]
 mod canonical_source_process_filter_begin_swap_is_registered;
 #[path = "native/registration/canonical_source_process_filter_end_swap_is_registered.rs"]
 mod canonical_source_process_filter_end_swap_is_registered;
+#[path = "native/registration/canonical_source_public_constructors_swap_is_registered.rs"]
+mod canonical_source_public_constructors_swap_is_registered;
 #[path = "native/registration/canonical_source_push_to_enable_signal_swap_is_registered.rs"]
 mod canonical_source_push_to_enable_signal_swap_is_registered;
 #[path = "native/registration/canonical_source_refs_swap_is_registered.rs"]
@@ -137,6 +153,8 @@ mod canonical_source_refs_swap_is_registered;
 mod canonical_source_remove_swap_is_registered;
 #[path = "native/registration/canonical_source_removed_swap_is_registered.rs"]
 mod canonical_source_removed_swap_is_registered;
+#[path = "native/registration/canonical_source_reorder_filter_targets_swap_is_registered.rs"]
+mod canonical_source_reorder_filter_targets_swap_is_registered;
 #[path = "native/registration/canonical_source_replace_missing_file_swap_is_registered.rs"]
 mod canonical_source_replace_missing_file_swap_is_registered;
 #[path = "native/registration/canonical_source_restore_filters_swap_is_registered.rs"]

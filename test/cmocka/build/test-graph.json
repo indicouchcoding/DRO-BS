@@ -10065,6 +10065,12 @@
       "sources": [
         "test/cmocka/test_nsgif_decode.c"
       ],
+      "compile_options": [
+        {
+          "name": "/O1",
+          "requires": "MSVC"
+        }
+      ],
       "includes": [
         "libobs"
       ],
@@ -10076,6 +10082,12 @@
       ]
     },
     "test_nsgif_decode_rust": {
+      "compile_options": [
+        {
+          "name": "/O1",
+          "requires": "MSVC"
+        }
+      ],
       "sources": [
         "test/cmocka/test_nsgif_decode.c",
         "libobs/graphics/effect-parser-lifecycle-adapter.c.h",
@@ -18022,6 +18034,21 @@
         "OBS::native-test-cmocka"
       ]
     },
+    "test_source_create_internal_state": {
+      "sources": [
+        "test/cmocka/test_source_create_internal_state.c"
+      ],
+      "libraries": [
+        "OBS::libobs",
+        "OBS::caption",
+        "Uthash::Uthash",
+        "OBS::native-test-cmocka",
+        {
+          "name": "OBS::w32-pthreads",
+          "requires": "OS_WINDOWS"
+        }
+      ]
+    },
     "test_source_create_state": {
       "sources": [
         "test/cmocka/test_source_create_state.c"
@@ -18120,6 +18147,36 @@
         "OBS::native-test-cmocka"
       ],
       "sanitizers": "address,undefined"
+    },
+    "test_source_destroy_defer_state": {
+      "sources": [
+        "test/cmocka/test_source_destroy_defer_state.c"
+      ],
+      "libraries": [
+        "OBS::libobs",
+        "OBS::caption",
+        "Uthash::Uthash",
+        "OBS::native-test-cmocka",
+        {
+          "name": "OBS::w32-pthreads",
+          "requires": "OS_WINDOWS"
+        }
+      ]
+    },
+    "test_source_destroy_state": {
+      "sources": [
+        "test/cmocka/test_source_destroy_state.c"
+      ],
+      "libraries": [
+        "OBS::libobs",
+        "OBS::caption",
+        "Uthash::Uthash",
+        "OBS::native-test-cmocka",
+        {
+          "name": "OBS::w32-pthreads",
+          "requires": "OS_WINDOWS"
+        }
+      ]
     },
     "test_source_draw": {
       "sources": [
@@ -18443,6 +18500,12 @@
       "sources": [
         "test/cmocka/test_source_filter_set_order.c"
       ],
+      "compile_options": [
+        {
+          "name": "/O1",
+          "requires": "MSVC"
+        }
+      ],
       "libraries": [
         "OBS::libobs",
         "OBS::caption",
@@ -18653,6 +18716,21 @@
         }
       ]
     },
+    "test_source_info_versioned": {
+      "sources": [
+        "test/cmocka/test_source_info_versioned.c"
+      ],
+      "libraries": [
+        "OBS::libobs",
+        "OBS::caption",
+        "Uthash::Uthash",
+        "OBS::native-test-cmocka",
+        {
+          "name": "OBS::w32-pthreads",
+          "requires": "OS_WINDOWS"
+        }
+      ]
+    },
     "test_source_init_context": {
       "sources": [
         "test/cmocka/test_source_init_context.c"
@@ -18714,6 +18792,36 @@
         "Uthash::Uthash"
       ],
       "requires": "HAVE_LIBOBS_RUST_STATIC"
+    },
+    "test_source_init_finalize_state": {
+      "sources": [
+        "test/cmocka/test_source_init_finalize_state.c"
+      ],
+      "libraries": [
+        "OBS::libobs",
+        "OBS::caption",
+        "Uthash::Uthash",
+        "OBS::native-test-cmocka",
+        {
+          "name": "OBS::w32-pthreads",
+          "requires": "OS_WINDOWS"
+        }
+      ]
+    },
+    "test_source_init_state": {
+      "sources": [
+        "test/cmocka/test_source_init_state.c"
+      ],
+      "libraries": [
+        "OBS::libobs",
+        "OBS::caption",
+        "Uthash::Uthash",
+        "OBS::native-test-cmocka",
+        {
+          "name": "OBS::w32-pthreads",
+          "requires": "OS_WINDOWS"
+        }
+      ]
     },
     "test_source_label_destroy": {
       "sources": [
@@ -19187,6 +19295,21 @@
         }
       ]
     },
+    "test_source_owner_registry": {
+      "sources": [
+        "test/cmocka/test_source_owner_registry.c"
+      ],
+      "libraries": [
+        "OBS::libobs",
+        "OBS::caption",
+        "Uthash::Uthash",
+        "OBS::native-test-cmocka",
+        {
+          "name": "OBS::w32-pthreads",
+          "requires": "OS_WINDOWS"
+        }
+      ]
+    },
     "test_source_preload_video_internal": {
       "sources": [
         "test/cmocka/test_source_preload_video_internal.c"
@@ -19355,15 +19478,6 @@
       },
       "watch_inputs": [
         "libobs/data"
-      ]
-    },
-    "test_source_profiler_settings": {
-      "sources": [
-        "frontend/tests/test_source_profiler_settings.cpp"
-      ],
-      "requires": "HAVE_FRONTEND_PLAIN_TEST_OWNER",
-      "watch_inputs": [
-        "frontend/utility/SourceProfilerSettings.hpp"
       ]
     },
     "test_source_profiler_totals": {
@@ -19655,6 +19769,21 @@
         "FFmpeg::avutil"
       ],
       "requires": "HAVE_LIBOBS_RUST_STATIC"
+    },
+    "test_source_reorder_filter_targets": {
+      "sources": [
+        "test/cmocka/test_source_reorder_filter_targets.c"
+      ],
+      "libraries": [
+        "OBS::libobs",
+        "OBS::caption",
+        "Uthash::Uthash",
+        "OBS::native-test-cmocka",
+        {
+          "name": "OBS::w32-pthreads",
+          "requires": "OS_WINDOWS"
+        }
+      ]
     },
     "test_source_replace_missing_file": {
       "sources": [
@@ -31068,6 +31197,18 @@
         ]
       ]
     },
+    "test_source_create_internal_state": {
+      "target": "test_source_create_internal_state",
+      "command": [
+        "${target}"
+      ],
+      "optional_prefixes": [
+        [
+          "xvfb-run",
+          "-a"
+        ]
+      ]
+    },
     "test_source_create_state": {
       "target": "test_source_create_state",
       "command": [
@@ -31119,6 +31260,30 @@
       "target": "test_source_deinterlace_seam",
       "command": [
         "${target}"
+      ]
+    },
+    "test_source_destroy_defer_state": {
+      "target": "test_source_destroy_defer_state",
+      "command": [
+        "${target}"
+      ],
+      "optional_prefixes": [
+        [
+          "xvfb-run",
+          "-a"
+        ]
+      ]
+    },
+    "test_source_destroy_state": {
+      "target": "test_source_destroy_state",
+      "command": [
+        "${target}"
+      ],
+      "optional_prefixes": [
+        [
+          "xvfb-run",
+          "-a"
+        ]
       ]
     },
     "test_source_draw": {
@@ -31323,6 +31488,18 @@
         "${target}"
       ]
     },
+    "test_source_info_versioned": {
+      "target": "test_source_info_versioned",
+      "command": [
+        "${target}"
+      ],
+      "optional_prefixes": [
+        [
+          "xvfb-run",
+          "-a"
+        ]
+      ]
+    },
     "test_source_init_context": {
       "target": "test_source_init_context",
       "command": [
@@ -31334,6 +31511,30 @@
       "requires": "HAVE_LIBOBS_RUST_STATIC",
       "command": [
         "${target}"
+      ]
+    },
+    "test_source_init_finalize_state": {
+      "target": "test_source_init_finalize_state",
+      "command": [
+        "${target}"
+      ],
+      "optional_prefixes": [
+        [
+          "xvfb-run",
+          "-a"
+        ]
+      ]
+    },
+    "test_source_init_state": {
+      "target": "test_source_init_state",
+      "command": [
+        "${target}"
+      ],
+      "optional_prefixes": [
+        [
+          "xvfb-run",
+          "-a"
+        ]
       ]
     },
     "test_source_label_destroy": {
@@ -31516,6 +31717,18 @@
       ],
       "timeout_seconds": 30
     },
+    "test_source_owner_registry": {
+      "target": "test_source_owner_registry",
+      "command": [
+        "${target}"
+      ],
+      "optional_prefixes": [
+        [
+          "xvfb-run",
+          "-a"
+        ]
+      ]
+    },
     "test_source_preload_video_internal": {
       "target": "test_source_preload_video_internal",
       "command": [
@@ -31601,13 +31814,6 @@
       "suite": "graphics",
       "working_directory": "${runtime}",
       "timeout_seconds": 120
-    },
-    "test_source_profiler_settings": {
-      "target": "test_source_profiler_settings",
-      "requires": "HAVE_FRONTEND_PLAIN_TEST_OWNER",
-      "command": [
-        "${target}"
-      ]
     },
     "test_source_profiler_totals": {
       "target": "test_source_profiler_totals",
@@ -31726,6 +31932,12 @@
     "test_source_render_route_steps_rust": {
       "target": "test_source_render_route_steps_rust",
       "requires": "HAVE_LIBOBS_RUST_STATIC"
+    },
+    "test_source_reorder_filter_targets": {
+      "target": "test_source_reorder_filter_targets",
+      "command": [
+        "${target}"
+      ]
     },
     "test_source_replace_missing_file": {
       "target": "test_source_replace_missing_file",

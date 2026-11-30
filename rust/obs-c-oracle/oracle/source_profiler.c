@@ -34,6 +34,7 @@
 #define source_profiler_frame_begin oracle_source_profiler_frame_begin
 #define source_profiler_frame_collect oracle_source_profiler_frame_collect
 #define source_profiler_async_frame_received oracle_source_profiler_async_frame_received
+#define source_profiler_measures_filters oracle_source_profiler_measures_filters
 #define source_profiler_source_tick_start oracle_source_profiler_source_tick_start
 #define source_profiler_source_tick_end oracle_source_profiler_source_tick_end
 #define source_profiler_source_render_begin oracle_source_profiler_source_render_begin
@@ -67,6 +68,11 @@
 #define gs_timer_range_get_data oracle_sp_range_get_data
 #define obs_queue_task oracle_sp_queue_task
 #define obs_source_get_last_async_ts oracle_sp_last_async_ts
+#define obs_source_profiler_async_counters oracle_sp_async_counters
+#define obs_source_profiler_audio_counters oracle_sp_audio_counters
+#define obs_source_profiler_audio_filter_counters oracle_sp_audio_filter_counters
+#define obs_get_audio oracle_sp_get_audio
+#define audio_output_get_sample_rate oracle_sp_audio_sample_rate
 #define profile_start oracle_sp_profile_start
 #define profile_end oracle_sp_profile_end
 #define blog oracle_sp_blog
@@ -103,6 +109,11 @@ void oracle_sp_range_end(gs_timer_range_t *range);
 bool oracle_sp_range_get_data(gs_timer_range_t *range, bool *disjoint, uint64_t *frequency);
 void oracle_sp_queue_task(enum obs_task_type type, obs_task_t task, void *param, bool wait);
 uint64_t oracle_sp_last_async_ts(const obs_source_t *source);
+void oracle_sp_async_counters(const obs_source_t *source, struct obs_source_async_counters *out);
+void oracle_sp_audio_counters(const obs_source_t *source, struct obs_source_audio_counters *out);
+bool oracle_sp_audio_filter_counters(obs_source_t *source, struct obs_source_audio_filter_counters *out);
+audio_t *oracle_sp_get_audio(void);
+uint32_t oracle_sp_audio_sample_rate(const audio_t *audio);
 void oracle_sp_profile_start(const char *name);
 void oracle_sp_profile_end(const char *name);
 void oracle_sp_blog(int log_level, const char *format, ...);
@@ -127,6 +138,12 @@ size_t oracle_sp_take_destroyed_timers(uintptr_t *out, size_t cap);
 size_t oracle_sp_take_destroyed_ranges(uintptr_t *out, size_t cap);
 obs_source_t *oracle_sp_source_new(uint32_t output_flags);
 void oracle_sp_source_set_last_async_ts(obs_source_t *source, uint64_t ts);
+void oracle_sp_source_set_async_counters(obs_source_t *source, uint32_t queued, uint32_t received, uint32_t dropped,
+					 uint32_t refused);
+void oracle_sp_source_set_audio_counters(obs_source_t *source, uint32_t queued, uint32_t buffering_ms, uint32_t dropped,
+					 uint32_t restarts);
+void oracle_sp_set_audio_rate(uint32_t sample_rate);
+void oracle_sp_source_set_audio_filter_counters(obs_source_t *source, uint32_t ns, uint32_t calls, uint32_t max_ns);
 void oracle_sp_source_free(obs_source_t *source);
 void oracle_sp_state(bool *enabled, bool *gpu, uint8_t *idx, uintptr_t ranges[NUM_TEXTURES], uint64_t *samples);
 size_t oracle_sp_frame_buffer_size(void);
@@ -311,6 +328,84 @@ uint64_t oracle_sp_last_async_ts(const obs_source_t *source)
 	return source->async_last_rendered_ts;
 }
 
+/* The audio output's sample rate (#5996); 0 stands for no audio output */
+static uint32_t sp_audio_rate;
+
+audio_t *oracle_sp_get_audio(void)
+{
+	return sp_audio_rate ? (audio_t *)(uintptr_t)1 : NULL;
+}
+
+uint32_t oracle_sp_audio_sample_rate(const audio_t *audio)
+{
+	UNUSED_PARAMETER(audio);
+	return sp_audio_rate;
+}
+
+void oracle_sp_set_audio_rate(uint32_t sample_rate)
+{
+	sp_audio_rate = sample_rate;
+}
+
+/* The source's audio queue counters (#5996), as the test set them; the
+ * profiler fills in the sample rate */
+void oracle_sp_audio_counters(const obs_source_t *source, struct obs_source_audio_counters *out)
+{
+	out->queued = (uint32_t)source->audio_queue_frames;
+	out->sample_rate = 0;
+	out->buffering_ms = (uint32_t)source->audio_buffering_added_ms;
+	out->dropped = (uint32_t)source->audio_frames_dropped;
+	out->restarts = (uint32_t)source->audio_restarts;
+}
+
+void oracle_sp_source_set_audio_counters(obs_source_t *source, uint32_t queued, uint32_t buffering_ms, uint32_t dropped,
+					 uint32_t restarts)
+{
+	source->audio_queue_frames = (long)queued;
+	source->audio_buffering_added_ms = (long)buffering_ms;
+	source->audio_frames_dropped = (long)dropped;
+	source->audio_restarts = (long)restarts;
+}
+
+/* A stand-in filter_audio: a source the test gave audio filter counters
+ * is a filter with filter_audio (#6015) */
+static struct obs_audio_data *sp_filter_audio(void *data, struct obs_audio_data *audio)
+{
+	UNUSED_PARAMETER(data);
+	return audio;
+}
+
+/* The filter's counters (#6015), as the test set them; the slowest call
+ * goes back to 0, as in the libobs reader */
+bool oracle_sp_audio_filter_counters(obs_source_t *source, struct obs_source_audio_filter_counters *out)
+{
+	if (source->info.type != OBS_SOURCE_TYPE_FILTER || !source->info.filter_audio)
+		return false;
+	out->ns = (uint32_t)source->audio_filter_ns;
+	out->calls = (uint32_t)source->audio_filter_calls;
+	out->max_ns = (uint32_t)source->audio_filter_max_ns;
+	source->audio_filter_max_ns = 0;
+	return true;
+}
+
+void oracle_sp_source_set_audio_filter_counters(obs_source_t *source, uint32_t ns, uint32_t calls, uint32_t max_ns)
+{
+	source->info.type = OBS_SOURCE_TYPE_FILTER;
+	source->info.filter_audio = sp_filter_audio;
+	source->audio_filter_ns = (long)ns;
+	source->audio_filter_calls = (long)calls;
+	source->audio_filter_max_ns = (long)max_ns;
+}
+
+/* The source's frame queue counters (#5992), as the test set them */
+void oracle_sp_async_counters(const obs_source_t *source, struct obs_source_async_counters *out)
+{
+	out->queued = (uint32_t)source->async_queue_seen;
+	out->received = (uint32_t)source->async_frames_received;
+	out->dropped = (uint32_t)source->async_frames_dropped;
+	out->refused = (uint32_t)source->async_frames_refused;
+}
+
 void oracle_sp_profile_start(const char *name)
 {
 	UNUSED_PARAMETER(name);
@@ -428,6 +523,7 @@ void oracle_sp_reset(void)
 	enable_next = false;
 	gpu_enable_next = false;
 	timer_idx = 0;
+	pass_idx = 0;
 	profiler_samples = 0;
 	frame_interval = late_window = collected = 0;
 	dstr_free(&sp_late_lines);
@@ -524,6 +620,15 @@ obs_source_t *oracle_sp_source_new(uint32_t output_flags)
 void oracle_sp_source_set_last_async_ts(obs_source_t *source, uint64_t ts)
 {
 	source->async_last_rendered_ts = ts;
+}
+
+void oracle_sp_source_set_async_counters(obs_source_t *source, uint32_t queued, uint32_t received, uint32_t dropped,
+					 uint32_t refused)
+{
+	source->async_queue_seen = (long)queued;
+	source->async_frames_received = (long)received;
+	source->async_frames_dropped = (long)dropped;
+	source->async_frames_refused = (long)refused;
 }
 
 void oracle_sp_source_free(obs_source_t *source)

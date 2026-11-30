@@ -1361,6 +1361,22 @@ struct obs_source {
 	uint64_t audio_ts;
 	struct deque audio_input_buf[MAX_AUDIO_CHANNELS];
 	size_t last_audio_input_buf_size;
+	/* The audio queue counters the source profiler reads (#5996), atomic:
+	 * the sample frames buffered after the last mix, and running totals of
+	 * the ms of audio buffering libobs added because of the source, the
+	 * sample frames it dropped and its audio restarts. See
+	 * obs_source_profiler_audio_counters(). */
+	volatile long audio_queue_frames;
+	volatile long audio_buffering_added_ms;
+	volatile long audio_frames_dropped;
+	volatile long audio_restarts;
+	/* The audio filter counters the source profiler reads (#6015), atomic,
+	 * on a filter with filter_audio: running totals of the ns its
+	 * filter_audio calls took and of the calls, and the slowest call since
+	 * the profiler read them. See obs_source_profiler_audio_filter_counters(). */
+	volatile long audio_filter_ns;
+	volatile long audio_filter_calls;
+	volatile long audio_filter_max_ns;
 	DARRAY(struct audio_action) audio_actions;
 	float *audio_output_buf[MAX_AUDIO_MIXES][MAX_AUDIO_CHANNELS];
 	float *audio_mix_buf[MAX_AUDIO_CHANNELS];
@@ -1413,6 +1429,14 @@ struct obs_source {
 	struct obs_source_frame *async_preload_frame;
 	DARRAY(struct async_frame) async_cache;
 	DARRAY(struct obs_source_frame *) async_frames;
+	/* The frame queue counters the source profiler reads (#5992), atomic:
+	 * the frames queued when pacing last looked, and running totals of the
+	 * frames the source output, pacing dropped, and cache_video() refused
+	 * with a full queue. See obs_source_profiler_async_counters(). */
+	volatile long async_queue_seen;
+	volatile long async_frames_received;
+	volatile long async_frames_dropped;
+	volatile long async_frames_refused;
 	pthread_mutex_t async_mutex;
 	uint32_t async_width;
 	uint32_t async_height;
@@ -1721,10 +1745,15 @@ struct obs_source_type_info_fields {
 	bool has_properties2;
 };
 struct obs_source_type_info_fields obs_source_type_info_fields(const struct obs_source_info *info);
-/* Private registry view for the Rust get_source_info (obs-source-info-lookup-fields.c.h). */
+/* Private registry view for the Rust get_source_info, get_source_info2 and
+ * obs_enable_source_type (obs-source-info-lookup-fields.c.h). */
 extern size_t obs_source_info_lookup_count(void);
 extern struct obs_source_info *obs_source_info_lookup_entry(size_t index);
 extern const char *obs_source_info_lookup_id(const struct obs_source_info *info);
+extern const char *obs_source_info_lookup_unversioned_id(const struct obs_source_info *info);
+extern uint32_t obs_source_info_lookup_version(const struct obs_source_info *info);
+extern uint32_t obs_source_info_lookup_output_flags(const struct obs_source_info *info);
+extern void obs_source_info_lookup_set_output_flags(struct obs_source_info *info, uint32_t flags);
 extern struct obs_source_info *get_source_info2(const char *unversioned_id, uint32_t ver);
 extern bool obs_source_context_initialize(obs_source_t *source, obs_data_t *settings, const char *name,
 					  const char *uuid, obs_data_t *hotkeys, bool private);
@@ -1910,6 +1939,123 @@ extern void obs_source_deactivate(obs_source_t *source, enum view_type type);
 extern void obs_source_video_tick(obs_source_t *source, float seconds);
 extern float obs_source_get_target_volume(obs_source_t *source, obs_source_t *target);
 extern uint64_t obs_source_get_last_async_ts(const obs_source_t *source);
+
+/* The frame queue counters of an async video source (#5992). The totals
+ * wrap at 2^32: a reader takes differences. */
+struct obs_source_async_counters {
+	uint32_t queued;
+	uint32_t received;
+	uint32_t dropped;
+	uint32_t refused;
+};
+
+/* Reads them, for the source profiler (obs-source-async-tick-fields.c.h). */
+extern void obs_source_profiler_async_counters(const obs_source_t *source, struct obs_source_async_counters *out);
+
+/* The audio queue counters of a source with audio (#5996). The totals wrap
+ * at 2^32: a reader takes differences. sample_rate is the audio output's,
+ * which the reader fills in (0 without audio output). */
+struct obs_source_audio_counters {
+	uint32_t queued;
+	uint32_t sample_rate;
+	uint32_t buffering_ms;
+	uint32_t dropped;
+	uint32_t restarts;
+};
+
+/* Reads them without the sample rate, for the source profiler
+ * (obs-audio-seam.c.h). */
+extern void obs_source_profiler_audio_counters(const obs_source_t *source, struct obs_source_audio_counters *out);
+
+/* The audio filter counters of a filter with filter_audio (#6015). The
+ * totals wrap at 2^32: a reader takes differences. max_ns is the slowest
+ * call since the read before: the reader sets it back to 0. */
+struct obs_source_audio_filter_counters {
+	uint32_t ns;
+	uint32_t calls;
+	uint32_t max_ns;
+};
+
+/* Reads them, for the source profiler (obs-source-async-filter-fields.c.h);
+ * false for a source that is not a filter with filter_audio. */
+extern bool obs_source_profiler_audio_filter_counters(obs_source_t *source,
+						      struct obs_source_audio_filter_counters *out);
+
+/* The source profiler is on or turns on at the next frame: only then are
+ * filter_audio calls timed (#6015). An atomic load, any thread. */
+extern bool source_profiler_measures_filters(void);
+
+/* The writer: one filter_audio call that took ns, on the calling thread.
+ * The totals wrap at 2^32; a call over 2^32 ns counts as 2^32 - 1. */
+static inline void obs_source_audio_filter_count(obs_source_t *filter, uint64_t ns)
+{
+	const unsigned long add = (unsigned long)(ns > UINT32_MAX ? UINT32_MAX : ns);
+	long total = os_atomic_load_long(&filter->audio_filter_ns);
+	while (!os_atomic_compare_exchange_long(&filter->audio_filter_ns, &total,
+						(long)(uint32_t)((unsigned long)total + add)))
+		;
+	os_atomic_inc_long(&filter->audio_filter_calls);
+	long max = os_atomic_load_long(&filter->audio_filter_max_ns);
+	while ((unsigned long)(uint32_t)max < add &&
+	       !os_atomic_compare_exchange_long(&filter->audio_filter_max_ns, &max, (long)(uint32_t)add))
+		;
+}
+
+/* The call of an audio filter's filter_audio, in the C reference's walk and
+ * in the adapter of the Rust walk (#6015): timed while the source profiler
+ * is on, with the clock of its render time. */
+static inline struct obs_audio_data *obs_source_call_filter_audio(obs_source_t *filter, struct obs_audio_data *in)
+{
+	if (!source_profiler_measures_filters())
+		return filter->info.filter_audio(filter->context.data, in);
+	const uint64_t start = os_gettime_ns();
+	struct obs_audio_data *out = filter->info.filter_audio(filter->context.data, in);
+	obs_source_audio_filter_count(filter, os_gettime_ns() - start);
+	return out;
+}
+
+/* The writers, on the audio thread: the buffered frames after a mix, the
+ * buffering added because of the source, and the frames ignore_audio()
+ * dropped with its restart, in the C and through the adapters of the Rust
+ * audio callback. */
+static inline void obs_source_audio_count_queue(obs_source_t *source, size_t frames)
+{
+	os_atomic_set_long(&source->audio_queue_frames, (long)frames);
+}
+
+static inline void obs_source_audio_count_buffering(obs_source_t *source, size_t ms)
+{
+	/* At most the max buffering (about 1 s) once; no atomic add */
+	long total = os_atomic_load_long(&source->audio_buffering_added_ms);
+	os_atomic_set_long(&source->audio_buffering_added_ms, (long)((unsigned long)total + (unsigned long)ms));
+}
+
+static inline void obs_source_audio_count_ignored(obs_source_t *source, size_t dropped, bool restart)
+{
+	/* Only the audio thread writes these totals */
+	long total = os_atomic_load_long(&source->audio_frames_dropped);
+	os_atomic_set_long(&source->audio_frames_dropped, (long)((unsigned long)total + (unsigned long)dropped));
+	if (restart)
+		os_atomic_inc_long(&source->audio_restarts);
+}
+
+/* The writers: pacing (async_tick(), the deinterlace walk) and
+ * cache_video(), in the C and through the adapters of the Rust ports. */
+static inline void obs_source_async_count_queue(obs_source_t *source, size_t queued, size_t dropped)
+{
+	os_atomic_set_long(&source->async_queue_seen, (long)queued);
+	/* At most the queue (about 30 frames) a tick; util/threading.h has no
+	 * atomic add */
+	for (size_t i = 0; i < dropped; i++)
+		os_atomic_inc_long(&source->async_frames_dropped);
+}
+
+static inline void obs_source_async_count_received(obs_source_t *source, bool refused)
+{
+	os_atomic_inc_long(&source->async_frames_received);
+	if (refused)
+		os_atomic_inc_long(&source->async_frames_refused);
+}
 
 extern void obs_source_audio_render(obs_source_t *source, uint32_t mixers, size_t channels, size_t sample_rate,
 				    size_t size);
@@ -2982,7 +3128,22 @@ extern char *source_profiler_run_results_json(void);
 
 /* The mod_name of the module that registered the source's type, or NULL
  * (#5903) */
-extern const char *obs_source_get_owner_mod_name(const obs_source_t *source);
+/* EXPORTed for in-tree consumers that link the shared libobs: the Rust source
+ * profiler through FFI, and the cmocka test of the script owner (#5906). Not
+ * public API; obs.h stays upstream's. */
+EXPORT const char *obs_source_get_owner_mod_name(const obs_source_t *source);
+/* The name a script registered for the type, or NULL (#5906). Declared off
+ * the public header: it stays a fork-internal entry point, and obs-scripting
+ * is a shared library that still needs the symbol exported. */
+EXPORT void obs_register_source_owner(const char *type_id, const char *owner);
+/* The registered owner for a type, or NULL. */
+extern const char *obs_source_get_registered_owner(const char *type_id);
+/* Frees the registrations; obs_shutdown() only. */
+extern void obs_source_owners_free(void);
+/* Private view for the Rust obs_source_get_owner_mod_name()
+ * (obs-source-owners-fields.c.h, #6018). */
+extern const char *obs_source_owners_unversioned_id(const obs_source_t *source);
+extern const char *obs_source_owners_module_name(const obs_source_t *source);
 
 /* Borrowed callback seam for the Rust connect-time query. */
 struct obs_output_connect_time_fields {

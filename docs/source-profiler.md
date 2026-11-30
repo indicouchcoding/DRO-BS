@@ -4,17 +4,17 @@ The source profiler measures how long each source takes to tick and to render, o
 
 ## Turning it on
 
-- **Settings → Advanced → General:** "Measure the render time of each source" and "Also measure GPU time" (`General/SourceProfiler` and `General/SourceProfilerGPU` in the app config). The frontend calls `source_profiler_enable()` and `source_profiler_gpu_enable()`.
-- **A run** (below): a client starts and stops a period of profiling.
-- **Plugin Manager → Performance:** starts and stops a run, and shows its results by plugin with the sources under each one (#5952). It shows a run that a client started too. It starts runs without GPU timing, because the results have no GPU time.
+The app turns it on only with a **run** (below): Plugin Manager → Performance, obs-websocket or obs-mcp starts and stops a period of profiling. A run with no duration measures until it is stopped. Each run says whether it measures GPU time; the app saves no profiler setting (#5956).
 
-The profiler is on while the setting or an active run asks for it, and GPU timing likewise. A run does not change the setting. When a run ends, the profiler goes back to what the setting asks for. A change applies at the next frame.
+- **Plugin Manager → Performance:** starts and stops a run, and shows its results by plugin with the sources under each one (#5952). It shows a run that a client started too. **Also measure GPU time** starts the run with GPU timing; the **Avg GPU** column shows when the results have GPU time (#5957). The **Max queued** and **Dropped** columns show when a source has a frame queue, and a source row's tooltip has its frame rates (#5992). The **Max audio** and **Audio issues** columns show when a source has audio (#5996). The **Audio filter** column shows when an audio filter was profiled, and its tooltip has the slowest call and the calls (#6015).
+
+libobs also keeps `source_profiler_enable()` and `source_profiler_gpu_enable()` (the upstream API) for code that turns the profiler on for the whole session. The profiler is on while that setting or an active run asks for it, and GPU timing likewise. A run does not change the setting. When a run ends, the profiler goes back to what the setting asks for. A change applies at the next frame.
 
 ## What it writes to the log
 
-- `Source profiler: on (CPU and GPU)`, `on (CPU)` or `off` when the setting changes (#5925).
+- One line when a run starts and one when it ends (#5956): `Source profiler run: started (300 s, CPU)` (or `until stopped`, `CPU and GPU`), then `… stopped after N profiled frames`, `… finished after N profiled frames` or `… stopped at shutdown after N profiled frames`. A start that fails, or a stop without an active run, writes nothing.
 - A warning when a source takes longer than one frame in its tick or its own render, at most once a minute for each source and phase (#5903).
-- At `obs_shutdown()`, one block with each plugin's totals over the profiled frames of the session (#5936).
+- At `obs_shutdown()`, one block with each plugin's totals over the profiled frames of the session (#5936). A plugin with GPU frames also gets `gpu render X ms per frame (max Y ms) over N frames`, and the header says `GPU time where measured` (#5957). A plugin whose async sources dropped or refused frames gets `N dropped and M refused frames` (#5992). A plugin whose sources needed audio buffering, dropped audio or restarted gets `audio: X ms buffering added, Y ms dropped, N restarts` (#5996). A plugin whose audio filters had calls gets `audio filters: X ms per frame (max Y ms)` (#6015).
 
 ## Runs
 
@@ -58,14 +58,32 @@ At the end of a timed run the vendor emits the vendor event `SourceProfilerRunFi
 
 ```json
 {"active":false,"frames":18000,
- "plugins":[{"plugin":"distroav","render_avg_ns":1240000,"render_max_ns":41200000,"tick_avg_ns":20000,"late_frames":3}],
- "sources":[{"name":"Camera 2","plugin":"distroav","render_avg_ns":1180000,"render_max_ns":41200000,"tick_avg_ns":20000,"late_frames":3,"removed":false}]}
+ "plugins":[{"plugin":"distroav","render_avg_ns":1240000,"render_max_ns":41200000,"gpu_render_avg_ns":830000,"gpu_render_max_ns":2100000,"tick_avg_ns":20000,"late_frames":3}],
+ "sources":[{"name":"Camera 2","plugin":"distroav","render_avg_ns":1180000,"render_max_ns":41200000,"gpu_render_avg_ns":800000,"gpu_render_max_ns":2100000,"tick_avg_ns":20000,"late_frames":3,"removed":false}]}
 ```
 
-- Times are integer nanoseconds of CPU time. The averages are over the run's profiled frames.
+- Times are integer nanoseconds. The CPU averages are over the run's profiled frames.
 - `render` is the self time of the source's render passes in a frame: its time without the sources drawn inside it (#5890). For a plugin, it is the sum over its sources in a frame. `render_max_ns` is the highest such value of one frame.
 - `late_frames` counts the frames in which the source, or one of the plugin's sources, was over one frame interval in its tick or render.
 - `plugin` is the `mod_name` of the module that registered the source's type, or `core` for a type that libobs registers. Script sources show as `frontend-tools` (#5906).
 - `name` is the name the source had at its first profiled tick. A source removed during the run keeps its line with `"removed":true`.
 - Plugins and sources come highest render time first, then by name.
-- GPU time is not in the results: a GPU timer covers everything drawn inside a source.
+- `gpu_render_avg_ns` and `gpu_render_max_ns` are the GPU self time (#5957), on a row with GPU frames only: a run with GPU timing on a renderer with GPU timers (OpenGL, D3D11; the Metal renderer has none). A GPU timer covers everything drawn inside its pass, so the self time of a pass is its timer minus the timers of the passes drawn directly inside it, at least 0. For a source it is the sum over its passes in a frame, and for a plugin the sum over its sources.
+- The GPU average is over the frames with a GPU value, which are fewer than the profiled frames: GPU timing starts one frame late, and a frame has no value when a timer has no data, the GPU timers were disjoint, or a pass drawn inside has no value. A plugin frame has a value only when each of its sources has one.
+- `source_profiler_fill_result()` (the upstream API) keeps the inclusive GPU time of a source.
+- **Frame queue (#5992)**, on the rows of async video sources only (NDI, media, capture cards: sources that send their own frames):
+  - `queue_avg_milli`: frames waiting to be drawn per frame, in thousandths; `queue_max`: the most in one frame. The queue is read after each tick's pacing.
+  - `dropped_frames`: frames pacing skipped because they came too late or in a burst. `refused_frames`: frames the source sent while 30 were already waiting, so libobs turned them away.
+  - `input_fps_milli` and `rendered_fps_milli`: frames the source sent, and frames drawn (a new frame on screen), per second in thousandths, over the source's profiled frames at the run's frame rate.
+  - A plugin row has `queue_max`, `dropped_frames` and `refused_frames` of its async sources: the highest queue, and the sums.
+  - The averages and rates are integer thousandths, so every value in the JSON is an integer.
+- **Audio queue (#5996)**, on the rows of input sources with their own audio only (not scenes, transitions or filters), and only with an audio output:
+  - `audio_queued_avg_ns` (source rows) and `audio_queued_max_ns`: the audio that waited in the source's input buffer after each mix, read after each tick.
+  - `audio_buffering_added_ns`: the audio buffering libobs added because this source's audio came late (the source the log line "adding N milliseconds of audio buffering" names). Buffering delays all audio.
+  - `audio_dropped_ns`: audio libobs dropped because the source lagged beyond the buffering. `audio_restarts`: the times libobs restarted the source's audio ("audio is lagging … Restarting source audio").
+  - A plugin row has the highest buffered audio of its sources and the sums of the rest.
+- **Audio filter time (#6015)**, on the rows of filters with `filter_audio` only:
+  - `audio_filter_ns`: the time the filter's `filter_audio` calls took per profiled frame, with the clock of the render time (`os_gettime_ns()`). The calls run on the thread that outputs the source's audio, not on the video thread.
+  - `audio_filter_max_ns`: the slowest call. `audio_filter_calls`: the calls.
+  - The calls are timed only while the profiler is on (a run, or the setting); otherwise a call costs one atomic load more.
+  - A plugin row has the sums of its filters and the slowest call.

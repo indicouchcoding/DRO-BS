@@ -27,6 +27,11 @@
 #include <util/threading.h>
 
 #define TICKER_ID "test_source_profiler_run_ticker"
+#define ASYNC_ID "test_source_profiler_run_async"
+#define AUDIO_ID "test_source_profiler_run_audio"
+#define FILTER_ID "test_source_profiler_run_audio_filter"
+/* What the test filter's filter_audio busy-waits (#6015) */
+#define FILTER_WAIT_NS 2000000ULL
 #define TIMEOUT_MS 5000
 /* A 1 s run at 30 fps ends after 30 profiled frames; time to wait for it */
 #define RUN_TIMEOUT_MS 10000
@@ -37,6 +42,8 @@ static obs_module_t *module;
 static obs_scene_t *scene;
 static obs_source_t *ticker;
 static obs_source_t *slow;
+static obs_source_t *async_src;
+static obs_source_t *audio_src;
 
 static os_event_t *finished_event;
 
@@ -101,6 +108,84 @@ static void ticker_tick(void *data, float seconds)
 	(void)data;
 	(void)seconds;
 	os_event_signal(tick_event);
+}
+
+/* ------------------------------------------------------------------------- */
+/* an async video source that the test feeds (#5992) */
+
+static const char *async_name(void *type_data)
+{
+	(void)type_data;
+	return "run async";
+}
+
+/* frames a burst outputs: more than the 30 the queue holds */
+#define BURST_FRAMES 45
+
+/* A burst of BGRA frames, one millisecond apart, faster than the graphics
+ * thread draws them: the queue fills and refuses the rest. */
+static void output_burst(void)
+{
+	static uint8_t pixels[8 * 8 * 4];
+	const uint64_t now = os_gettime_ns();
+	for (int i = 0; i < BURST_FRAMES; i++) {
+		struct obs_source_frame frame = {
+			.data = {pixels},
+			.linesize = {8 * 4},
+			.width = 8,
+			.height = 8,
+			.timestamp = now + (uint64_t)i * 1000000,
+			.format = VIDEO_FORMAT_BGRA,
+			.full_range = true,
+		};
+		obs_source_output_video(async_src, &frame);
+	}
+}
+
+/* ------------------------------------------------------------------------- */
+/* a source with audio that the test feeds late (#5996) */
+
+static const char *audio_name(void *type_data)
+{
+	(void)type_data;
+	return "run audio";
+}
+
+/* Packets of silence with continuous timestamps (1024 frames, 21.3 ms
+ * each), packet `n` of a stream that started at `start`. The test sends one
+ * every second video frame (66.7 ms at 30 fps), so the source's audio falls
+ * behind the audio thread: libobs adds buffering because of it, and drops
+ * its audio once it lags further. */
+static void output_audio_packet(uint64_t start, int n)
+{
+	static float samples[2][1024];
+	struct obs_source_audio audio = {
+		.data = {(const uint8_t *)samples[0], (const uint8_t *)samples[1]},
+		.frames = 1024,
+		.speakers = SPEAKERS_STEREO,
+		.format = AUDIO_FORMAT_FLOAT_PLANAR,
+		.samples_per_sec = 48000,
+		.timestamp = start + (uint64_t)n * 1024 * 1000000000ULL / 48000,
+	};
+	obs_source_output_audio(audio_src, &audio);
+}
+
+/* ------------------------------------------------------------------------- */
+/* an audio filter that takes a known time (#6015) */
+
+static const char *filter_name(void *type_data)
+{
+	(void)type_data;
+	return "run audio filter";
+}
+
+static struct obs_audio_data *filter_audio(void *data, struct obs_audio_data *audio)
+{
+	(void)data;
+	const uint64_t until = os_gettime_ns() + FILTER_WAIT_NS;
+	while (os_gettime_ns() < until)
+		;
+	return audio;
 }
 
 static void wait_frames(int frames)
@@ -169,7 +254,10 @@ static void a_timed_run_ends_and_names_the_slow_plugin(void **state)
 	assert_non_null(strstr(slow, "\"removed\":false"));
 	assert_non_null(strstr(results, "{\"name\":\"run ticker\",\"plugin\":\"core\""));
 
-	/* The setting is off: the profiler went off with the run */
+	/* The setting is off: the profiler went off with the run. The signal
+	 * comes from the collection that ends the run, before that collection
+	 * turns the profiler off, so wait a frame first. */
+	wait_frames(1);
 	profiler_result_t r;
 	assert_false(source_profiler_fill_result(slow_source(), &r));
 }
@@ -197,6 +285,207 @@ static void stop_ends_an_open_run(void **state)
 	assert_non_null(strstr(status, "\"active\":false"));
 	assert_true(number_after(status, "\"frames\":") >= 3);
 	assert_non_null(strstr(status, "\"seconds_left\":null"));
+}
+
+/* GPU self time (obs-rust/obs-studio#5957) with the real OpenGL timers: the
+ * scene draws both sources inside its own pass, so its self time leaves
+ * theirs out and is not over the inclusive GPU time that
+ * source_profiler_fill_result() keeps for upstream. */
+static void a_gpu_run_gives_each_row_gpu_self_time(void **state)
+{
+	(void)state;
+	if (!obs_up)
+		skip();
+
+	calldata_t cd = {0};
+	calldata_set_bool(&cd, "gpu", true);
+	calldata_set_int(&cd, "seconds", 0);
+	assert_true(proc_handler_call(obs_get_proc_handler(), "source_profiler_run_start", &cd));
+	assert_true(calldata_bool(&cd, "started"));
+	calldata_free(&cd);
+	wait_frames(20);
+
+	profiler_result_t inclusive;
+	assert_true(source_profiler_fill_result(obs_scene_get_source(scene), &inclusive));
+
+	char results[4096];
+	call_json("source_profiler_run_results", results, sizeof(results));
+	fprintf(stderr, "%s\n", results);
+	fprintf(stderr, "scene inclusive GPU avg %llu ns, max %llu ns\n", (unsigned long long)inclusive.render_gpu_avg,
+		(unsigned long long)inclusive.render_gpu_max);
+
+	calldata_t stop = {0};
+	assert_true(proc_handler_call(obs_get_proc_handler(), "source_profiler_run_stop", &stop));
+	calldata_free(&stop);
+
+	const char *names[] = {"{\"name\":\"run scene\"", "{\"name\":\"run ticker\"", "{\"name\":\"run slow item\""};
+	for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+		const char *row = strstr(results, names[i]);
+		assert_non_null(row);
+		const char *end = strchr(row, '}');
+		assert_non_null(end);
+		const char *avg = strstr(row, "\"gpu_render_avg_ns\":");
+		const char *max = strstr(row, "\"gpu_render_max_ns\":");
+		/* Both fields, in this row */
+		assert_true(avg && avg < end);
+		assert_true(max && max < end);
+		assert_true(number_after(row, "\"gpu_render_avg_ns\":") <= number_after(row, "\"gpu_render_max_ns\":"));
+	}
+	const char *scene_row = strstr(results, names[0]);
+	assert_true((unsigned long long)number_after(scene_row, "\"gpu_render_max_ns\":") <=
+		    (unsigned long long)inclusive.render_gpu_max);
+	/* The plugin rows too */
+	const char *core = strstr(results, "{\"plugin\":\"core\"");
+	assert_non_null(core);
+	assert_non_null(strstr(core, "\"gpu_render_avg_ns\":"));
+}
+
+/* The frame queue of an async source (obs-rust/obs-studio#5992): a burst
+ * over the queue's 30 frames shows as queued and refused frames, and the
+ * source's output as a frame rate. */
+static void a_run_counts_the_frame_queue_of_an_async_source(void **state)
+{
+	(void)state;
+	if (!obs_up)
+		skip();
+
+	calldata_t cd = {0};
+	calldata_set_bool(&cd, "gpu", false);
+	calldata_set_int(&cd, "seconds", 0);
+	assert_true(proc_handler_call(obs_get_proc_handler(), "source_profiler_run_start", &cd));
+	assert_true(calldata_bool(&cd, "started"));
+	calldata_free(&cd);
+	wait_frames(3);
+	output_burst();
+	wait_frames(10);
+
+	char results[8192];
+	call_json("source_profiler_run_results", results, sizeof(results));
+	fprintf(stderr, "%s\n", results);
+	calldata_t stop = {0};
+	assert_true(proc_handler_call(obs_get_proc_handler(), "source_profiler_run_stop", &stop));
+	calldata_free(&stop);
+
+	const char *row = strstr(results, "{\"name\":\"run async item\"");
+	assert_non_null(row);
+	const char *end = strchr(row, '}');
+	assert_non_null(end);
+	const char *queue = strstr(row, "\"queue_max\":");
+	assert_true(queue && queue < end);
+	assert_true(number_after(row, "\"queue_max\":") >= 1);
+	assert_true(number_after(row, "\"refused_frames\":") >= 1);
+	assert_true(number_after(row, "\"input_fps_milli\":") > 0);
+	/* A source without a frame queue has no queue fields */
+	const char *ticker_row = strstr(results, "{\"name\":\"run ticker\"");
+	assert_non_null(ticker_row);
+	const char *ticker_end = strchr(ticker_row, '}');
+	const char *ticker_queue = strstr(ticker_row, "\"queue_max\":");
+	assert_true(!ticker_queue || ticker_queue > ticker_end);
+}
+
+/* The audio queue of a source with audio (obs-rust/obs-studio#5996): audio
+ * that arrives slower than real time shows as buffering added or audio
+ * dropped on that source, and a source without audio has no audio
+ * fields. */
+static void a_run_counts_the_audio_queue_of_a_late_source(void **state)
+{
+	(void)state;
+	if (!obs_up)
+		skip();
+
+	calldata_t cd = {0};
+	calldata_set_bool(&cd, "gpu", false);
+	calldata_set_int(&cd, "seconds", 0);
+	assert_true(proc_handler_call(obs_get_proc_handler(), "source_profiler_run_start", &cd));
+	assert_true(calldata_bool(&cd, "started"));
+	calldata_free(&cd);
+	wait_frames(3);
+	const uint64_t start = os_gettime_ns();
+	for (int i = 0; i < 30; i++) {
+		output_audio_packet(start, i);
+		wait_frames(2);
+	}
+	wait_frames(5);
+
+	char results[8192];
+	call_json("source_profiler_run_results", results, sizeof(results));
+	fprintf(stderr, "%s\n", results);
+	calldata_t stop = {0};
+	assert_true(proc_handler_call(obs_get_proc_handler(), "source_profiler_run_stop", &stop));
+	calldata_free(&stop);
+
+	const char *row = strstr(results, "{\"name\":\"run audio item\"");
+	assert_non_null(row);
+	const char *end = strchr(row, '}');
+	assert_non_null(end);
+	const char *audio = strstr(row, "\"audio_queued_max_ns\":");
+	assert_true(audio && audio < end);
+	/* The source's audio shows: buffered, buffering added or dropped.
+	 * Which one depends on when the packets land against the audio ticks,
+	 * in both libraries (traced on the check machine), so either counts. */
+	assert_true(number_after(row, "\"audio_queued_max_ns\":") + number_after(row, "\"audio_buffering_added_ns\":") +
+			    number_after(row, "\"audio_dropped_ns\":") >
+		    0);
+	const char *ticker_row = strstr(results, "{\"name\":\"run ticker\"");
+	assert_non_null(ticker_row);
+	const char *ticker_end = strchr(ticker_row, '}');
+	const char *ticker_audio = strstr(ticker_row, "\"audio_queued_max_ns\":");
+	assert_true(!ticker_audio || ticker_audio > ticker_end);
+}
+
+static void a_run_counts_the_time_in_an_audio_filter(void **state)
+{
+	(void)state;
+	if (!obs_up)
+		skip();
+
+	obs_source_t *filter = obs_source_create(FILTER_ID, "run audio filter", NULL, NULL);
+	assert_non_null(filter);
+	obs_source_filter_add(audio_src, filter);
+
+	calldata_t cd = {0};
+	calldata_set_bool(&cd, "gpu", false);
+	calldata_set_int(&cd, "seconds", 0);
+	assert_true(proc_handler_call(obs_get_proc_handler(), "source_profiler_run_start", &cd));
+	assert_true(calldata_bool(&cd, "started"));
+	calldata_free(&cd);
+	wait_frames(3);
+	const uint64_t start = os_gettime_ns();
+	for (int i = 0; i < 10; i++) {
+		output_audio_packet(start, i);
+		wait_frames(1);
+	}
+	wait_frames(5);
+
+	char results[8192];
+	call_json("source_profiler_run_results", results, sizeof(results));
+	fprintf(stderr, "%s\n", results);
+	calldata_t stop = {0};
+	assert_true(proc_handler_call(obs_get_proc_handler(), "source_profiler_run_stop", &stop));
+	calldata_free(&stop);
+	obs_source_filter_remove(audio_src, filter);
+	obs_source_release(filter);
+
+	/* Each packet went through the filter, which waited 2 ms each time */
+	const char *row = strstr(results, "{\"name\":\"run audio filter\"");
+	assert_non_null(row);
+	const char *end = strchr(row, '}');
+	assert_non_null(end);
+	const char *calls = strstr(row, "\"audio_filter_calls\":");
+	assert_true(calls && calls < end);
+	assert_true(number_after(row, "\"audio_filter_calls\":") >= 1);
+	assert_true(number_after(row, "\"audio_filter_max_ns\":") >= (long long)FILTER_WAIT_NS);
+	assert_true(number_after(row, "\"audio_filter_ns\":") > 0);
+	/* A filter has no audio queue of its own: the source's audio waits in
+	 * the source's buffer (#6015) */
+	const char *queue = strstr(row, "\"audio_queued_max_ns\":");
+	assert_true(!queue || queue > end);
+	/* A source that is not a filter has no audio filter fields */
+	const char *item_row = strstr(results, "{\"name\":\"run audio item\"");
+	assert_non_null(item_row);
+	const char *item_end = strchr(item_row, '}');
+	const char *item_filter = strstr(item_row, "\"audio_filter_ns\":");
+	assert_true(!item_filter || item_filter > item_end);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -252,15 +541,50 @@ static int group_setup(void **state)
 	};
 	obs_register_source(&info);
 
+	struct obs_source_info async_info = {
+		.id = ASYNC_ID,
+		.type = OBS_SOURCE_TYPE_INPUT,
+		.output_flags = OBS_SOURCE_ASYNC_VIDEO,
+		.get_name = async_name,
+		.create = ticker_create,
+		.destroy = ticker_destroy,
+	};
+	obs_register_source(&async_info);
+
+	struct obs_source_info audio_info = {
+		.id = AUDIO_ID,
+		.type = OBS_SOURCE_TYPE_INPUT,
+		.output_flags = OBS_SOURCE_AUDIO,
+		.get_name = audio_name,
+		.create = ticker_create,
+		.destroy = ticker_destroy,
+	};
+	obs_register_source(&audio_info);
+
+	struct obs_source_info filter_info = {
+		.id = FILTER_ID,
+		.type = OBS_SOURCE_TYPE_FILTER,
+		.output_flags = OBS_SOURCE_AUDIO,
+		.get_name = filter_name,
+		.create = ticker_create,
+		.destroy = ticker_destroy,
+		.filter_audio = filter_audio,
+	};
+	obs_register_source(&filter_info);
+
 	signal_handler_connect(obs_get_signal_handler(), "source_profiler_run_finished", run_finished, NULL);
 
 	ticker = obs_source_create(TICKER_ID, "run ticker", NULL, NULL);
 	slow = obs_source_create("late_stub_slow", "run slow item", NULL, NULL);
+	async_src = obs_source_create(ASYNC_ID, "run async item", NULL, NULL);
+	audio_src = obs_source_create(AUDIO_ID, "run audio item", NULL, NULL);
 	scene = obs_scene_create("run scene");
-	if (!ticker || !slow || !scene)
+	if (!ticker || !slow || !async_src || !audio_src || !scene)
 		return -1;
 	obs_scene_add(scene, ticker);
 	obs_scene_add(scene, slow);
+	obs_scene_add(scene, async_src);
+	obs_scene_add(scene, audio_src);
 	obs_set_output_source(0, obs_scene_get_source(scene));
 	return 0;
 }
@@ -273,6 +597,8 @@ static int group_teardown(void **state)
 		obs_set_output_source(0, NULL);
 		obs_scene_release(scene);
 		obs_wait_for_destroy_queue();
+		obs_source_release(audio_src);
+		obs_source_release(async_src);
 		obs_source_release(slow);
 		obs_source_release(ticker);
 		obs_wait_for_destroy_queue();
@@ -289,6 +615,10 @@ int main(void)
 		cmocka_unit_test(status_before_a_run),
 		cmocka_unit_test(a_timed_run_ends_and_names_the_slow_plugin),
 		cmocka_unit_test(stop_ends_an_open_run),
+		cmocka_unit_test(a_gpu_run_gives_each_row_gpu_self_time),
+		cmocka_unit_test(a_run_counts_the_frame_queue_of_an_async_source),
+		cmocka_unit_test(a_run_counts_the_audio_queue_of_a_late_source),
+		cmocka_unit_test(a_run_counts_the_time_in_an_audio_filter),
 	};
 	return cmocka_run_group_tests(tests, group_setup, group_teardown);
 }
