@@ -158,7 +158,7 @@ static bool RegServers(bool reg)
 	}
 
 	if (reg) {
-		return RegServer(CLSID_OBS_VirtualVideo, L"OBS Virtual Camera", file);
+		return RegServer(CLSID_OBS_VirtualVideo, L"DROBS Virtual Camera", file);
 	} else {
 		return UnregServer(CLSID_OBS_VirtualVideo);
 	}
@@ -182,7 +182,7 @@ static bool RegFilters(bool reg)
 		rf2.cPins = 1;
 		rf2.rgPins = &AMSPinVideo;
 
-		hr = fm->RegisterFilter(CLSID_OBS_VirtualVideo, L"OBS Virtual Camera", &moniker,
+		hr = fm->RegisterFilter(CLSID_OBS_VirtualVideo, L"DROBS Virtual Camera", &moniker,
 					&CLSID_VideoInputDeviceCategory, nullptr, &rf2);
 		if (FAILED(hr)) {
 			return false;

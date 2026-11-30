@@ -48,6 +48,28 @@ int main(int argc, char **argv)
 	const auto source = root / "obs-studio";
 	const auto destination = root / "obs-studio-rust";
 	try {
+		if (mode == "locations-named") {
+			// DROBS imports the obs-rust settings into its own folder, in
+			// every storage root, and leaves both originals untouched.
+			const auto selected = root / "selected";
+			write(destination / "global.ini", "obs-rust global");
+			write(source / "global.ini", "original global");
+			write(selected / "obs-studio-rust/user.ini", "selected obs-rust");
+			MigrateAppConfigLocations(
+				root, {root, selected},
+				[&](const fs::path &copy) {
+					require(read(copy / "global.ini") == "obs-rust global",
+						"obs-rust settings were not the source");
+					write(copy / "global.ini", "DROBS global");
+				},
+				"obs-studio-rust", "drobs");
+			require(read(root / "drobs/global.ini") == "DROBS global", "DROBS settings not published");
+			require(read(selected / "drobs/user.ini") == "selected obs-rust", "selected root not imported");
+			require(read(destination / "global.ini") == "obs-rust global", "obs-rust settings modified");
+			require(read(source / "global.ini") == "original global", "original global modified");
+			require(!fs::exists(root / "drobs.migration"), "migration staging directory left behind");
+			return 0;
+		}
 		if (mode == "locations" || mode == "locations-existing" || mode == "locations-failure") {
 			const auto selected = root / "selected";
 			write(source / "global.ini", "original global");

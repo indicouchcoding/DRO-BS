@@ -4,13 +4,17 @@
 #include <string_view>
 
 #ifdef OBS_RUST_VERSION
-#define OBS_CONFIG_DIRECTORY "obs-studio-rust"
+/* DROBS keeps its own settings, single-instance lock and taskbar identity so it
+ * can run beside OBS Studio and obs-rust. Its first start imports the obs-rust
+ * settings (or, failing that, OBS Studio's); see MigrateRustConfiguration. */
+#define OBS_CONFIG_DIRECTORY "drobs"
+#define OBS_LEGACY_CONFIG_DIRECTORY "obs-studio-rust"
 #define OBS_DESKTOP_ID "io.github.obs_rust.OBSStudioRust"
-#define OBS_RUN_ONCE_NAME "OBSStudioRustCore"
-#define OBS_PORTABLE_RUN_ONCE_NAME "OBSStudioRustPortable"
+#define OBS_RUN_ONCE_NAME "DROBSCore"
+#define OBS_PORTABLE_RUN_ONCE_NAME "DROBSPortable"
 #define OBS_INSTANCE_SOCKET_PREFIX "/io/github/obs_rust/OBSStudioRust"
-#define OBS_WINDOWS_APP_ID L"io.github.obs_rust.OBSStudioRust"
-#define OBS_BSD_THREAD_NAME "OBS Rust runonce"
+#define OBS_WINDOWS_APP_ID L"io.github.indicouchcoding.DROBS"
+#define OBS_BSD_THREAD_NAME "DROBS runonce"
 #else
 #define OBS_CONFIG_DIRECTORY "obs-studio"
 #define OBS_DESKTOP_ID "com.obsproject.Studio"

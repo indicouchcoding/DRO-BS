@@ -1,6 +1,6 @@
 #include "shared/obs-shared-memory-queue/build/shared-memory-queue-windows.pch.h"
 
-#define VIDEO_NAME L"OBSVirtualCamVideo"
+#define VIDEO_NAME L"DROBSVirtualCamVideo"
 
 enum queue_type {
 	SHARED_QUEUE_TYPE_VIDEO,

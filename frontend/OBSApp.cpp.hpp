@@ -496,13 +496,17 @@ bool OBSApp::MigrateRustConfiguration()
 			throw std::runtime_error("Unable to locate the configuration root");
 		}
 		const auto base = ConfigBaseDirectory(configRoot.Get());
-		const auto source = base / "obs-studio";
+		/* DROBS: import the obs-rust settings when they exist, since DROBS
+		 * started out sharing them, and OBS Studio's otherwise. */
+		const char *sourceName = fs::exists(base / OBS_LEGACY_CONFIG_DIRECTORY) ? OBS_LEGACY_CONFIG_DIRECTORY
+											: "obs-studio";
+		const auto source = base / sourceName;
 		const auto destination = base / OBS_CONFIG_DIRECTORY;
 		if (fs::exists(destination) || !fs::exists(source)) {
 			return true;
 		}
 		fs::create_directories(base);
-		QLockFile lock(QString::fromStdString((base / "obs-studio-rust.migration.lock").u8string()));
+		QLockFile lock(QString::fromStdString((base / OBS_CONFIG_DIRECTORY ".migration.lock").u8string()));
 		if (!lock.tryLock(0)) {
 			throw std::runtime_error("Another Rust frontend is migrating its configuration");
 		}
@@ -528,20 +532,24 @@ bool OBSApp::MigrateRustConfiguration()
 			roots.push_back(selected);
 			locations.emplace_back(key, std::move(selected));
 		}
-		MigrateAppConfigLocations(base, roots, [&](const fs::path &copy) {
-			ConfigFile isolated;
-			if (isolated.Open((copy / "global.ini").u8string().c_str(), CONFIG_OPEN_ALWAYS) !=
-			    CONFIG_SUCCESS) {
-				throw std::runtime_error("Unable to open the copied global settings");
-			}
-			for (const auto &[key, root] : locations) {
-				config_set_string(isolated, "Locations", key, root.u8string().c_str());
-			}
-			config_set_string(isolated, "General", "RustConfigImportedFrom", source.u8string().c_str());
-			if (isolated.SaveSafe("tmp") != CONFIG_SUCCESS) {
-				throw std::runtime_error("Unable to save the independent settings locations");
-			}
-		});
+		MigrateAppConfigLocations(
+			base, roots,
+			[&](const fs::path &copy) {
+				ConfigFile isolated;
+				if (isolated.Open((copy / "global.ini").u8string().c_str(), CONFIG_OPEN_ALWAYS) !=
+				    CONFIG_SUCCESS) {
+					throw std::runtime_error("Unable to open the copied global settings");
+				}
+				for (const auto &[key, root] : locations) {
+					config_set_string(isolated, "Locations", key, root.u8string().c_str());
+				}
+				config_set_string(isolated, "General", "RustConfigImportedFrom",
+						  source.u8string().c_str());
+				if (isolated.SaveSafe("tmp") != CONFIG_SUCCESS) {
+					throw std::runtime_error("Unable to save the independent settings locations");
+				}
+			},
+			sourceName, OBS_CONFIG_DIRECTORY);
 	} catch (const std::exception &error) {
 		OBSErrorBox(nullptr, "Rust configuration migration failed: %s. Original settings were preserved.",
 			    error.what());

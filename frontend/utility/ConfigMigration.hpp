@@ -101,20 +101,22 @@ MigrateAppConfig(const std::filesystem::path &source, const std::filesystem::pat
 // global config is published last, after its Locations are finalized.
 inline ConfigMigrationResult
 MigrateAppConfigLocations(const std::filesystem::path &base, const std::vector<std::filesystem::path> &selected,
-			  const std::function<void(const std::filesystem::path &)> &finalize)
+			  const std::function<void(const std::filesystem::path &)> &finalize,
+			  const std::filesystem::path &sourceName = "obs-studio",
+			  const std::filesystem::path &destinationName = "obs-studio-rust")
 {
 	namespace fs = std::filesystem;
 	const auto primary = fs::canonical(base);
 	std::vector<fs::path> created;
 	try {
-		return MigrateAppConfig(base / "obs-studio", base / "obs-studio-rust", {}, [&](const fs::path &copy) {
+		return MigrateAppConfig(base / sourceName, base / destinationName, {}, [&](const fs::path &copy) {
 			for (const auto &root : selected) {
 				if (fs::canonical(root) == primary) {
 					continue;
 				}
-				const auto destination = root / "obs-studio-rust";
+				const auto destination = root / destinationName;
 				auto result =
-					MigrateAppConfig(root / "obs-studio", destination, {}, [](const fs::path &) {});
+					MigrateAppConfig(root / sourceName, destination, {}, [](const fs::path &) {});
 				if (result == ConfigMigrationResult::Imported) {
 					created.push_back(destination);
 				}
