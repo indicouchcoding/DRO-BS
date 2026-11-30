@@ -43,7 +43,7 @@ jobs:
           version: 0.9.61
           build-cache: false
           prebuild-deps-flags: --release
-          save-cache-remote: false
+          save-cache-remote: ${{ github.ref == 'refs/heads/master' }}
           shims: true
 
       - name: Build DROBS 🧱
