@@ -4,6 +4,8 @@
 #include <functional>
 #include <set>
 #include <stdexcept>
+#include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -20,6 +22,47 @@ inline std::filesystem::path ConfigBaseDirectory(const char *root)
 	return base;
 }
 
+// Browser caches rebuild themselves and can hold tens of thousands of files,
+// some of them locked by a running browser helper. Copying them made the
+// first-start import slow and fragile (DROBS on a profile with ~26,000 CEF
+// cache files), so they are left behind.
+inline bool IsDisposableConfigDirectory(const std::filesystem::path &name)
+{
+	const auto text = name.u8string();
+	constexpr std::string_view suffix = "Cache";
+	return text == "CacheStorage" ||
+	       (text.size() >= suffix.size() && text.compare(text.size() - suffix.size(), suffix.size(), suffix) == 0);
+}
+
+inline void CopyConfigTree(const std::filesystem::path &source, const std::filesystem::path &destination,
+			   std::set<std::filesystem::path> &active)
+{
+	namespace fs = std::filesystem;
+	if (fs::is_directory(source)) {
+		const auto canonical = fs::canonical(source);
+		if (!active.insert(canonical).second) {
+			throw std::runtime_error("Configuration contains a directory symlink cycle");
+		}
+		fs::create_directories(destination);
+		for (const auto &entry : fs::directory_iterator(source)) {
+			if (entry.is_directory() && IsDisposableConfigDirectory(entry.path().filename())) {
+				continue;
+			}
+			CopyConfigTree(entry.path(), destination / entry.path().filename(), active);
+		}
+		active.erase(canonical);
+	} else if (fs::is_regular_file(source)) {
+		std::error_code error;
+		fs::copy_file(source, destination, fs::copy_options::overwrite_existing, error);
+		if (error) {
+			throw std::runtime_error("Unable to copy " + source.u8string() + ": " + error.message());
+		}
+	} else {
+		throw std::runtime_error("Configuration contains a file that cannot be safely copied: " +
+					 source.u8string());
+	}
+}
+
 inline void CopyConfigSnapshot(const std::filesystem::path &source, const std::filesystem::path &destination,
 			       std::set<std::filesystem::path> &active)
 {
@@ -30,21 +73,10 @@ inline void CopyConfigSnapshot(const std::filesystem::path &source, const std::f
 	if (!relative.empty() && *relative.begin() != "..") {
 		throw std::runtime_error("Configuration copy destination is inside its source");
 	}
-	if (fs::is_directory(source)) {
-		if (!active.insert(canonical).second) {
-			throw std::runtime_error("Configuration contains a directory symlink cycle");
-		}
-		fs::create_directories(destination);
-		for (const auto &entry : fs::directory_iterator(source)) {
-			CopyConfigSnapshot(entry.path(), destination / entry.path().filename(), active);
-		}
-		active.erase(canonical);
-	} else if (fs::is_regular_file(source)) {
+	if (fs::is_regular_file(source)) {
 		fs::create_directories(destination.parent_path());
-		fs::copy_file(source, destination, fs::copy_options::overwrite_existing);
-	} else {
-		throw std::runtime_error("Configuration contains a file that cannot be safely copied");
 	}
+	CopyConfigTree(source, destination, active);
 }
 
 // The caller holds the frontend migration lock. Overrides pair an original
@@ -63,8 +95,11 @@ MigrateAppConfig(const std::filesystem::path &source, const std::filesystem::pat
 	}
 	const auto staging = destination.parent_path() / (destination.filename().string() + ".migration");
 	fs::create_directories(destination.parent_path());
+	// The caller holds the migration lock, so a staging folder left by an
+	// earlier failed or interrupted import is never published: start over.
+	fs::remove_all(staging);
 	if (!fs::create_directory(staging)) {
-		throw std::runtime_error("An unfinished configuration migration already exists");
+		throw std::runtime_error("Unable to create the configuration migration folder");
 	}
 	struct Cleanup {
 		fs::path path;
@@ -101,20 +136,22 @@ MigrateAppConfig(const std::filesystem::path &source, const std::filesystem::pat
 // global config is published last, after its Locations are finalized.
 inline ConfigMigrationResult
 MigrateAppConfigLocations(const std::filesystem::path &base, const std::vector<std::filesystem::path> &selected,
-			  const std::function<void(const std::filesystem::path &)> &finalize)
+			  const std::function<void(const std::filesystem::path &)> &finalize,
+			  const std::filesystem::path &sourceName = "obs-studio",
+			  const std::filesystem::path &destinationName = "obs-studio-rust")
 {
 	namespace fs = std::filesystem;
 	const auto primary = fs::canonical(base);
 	std::vector<fs::path> created;
 	try {
-		return MigrateAppConfig(base / "obs-studio", base / "obs-studio-rust", {}, [&](const fs::path &copy) {
+		return MigrateAppConfig(base / sourceName, base / destinationName, {}, [&](const fs::path &copy) {
 			for (const auto &root : selected) {
 				if (fs::canonical(root) == primary) {
 					continue;
 				}
-				const auto destination = root / "obs-studio-rust";
+				const auto destination = root / destinationName;
 				auto result =
-					MigrateAppConfig(root / "obs-studio", destination, {}, [](const fs::path &) {});
+					MigrateAppConfig(root / sourceName, destination, {}, [](const fs::path &) {});
 				if (result == ConfigMigrationResult::Imported) {
 					created.push_back(destination);
 				}

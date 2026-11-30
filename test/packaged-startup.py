@@ -49,9 +49,9 @@ def require_config_directory(config: Path, platform: str) -> None:
             raise RuntimeError(
                 "APPDATA is required to locate the frontend configuration"
             )
-        expected = Path(appdata) / "obs-studio-rust"
+        expected = Path(appdata) / "drobs"
     else:
-        expected = Path.home() / "Library/Application Support/obs-studio-rust"
+        expected = Path.home() / "Library/Application Support/drobs"
     if config.resolve() != expected.resolve():
         raise RuntimeError(
             f"fixture must use the frontend configuration directory: {expected}"
@@ -286,7 +286,7 @@ class ConfigFixture:
                     raise RuntimeError(f"migrated {key} lost the selected storage root")
             marker = (
                 self.selected["PluginManagerSettings"]
-                / "obs-studio-rust/plugin_manager/migration-proof.txt"
+                / "drobs/plugin_manager/migration-proof.txt"
             )
             if marker.read_text() != "preserved plugin settings":
                 raise RuntimeError("plugin-manager settings were not migrated")
@@ -1041,7 +1041,7 @@ def main() -> None:  # noqa: C901
             identity_logs = [
                 log
                 for log in current_logs
-                if "Windows AppUserModelID verified: io.github.obs_rust.OBSStudioRust"
+                if "Windows AppUserModelID verified: io.github.indicouchcoding.DROBS"
                 in log
             ]
             if not identity_logs:

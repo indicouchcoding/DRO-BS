@@ -127,12 +127,12 @@ class FlatpakRuntimeTest(unittest.TestCase):
 
     def test_profile_is_in_the_rust_brand_config_directory(self):
         # The Flatpak builds with OBS_BRAND_RUST (#2358), so OBS reads its
-        # profile from and writes its logs to obs-studio-rust; the test
+        # profile from and writes its logs to the DROBS config directory (drobs); the test
         # looked in obs-studio and found no log.
         module = self.module()
         identity = (ROOT / 'frontend/utility/AppIdentity.hpp').read_text()
         directory = re.search(r'#define OBS_CONFIG_DIRECTORY "([^"]+)"', identity)[1]
-        self.assertEqual(directory, 'obs-studio-rust')
+        self.assertEqual(directory, 'drobs')
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             module.write_profile(root, 4456, 'temporary-test-password')

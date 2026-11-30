@@ -79,7 +79,7 @@ jobs:
           Get-PnpDevice -Class AudioEndpoint, MEDIA -ErrorAction SilentlyContinue | Format-Table -AutoSize Status, Class, FriendlyName
           uv run --script ci/vcam_audio_hw.py devices
       - name: Write the saved profile
-        run: uv run --script ci/vcam_audio_hw.py profile --config-root "$env:APPDATA\obs-studio-rust" --tone "$env:RUNNER_TEMP\tone.wav"
+        run: uv run --script ci/vcam_audio_hw.py profile --config-root "$env:APPDATA\drobs" --tone "$env:RUNNER_TEMP\tone.wav"
       - name: Start the Virtual Camera with its microphone
         run: |
           Start-Process C:\obs\bin\64bit\obs64.exe -WorkingDirectory C:\obs\bin\64bit `
@@ -92,7 +92,7 @@ jobs:
         if: always()
         run: |
           Get-Process obs64 -ErrorAction SilentlyContinue | Stop-Process -Force
-          $log = Get-ChildItem "$env:APPDATA\obs-studio-rust\logs" -ErrorAction SilentlyContinue |
+          $log = Get-ChildItem "$env:APPDATA\drobs\logs" -ErrorAction SilentlyContinue |
             Sort-Object LastWriteTime | Select-Object -Last 1
           if (-not $log) { throw 'OBS wrote no log' }
           Copy-Item $log.FullName "$env:RUNNER_TEMP\obs-log.txt"

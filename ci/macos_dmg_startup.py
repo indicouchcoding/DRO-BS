@@ -74,7 +74,7 @@ def main():
                 "--app",
                 app,
                 "--config-dir",
-                Path.home() / "Library/Application Support/obs-studio-rust",
+                Path.home() / "Library/Application Support/drobs",
                 "--platform",
                 "macos",
                 "--config-mode",

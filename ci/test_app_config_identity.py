@@ -156,7 +156,7 @@ class AppConfigIdentityTest(unittest.TestCase):
             ):
                 with self.subTest(portable=portable, name=name):
                     expected = (
-                        root + "/" + name.replace("obs-studio", "obs-studio-rust", 1)
+                        root + "/" + name.replace("obs-studio", "drobs", 1)
                     )
                     self.assertEqual(
                         self.paths(True, portable, name), [expected, expected]
@@ -206,7 +206,7 @@ class AppConfigIdentityTest(unittest.TestCase):
                 )
                 self.assertEqual(
                     subprocess.check_output([str(executable)], text=True),
-                    "/chosen/storage/" + ("obs-studio-rust" if rust else "obs-studio"),
+                    "/chosen/storage/" + ("drobs" if rust else "obs-studio"),
                 )
 
     def test_default_migration_root_has_no_redundant_separator(self):
@@ -280,6 +280,8 @@ class ConfigMigrationTest(unittest.TestCase):
                 "locations",
                 "locations-existing",
                 "locations-failure",
+                "locations-named",
+                "skip-caches",
             ):
                 with self.subTest(mode=mode):
                     completed = subprocess.run(
