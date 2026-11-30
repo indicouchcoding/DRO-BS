@@ -48,6 +48,34 @@ int main(int argc, char **argv)
 	const auto source = root / "obs-studio";
 	const auto destination = root / "obs-studio-rust";
 	try {
+		if (mode == "skip-caches") {
+			// Browser caches are rebuilt, so the import leaves them behind,
+			// and a staging folder from an interrupted import is replaced.
+			const auto browser = source / "plugin_config/obs-browser";
+			write(browser / "Local State", "browser settings");
+			write(browser / "Cache/Cache_Data/f_000001", "cached");
+			write(browser / "profile/Code Cache/js/index", "cached");
+			write(browser / "profile/GPUCache/data_0", "cached");
+			write(browser / "Service Worker/CacheStorage/entry", "cached");
+			write(browser / "Service Worker/Database/CURRENT", "worker settings");
+			write(browser / "profile/Cookies", "cookies");
+			write(root / "drobs.migration/partial.ini", "left by an interrupted import");
+			const auto result = MigrateAppConfig(source, root / "drobs", {}, [](const fs::path &) {});
+			const auto copied = root / "drobs/plugin_config/obs-browser";
+			require(result == ConfigMigrationResult::Imported, "import did not run");
+			require(read(copied / "Local State") == "browser settings", "browser settings missing");
+			require(read(copied / "profile/Cookies") == "cookies", "browser logins missing");
+			require(read(copied / "Service Worker/Database/CURRENT") == "worker settings",
+				"service worker settings missing");
+			require(!fs::exists(copied / "Cache") && !fs::exists(copied / "profile/Code Cache") &&
+					!fs::exists(copied / "profile/GPUCache") &&
+					!fs::exists(copied / "Service Worker/CacheStorage"),
+				"browser caches were copied");
+			require(!fs::exists(root / "drobs/partial.ini"), "interrupted import leaked into settings");
+			require(!fs::exists(root / "drobs.migration"), "migration staging directory left behind");
+			require(fs::exists(browser / "Cache/Cache_Data/f_000001"), "original cache modified");
+			return 0;
+		}
 		if (mode == "locations-named") {
 			// DROBS imports the obs-rust settings into its own folder, in
 			// every storage root, and leaves both originals untouched.

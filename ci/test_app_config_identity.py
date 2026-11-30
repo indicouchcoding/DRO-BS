@@ -281,6 +281,7 @@ class ConfigMigrationTest(unittest.TestCase):
                 "locations-existing",
                 "locations-failure",
                 "locations-named",
+                "skip-caches",
             ):
                 with self.subTest(mode=mode):
                     completed = subprocess.run(
