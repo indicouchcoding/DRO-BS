@@ -132,7 +132,7 @@ def check_cef_source_line(lines: str) -> None:
 
 # OBS_CONFIG_DIRECTORY of the Rust brand (frontend/utility/AppIdentity.hpp),
 # which the Flatpak builds with (#2358).
-CONFIG_DIRECTORY = 'obs-studio-rust'
+CONFIG_DIRECTORY = 'drobs'
 
 
 def logs_directory(output: Path) -> Path:

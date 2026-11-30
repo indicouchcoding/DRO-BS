@@ -158,12 +158,12 @@ class PackagedStartupTest(unittest.TestCase):
             tempfile.TemporaryDirectory() as root,
             patch.dict("os.environ", {"APPDATA": root}),
         ):
-            smoke.require_config_directory(Path(root) / "obs-studio-rust", "windows")
+            smoke.require_config_directory(Path(root) / "drobs", "windows")
             with self.assertRaisesRegex(RuntimeError, "frontend configuration"):
                 smoke.require_config_directory(Path(root) / "unrelated", "windows")
         with patch.object(Path, "home", return_value=Path("/example")):
             smoke.require_config_directory(
-                Path("/example/Library/Application Support/obs-studio-rust"), "macos"
+                Path("/example/Library/Application Support/drobs"), "macos"
             )
             with self.assertRaisesRegex(RuntimeError, "frontend configuration"):
                 smoke.require_config_directory(Path("/example/unrelated"), "macos")

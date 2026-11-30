@@ -638,7 +638,7 @@ jobs:
             uv run --no-project ci/vst3_package_probe.py --app $App --archive vst3-probe/vst3-probe.tar
             if ( $LASTEXITCODE -ne 0 ) { exit $LASTEXITCODE }
           }
-          $Config = Join-Path $env:APPDATA 'obs-studio-rust'
+          $Config = Join-Path $env:APPDATA 'drobs'
           # #3221: install the probe's dependencies once, from its uv lockfile,
           # so a slow pypi.org is not in the path of every launch.
           $env:UV_HTTP_RETRIES = '5'
