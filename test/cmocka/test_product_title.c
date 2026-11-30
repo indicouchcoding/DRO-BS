@@ -22,8 +22,7 @@ static void check(const char *release, const char *describe, const char *want)
 static void release_build_shows_release_version(void **state)
 {
 	(void)state;
-	check("0.1.0-beta.20261023", "obs-studio-rust-v0.1.0-beta.20261022-3-gabc1234",
-	      "DROBS 0.1.0-beta.20261023");
+	check("0.1.0-beta.20261023", "obs-studio-rust-v0.1.0-beta.20261022-3-gabc1234", "DROBS 0.1.0-beta.20261023");
 	check("0.1.0-beta.20261023", NULL, "DROBS 0.1.0-beta.20261023");
 }
 
@@ -33,8 +32,7 @@ static void dev_build_shows_newest_tag_with_dev_suffix(void **state)
 	check(NULL, "obs-studio-rust-v0.1.0-beta.20261023-78-g4527fbf78",
 	      "DROBS 0.1.0-beta.20261023-dev+78-g4527fbf78");
 	/* An empty release version is no release version. */
-	check("", "obs-studio-rust-v0.1.0-beta.20261023-78-g4527fbf78",
-	      "DROBS 0.1.0-beta.20261023-dev+78-g4527fbf78");
+	check("", "obs-studio-rust-v0.1.0-beta.20261023-78-g4527fbf78", "DROBS 0.1.0-beta.20261023-dev+78-g4527fbf78");
 	/* Built exactly at the tag: still a dev build. */
 	check(NULL, "obs-studio-rust-v0.2.0-0-g0123abc", "DROBS 0.2.0-dev+0-g0123abc");
 }
