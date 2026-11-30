@@ -529,9 +529,6 @@ static int run_program(fstream &logFile, int argc, char *argv[])
 	OBSApp program(argc, argv, profilerNameStore.get());
 	const double appCreateMs = (double)(os_gettime_ns() - appStarted) / 1e6;
 	double appInitMs = 0.0;
-	auto logEarlySteps = [&]() {
-		program.LogStartupTiming(appCreateMs, appInitMs);
-	};
 	try {
 		QAccessible::installFactory(accessibleFactory);
 		QFontDatabase::addApplicationFont(":/fonts/OpenSans-Regular.ttf");
@@ -577,7 +574,6 @@ static int run_program(fstream &logFile, int argc, char *argv[])
 
 		if (!created_log) {
 			create_log_file(logFile);
-			logEarlySteps();
 			created_log = true;
 		}
 
@@ -605,11 +601,11 @@ static int run_program(fstream &logFile, int argc, char *argv[])
 
 		if (!created_log) {
 			create_log_file(logFile);
-			logEarlySteps();
 		}
 
 		obs_main_host_verify_startup();
 		program.checkForUncleanShutdown();
+		program.LogStartupTiming(appCreateMs, appInitMs);
 
 		qInstallMessageHandler([](QtMsgType type, const QMessageLogContext &, const QString &message) {
 			switch (type) {
