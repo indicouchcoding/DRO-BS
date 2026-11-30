@@ -1342,6 +1342,13 @@ string OBSApp::GetVersionString(bool platform) const
 	return ver.str();
 }
 
+/* DROBS: the startup steps before the log file existed. */
+void OBSApp::LogStartupTiming(double appCreateMs, double appInitMs) const
+{
+	blog(LOG_INFO, "Startup timing: process age %.0f ms, Qt application %.0f ms, AppInit %.0f ms",
+	     GetProcessAgeMs(), appCreateMs, appInitMs);
+}
+
 bool OBSApp::IsPortableMode()
 {
 	return portable_mode;

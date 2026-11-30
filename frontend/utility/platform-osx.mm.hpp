@@ -510,6 +510,11 @@ const char *GetPlatformRenderModule(const char *renderer)
 #endif
 }
 
+double GetProcessAgeMs()
+{
+	return -1.0;
+}
+
 std::string GetPlatformVersionName()
 {
 	return "mac";

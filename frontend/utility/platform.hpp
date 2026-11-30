@@ -114,6 +114,9 @@ void PlatformLocalTime(const time_t *now, struct tm *out);
 const char *GetPlatformRenderModule(const char *renderer);
 /* "windows", "mac", "linux", ... as shown in the version string. */
 std::string GetPlatformVersionName();
+/* Milliseconds since this process started, or a negative value where the
+ * platform cannot tell (the startup timing lines). */
+double GetProcessAgeMs();
 const char *GetPlatformInputAudioSource();
 const char *GetPlatformOutputAudioSource();
 bool IsPortableModeAllowed();
