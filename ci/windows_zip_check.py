@@ -122,7 +122,7 @@ def version_problem(output: str, expected: str | None) -> str | None:
     """Why `obs64.exe --version` output is not the Rust beta `expected`, or None."""
     if not expected:
         return None
-    want = f"OBS-Studio-Rust {expected} (based on OBS "
+    want = f"DROBS {expected} (based on OBS "
     if output.startswith(want):
         return None
     return f"expected {want!r}... from --version, got {output.strip()!r}"

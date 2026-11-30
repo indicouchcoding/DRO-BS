@@ -1339,9 +1339,12 @@ bool OBSApp::IsPortableMode()
 	return portable_mode;
 }
 
+/* DROBS: the built-in updater installs signed obs-rust releases, which would
+ * replace DROBS with upstream obs-rust, so it stays off until DROBS publishes
+ * its own signed update feed. */
 bool OBSApp::IsUpdaterDisabled()
 {
-	return opt_disable_updater;
+	return true;
 }
 
 bool OBSApp::IsMissingFilesCheckDisabled()

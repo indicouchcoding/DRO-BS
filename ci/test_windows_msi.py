@@ -59,7 +59,7 @@ class GeneratorConfig(unittest.TestCase):
 
     def test_msi_is_branded_beta_with_a_numeric_version_and_no_pdbs(self):
         values = self.evaluate("WIX")
-        self.assertEqual(values["NAME"], "OBS-Studio-Rust BETA")
+        self.assertEqual(values["NAME"], "DROBS")
         self.assertEqual(values["VERSION"], "32.1.0")
         self.assertTrue(values["PRE"].endswith("cpack-wix-strip-pdb.cmake"))
 
