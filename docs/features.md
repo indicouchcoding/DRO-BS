@@ -489,7 +489,7 @@ not get a line.
 - **Image sources load in the background.** A scene collection with
   Image sources opens without waiting for each picture to decode: the
   pictures decode side by side and appear a moment after the window. On an
-  i7-8700K with seven Image sources this took 570 ms off startup. Slideshow
+  i7-8700K, seven Image sources used to hold startup back 570 ms. Slideshow
   pictures still load as before. *All*, DROBS. PR
   [indicouchcoding/DRO-BS#6](https://github.com/indicouchcoding/DRO-BS/pull/6).
 - **Faster launch on NVIDIA machines.** 4.3 times faster to the main window
