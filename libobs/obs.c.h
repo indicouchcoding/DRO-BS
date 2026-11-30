@@ -1811,7 +1811,13 @@ static obs_source_t *obs_load_source_type(obs_data_t *source_data, bool is_priva
 		}
 	}
 
+	/* DROBS: name the sources that slow down loading a scene collection, so
+	 * startup tuning can target them. Only slow ones are logged. */
+	const uint64_t create_start = os_gettime_ns();
 	source = obs_source_create_set_last_ver(canvas, v_id, name, uuid, settings, hotkeys, prev_ver, is_private);
+	const uint64_t create_ms = (os_gettime_ns() - create_start) / 1000000;
+	if (create_ms >= 20)
+		blog(LOG_INFO, "Slow source load: '%s' (%s) took %" PRIu64 " ms", name, id, create_ms);
 
 	if (source->owns_info_id) {
 		bfree((void *)(uintptr_t)source->info.unversioned_id);
