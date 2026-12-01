@@ -486,6 +486,12 @@ not get a line.
   last sound, when its peak hold falls back. *All*, 2026-10-17. Issue
   [#1281](https://github.com/obs-rust/obs-studio/issues/1281), PR
   [#1307](https://github.com/obs-rust/obs-studio/pull/1307).
+- **Startup timing in the log.** The log names each startup step that
+  takes 20 ms or more (`Slow startup step:`), each source that takes 20 ms
+  or more to load (`Slow source load:`), and how long the process ran
+  before the log started (`Startup timing:`). *All* (process age: Windows),
+  DROBS. PRs [indicouchcoding/DRO-BS#5](https://github.com/indicouchcoding/DRO-BS/pull/5),
+  [indicouchcoding/DRO-BS#7](https://github.com/indicouchcoding/DRO-BS/pull/7).
 - **Image sources load in the background.** A scene collection with
   Image sources opens without waiting for each picture to decode: the
   pictures decode side by side and appear a moment after the window. On an

@@ -56,6 +56,23 @@ enum class LogFileState { NoState, New, Uploaded };
 class PluginManager;
 } // namespace OBS
 
+/* DROBS startup timing: Mark() logs the step that just ended when it took
+ * 20 ms or more, so a startup log names what holds the window back. */
+class StartupSteps {
+	uint64_t last = os_gettime_ns();
+
+public:
+	void Mark(const char *step)
+	{
+		const uint64_t now = os_gettime_ns();
+		const double ms = (double)(now - last) / 1e6;
+		if (ms >= 20.0) {
+			blog(LOG_INFO, "Slow startup step: %s took %.0f ms", step, ms);
+		}
+		last = now;
+	}
+};
+
 struct UpdateBranch {
 	QString name;
 	QString display_name;
@@ -189,6 +206,7 @@ public:
 	std::string GetVersionString(bool platform = true) const;
 	std::string GetProductString(bool platform = true) const;
 	bool IsPortableMode();
+	void LogStartupTiming(double appCreateMs, double appInitMs) const;
 	bool IsUpdaterDisabled();
 	bool IsMissingFilesCheckDisabled();
 

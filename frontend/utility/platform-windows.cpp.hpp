@@ -541,6 +541,23 @@ const char *GetPlatformRenderModule(const char *renderer)
 	return (astrcmpi(renderer, "Direct3D 11") == 0) ? DL_D3D11 : DL_OPENGL;
 }
 
+double GetProcessAgeMs()
+{
+	FILETIME created, exited, kernel, user, now;
+	if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user)) {
+		return -1.0;
+	}
+	GetSystemTimePreciseAsFileTime(&now);
+
+	ULARGE_INTEGER start, current;
+	start.LowPart = created.dwLowDateTime;
+	start.HighPart = created.dwHighDateTime;
+	current.LowPart = now.dwLowDateTime;
+	current.HighPart = now.dwHighDateTime;
+	/* FILETIME counts 100 ns intervals */
+	return current.QuadPart > start.QuadPart ? (double)(current.QuadPart - start.QuadPart) / 10000.0 : 0.0;
+}
+
 std::string GetPlatformVersionName()
 {
 	if (sizeof(void *) == 8) {
