@@ -492,6 +492,12 @@ not get a line.
   i7-8700K, seven Image sources used to hold startup back 570 ms. Slideshow
   pictures still load as before. *All*, DROBS. PR
   [indicouchcoding/DRO-BS#6](https://github.com/indicouchcoding/DRO-BS/pull/6).
+- **Themes build the main window faster.** The theme's base font is now
+  set once for the whole app instead of on every widget through the
+  stylesheet, so the window looks the same. With Yami Grey on an i7-8700K
+  the main window was built in about 35 ms instead of 330 to 700 ms, and
+  DROBS opened about 0.5 s sooner. *All*, DROBS. PR
+  [indicouchcoding/DRO-BS#9](https://github.com/indicouchcoding/DRO-BS/pull/9).
 - **Faster launch on NVIDIA machines.** 4.3 times faster to the main window
   and 19 % less memory on an NVIDIA streaming machine (see the README): the
   VAAPI probe skips decode-only drivers, the NVENC test result is reused
