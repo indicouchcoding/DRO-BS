@@ -768,6 +768,67 @@ static QString PrepareQSS(const QHash<QString, OBSThemeVariable> &vars, const QS
 	return stylesheet;
 }
 
+/* DROBS: a font on the bare QWidget rule makes Qt work out a font for every
+ * widget it styles. On Windows that cost 300-700 ms while the main window was
+ * built. Take that font out of the stylesheet and make it the application
+ * font instead: every widget inherits it, so the window looks the same. */
+static bool HoistBaseFont(QString &stylesheet, QFont &font)
+{
+	static const QRegularExpression rule(QStringLiteral(R"((?:^|(?<=[}/]))\s*QWidget\s*\{([^{}]*)\})"));
+	static const QRegularExpression family(QStringLiteral(R"(\s*font-family\s*:\s*([^;]+);)"));
+	static const QRegularExpression size(QStringLiteral(R"(\s*font-size\s*:\s*([0-9]*\.?[0-9]+)\s*(pt|px)\s*;)"));
+
+	bool hoisted = false;
+	qsizetype from = 0;
+	for (;;) {
+		const QRegularExpressionMatch match = rule.match(stylesheet, from);
+		if (!match.hasMatch()) {
+			break;
+		}
+
+		QString body = match.captured(1);
+
+		const QRegularExpressionMatch familyMatch = family.match(body);
+		if (familyMatch.hasMatch()) {
+			QStringList families;
+			for (QString name : familyMatch.captured(1).split(',')) {
+				name = name.trimmed();
+				if (name.size() >= 2 && (name.front() == '\'' || name.front() == '"') &&
+				    name.back() == name.front()) {
+					name = name.sliced(1, name.size() - 2);
+				}
+				if (!name.isEmpty()) {
+					families << name;
+				}
+			}
+			if (!families.isEmpty()) {
+				font.setFamilies(families);
+			}
+			body.remove(familyMatch.capturedStart(0), familyMatch.capturedLength(0));
+			hoisted = true;
+		}
+
+		const QRegularExpressionMatch sizeMatch = size.match(body);
+		if (sizeMatch.hasMatch()) {
+			const double value = sizeMatch.captured(1).toDouble();
+			if (value > 0.0) {
+				if (sizeMatch.captured(2) == QStringLiteral("px")) {
+					font.setPixelSize(static_cast<int>(value + 0.5));
+				} else {
+					font.setPointSizeF(value);
+				}
+			}
+			body.remove(sizeMatch.capturedStart(0), sizeMatch.capturedLength(0));
+			hoisted = true;
+		}
+
+		stylesheet.replace(match.capturedStart(1), match.capturedLength(1), body);
+		from = match.capturedStart(1) + body.size() + 1;
+	}
+
+	return hoisted;
+}
+
 template<typename T> static void FillEnumMap(QHash<QString, T> &map)
 {
 	QMetaEnum meta = QMetaEnum::fromType<T>();
@@ -968,8 +1029,11 @@ bool OBSApp::SetTheme(const QString &name)
 		}
 	}
 
-	const QString stylesheet = PrepareQSS(vars, contents);
+	QString stylesheet = PrepareQSS(vars, contents);
+	QFont baseFont(defaultFont);
+	HoistBaseFont(stylesheet, baseFont);
 	const QPalette palette = PreparePalette(vars, defaultPalette);
+	setFont(baseFont);
 	setPalette(palette);
 	setStyleSheet(stylesheet);
 
@@ -1026,6 +1090,7 @@ static map<string, string> themeMigrations = {
 bool OBSApp::InitTheme()
 {
 	defaultPalette = palette();
+	defaultFont = font();
 	setStyle(CreatePlatformThemeStyle());
 
 	/* Set search paths for custom 'theme:' URI prefix */
