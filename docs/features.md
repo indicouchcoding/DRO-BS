@@ -492,6 +492,9 @@ not get a line.
   before the log started (`Startup timing:`). *All* (process age: Windows),
   DROBS. PRs [indicouchcoding/DRO-BS#5](https://github.com/indicouchcoding/DRO-BS/pull/5),
   [indicouchcoding/DRO-BS#7](https://github.com/indicouchcoding/DRO-BS/pull/7).
+- **DRO-BS logo.** The app icon, window icon, installer icon and README
+  carry the DRO-BS logo. *All*, DROBS. PR
+  [indicouchcoding/DRO-BS#12](https://github.com/indicouchcoding/DRO-BS/pull/12).
 - **Image sources load in the background.** A scene collection with
   Image sources opens without waiting for each picture to decode: the
   pictures decode side by side and appear a moment after the window. On an

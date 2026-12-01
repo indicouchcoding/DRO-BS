@@ -1,8 +1,18 @@
-<p align="center">
-  <a href="#windows-x64-arm64"><img src="docs/images/download-windows.svg" alt="Download OBS-Studio-Rust for Windows" height="44"></a> &nbsp;&nbsp; <a href="#macos-arm64-x86_64"><img src="docs/images/download-macos.svg" alt="Download OBS-Studio-Rust for macOS" height="44"></a> &nbsp;&nbsp; <a href="#linux-x86_64"><img src="docs/images/download-linux.svg" alt="Download OBS-Studio-Rust for Linux" height="44"></a>
-</p>
+<p align="center"><img src="docs/images/drobs-logo.png" alt="DRO-BS logo" width="320"></p>
 
-# obs-studio-rust
+# DRO-BS
+
+**Live · Capture · Stream · Build.** DRO-BS is a lightweight streaming and recording app for Windows, made to run well on older PCs. It is a fork of [obs-rust/obs-studio](https://github.com/obs-rust/obs-studio), the hybrid Rust/C/C++ rewrite of [OBS Studio](https://github.com/obsproject/obs-studio). It keeps OBS's scenes, sources, plugins and settings, and adds:
+
+- **A faster start:** images load in the background, the theme builds the window about 0.5 s sooner, and the NVENC capability test is cached.
+- **A lighter install:** plugins most streamers never use are left out.
+- **Its own identity:** settings live in `%APPDATA%\drobs` and are imported from OBS on first start, alongside DRO-BS's own virtual camera.
+
+DRO-BS is licensed under the GPL-2.0, like OBS Studio. See [docs/features.md](docs/features.md) for the full list of changes.
+
+---
+
+## About the upstream project: obs-studio-rust
 
 > [!IMPORTANT]
 > **We’re unifying OBS into one hybrid Rust/C/C++ build.**
