@@ -85,7 +85,7 @@ int main(int argc, char **argv)
 
 def hoist_source():
     text = THEMES.read_text()
-    start = text.index('static bool HoistBaseFont(')
+    start = text.index('static QStringList ParseFontFamilies(')
     end = text.index('template<typename T> static void FillEnumMap(', start)
     return text[start:end]
 
@@ -107,7 +107,7 @@ class ThemeBaseFontTest(unittest.TestCase):
             raise unittest.SkipTest('C++ compiler or Qt6Gui unavailable')
         with tempfile.TemporaryDirectory(prefix='theme-font-') as tmp:
             src = Path(tmp) / 'hoist.cpp'
-            src.write_text('#include <QFile>\n' + HARNESS % hoist_source())
+            src.write_text('#include <QFile>\n#include <cmath>\n' + HARNESS % hoist_source())
             binary = Path(tmp) / 'hoist'
             build = subprocess.run([compiler, '-std=c++17', '-fPIC', str(src), '-o', str(binary),
                                     *flags.stdout.split()], capture_output=True, text=True)
