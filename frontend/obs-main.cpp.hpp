@@ -525,7 +525,10 @@ static int run_program(fstream &logFile, int argc, char *argv[])
 	 * elements (e.g. Hotkeys) and it is actually faster to disable it. */
 	qputenv("QT_NO_SUBTRACTOPAQUESIBLINGS", "1");
 
+	const uint64_t appStarted = os_gettime_ns();
 	OBSApp program(argc, argv, profilerNameStore.get());
+	const double appCreateMs = (double)(os_gettime_ns() - appStarted) / 1e6;
+	double appInitMs = 0.0;
 	try {
 		QAccessible::installFactory(accessibleFactory);
 		QFontDatabase::addApplicationFont(":/fonts/OpenSans-Regular.ttf");
@@ -534,7 +537,9 @@ static int run_program(fstream &logFile, int argc, char *argv[])
 
 		bool created_log = false;
 
+		const uint64_t appInitStarted = os_gettime_ns();
 		program.AppInit();
+		appInitMs = (double)(os_gettime_ns() - appInitStarted) / 1e6;
 		delete_oldest_file(false, "obs-studio/profiler_data");
 
 		OBSTranslator translator;
@@ -600,6 +605,7 @@ static int run_program(fstream &logFile, int argc, char *argv[])
 
 		obs_main_host_verify_startup();
 		program.checkForUncleanShutdown();
+		program.LogStartupTiming(appCreateMs, appInitMs);
 
 		qInstallMessageHandler([](QtMsgType type, const QMessageLogContext &, const QString &message) {
 			switch (type) {

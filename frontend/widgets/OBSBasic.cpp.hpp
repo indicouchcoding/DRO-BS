@@ -84,7 +84,9 @@ OBSBasic::OBSBasic(QWidget *parent) : OBSMainWindow(parent), undo_s(ui), ui(new 
 
 	api = InitializeAPIInterface(this);
 
+	StartupSteps steps;
 	ui->setupUi(this);
+	steps.Mark("main window layout (setupUi)");
 	ui->previewDisabledWidget->setVisible(false);
 
 	/* Set up streaming connections */
@@ -292,6 +294,7 @@ OBSBasic::OBSBasic(QWidget *parent) : OBSMainWindow(parent), undo_s(ui), ui(new 
 	name << App()->GetProductString();
 	blog(LOG_INFO, "%s", name.str().c_str());
 	blog(LOG_INFO, "---------------------------------");
+	steps.Mark("main window docks and controls");
 
 	UpdateTitleBar();
 
@@ -836,6 +839,7 @@ void OBSBasic::OBSInit()
 {
 	ProfileScope("OBSBasic::OBSInit");
 	const uint64_t startupStarted = os_gettime_ns();
+	StartupSteps steps;
 
 	if (!InitBasicConfig()) {
 		throw "Failed to load basic.ini";
@@ -843,6 +847,7 @@ void OBSBasic::OBSInit()
 	if (!ResetAudio()) {
 		throw "Failed to initialize audio";
 	}
+	steps.Mark("settings and audio");
 
 	int ret = 0;
 
@@ -861,6 +866,8 @@ void OBSBasic::OBSInit()
 		}
 	}
 
+	steps.Mark("video and graphics");
+
 	GpuStatus::Init();
 
 	/* load audio monitoring */
@@ -873,9 +880,12 @@ void OBSBasic::OBSInit()
 		blog(LOG_INFO, "Audio monitoring device:\n\tname: %s\n\tid: %s", device_name, device_id);
 	}
 
+	steps.Mark("GPU status and audio monitoring");
+
 	InitOBSCallbacks();
 	InitHotkeys();
 	ui->preview->Init();
+	steps.Mark("hotkeys and preview");
 
 	/* hack to prevent elgato from loading its own QtNetwork that it tries
 	 * to ship with */
@@ -889,13 +899,17 @@ void OBSBasic::OBSInit()
 	// Thus, the profile and scene collection discovery needs to happen before any access to that information happens,
 	// but after initializing global settings, to ensure legacy code gets valid path information.
 	RefreshSceneCollections(true);
+	steps.Mark("scene collection list");
 
 	App()->loadAppModules();
+	steps.Mark("plugins");
 
 #ifdef BROWSER_AVAILABLE
 	cef = obs_browser_init_panel();
 	cef_js_avail = cef && obs_browser_qcef_version() >= 3;
 #endif
+
+	steps.Mark("browser panel");
 
 	vcamEnabled = (obs_get_output_flags(VIRTUAL_CAM_ID) & OBS_OUTPUT_VIDEO) != 0;
 	if (vcamEnabled) {
@@ -916,6 +930,7 @@ void OBSBasic::OBSInit()
 	CreateHotkeys();
 
 	InitPrimitives();
+	steps.Mark("encoders, service and outputs");
 
 	sceneDuplicationMode = config_get_bool(App()->GetUserConfig(), "BasicWindow", "SceneDuplicationMode");
 	swapScenesMode = config_get_bool(App()->GetUserConfig(), "BasicWindow", "SwapScenesMode");
@@ -950,6 +965,7 @@ void OBSBasic::OBSInit()
 		UpdateContextBar(true);
 	}
 	UpdateEditMenu();
+	steps.Mark("studio mode and toolbars");
 
 	{
 		ProfileScope("OBSBasic::Load");
@@ -980,6 +996,7 @@ void OBSBasic::OBSInit()
 	}
 
 	loaded = true;
+	steps.Mark("scene collection");
 
 	previewEnabled = config_get_bool(App()->GetUserConfig(), "BasicWindow", "PreviewEnabled");
 
@@ -1042,6 +1059,8 @@ void OBSBasic::OBSInit()
 	}
 #endif
 
+	steps.Mark("show window");
+
 	// Set up Audio Mixer dock
 	AudioMixer *audioMixer = new AudioMixer(this);
 	ui->mixerDock->setWidget(audioMixer);
@@ -1049,9 +1068,12 @@ void OBSBasic::OBSInit()
 
 	connect(ui->mixerDock, &QDockWidget::customContextMenuRequested, audioMixer, &AudioMixer::showMixerContextMenu);
 
+	steps.Mark("audio mixer");
+
 	/* setup stats dock */
 	OBSBasicStats *statsDlg = new OBSBasicStats(statsDock, false);
 	statsDock->setWidget(statsDlg);
+	steps.Mark("stats dock");
 
 	/* ----------------------------- */
 	/* add custom browser docks      */
@@ -1071,6 +1093,7 @@ void OBSBasic::OBSInit()
 		LoadExtraBrowserDocks();
 	}
 #endif
+	steps.Mark("custom browser docks");
 
 #ifdef YOUTUBE_ENABLED
 	/* setup YouTube app dock */
@@ -1084,6 +1107,7 @@ void OBSBasic::OBSInit()
 	if (!dockLayout->Load(App()->GetUserConfig(), "BasicWindow")) {
 		on_resetDocks_triggered(true);
 	}
+	steps.Mark("YouTube dock and dock layout");
 
 	bool pre23Defaults = config_get_bool(App()->GetUserConfig(), "General", "Pre23Defaults");
 	if (pre23Defaults) {
@@ -1199,13 +1223,16 @@ void OBSBasic::OBSInit()
 	}
 
 	UpdatePreviewProgramIndicators();
+	steps.Mark("menus and system tray");
 	OnFirstLoad();
+	steps.Mark("first load (accounts, plugin events)");
 
 	if (!hideWindowOnStart) {
 		activateWindow();
 	}
 
 	App()->handlePluginLoadState();
+	steps.Mark("plugin load state");
 
 	/* The startup probe's readiness signal (#3241): obs-websocket answers from
 	 * its own thread while OBSInit is still running, so this summary — the last

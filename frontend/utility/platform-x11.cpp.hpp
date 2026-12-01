@@ -391,6 +391,11 @@ const char *GetPlatformRenderModule(const char *)
 	return DL_OPENGL;
 }
 
+double GetProcessAgeMs()
+{
+	return -1.0;
+}
+
 std::string GetPlatformVersionName()
 {
 #if defined(__OpenBSD__)
