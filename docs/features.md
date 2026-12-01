@@ -492,6 +492,11 @@ not get a line.
   before the log started (`Startup timing:`). *All* (process age: Windows),
   DROBS. PRs [indicouchcoding/DRO-BS#5](https://github.com/indicouchcoding/DRO-BS/pull/5),
   [indicouchcoding/DRO-BS#7](https://github.com/indicouchcoding/DRO-BS/pull/7).
+- **Streaming works with network optimizations on (Windows).** The
+  `os_event_t` pointer is the Win32 event handle again, as in the C, so
+  the RTMP socket thread no longer fails its first wait and the stream no
+  longer disconnects and reconnects every few seconds. *Windows*, DROBS.
+  PR [indicouchcoding/DRO-BS#10](https://github.com/indicouchcoding/DRO-BS/pull/10).
 - **Image sources load in the background.** A scene collection with
   Image sources opens without waiting for each picture to decode: the
   pictures decode side by side and appear a moment after the window. On an
