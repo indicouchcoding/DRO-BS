@@ -52,9 +52,9 @@ use obs_core::ffi::source_profiler::{
     source_profiler_source_tick_start,
 };
 use obs_core::source_profiler::{
-    CircleBuf, Entry, FRAME_BUFFER_SIZE, Fill, Handle, Host, LATE_WINDOW_SECONDS, ProfilerResult,
-    RangeData, SourceLabel, SourceProfiler, calculate_fps, calculate_render, calculate_tick,
-    results_json, status_json,
+    AsyncCounters, AudioCounters, AudioFilterCounters, CircleBuf, Entry, FRAME_BUFFER_SIZE, Fill,
+    Handle, Host, LATE_WINDOW_SECONDS, ProfilerResult, RangeData, SourceLabel, SourceProfiler,
+    calculate_fps, calculate_render, calculate_tick, results_json, status_json,
 };
 use proptest::prelude::*;
 
@@ -63,7 +63,13 @@ static ORACLE: Mutex<()> = Mutex::new(());
 
 const OBS_SOURCE_VIDEO: u32 = 1;
 const OBS_SOURCE_ASYNC_VIDEO: u32 = 5;
-const SOURCE_FLAGS: [u32; 3] = [OBS_SOURCE_VIDEO, OBS_SOURCE_ASYNC_VIDEO, OBS_SOURCE_VIDEO];
+/// `OBS_SOURCE_AUDIO`: source 0 also has audio (#5996).
+const OBS_SOURCE_AUDIO: u32 = 2;
+const SOURCE_FLAGS: [u32; 3] = [
+    OBS_SOURCE_VIDEO | OBS_SOURCE_AUDIO,
+    OBS_SOURCE_ASYNC_VIDEO,
+    OBS_SOURCE_VIDEO,
+];
 const RINGS: usize = 7;
 
 unsafe extern "C" {
@@ -82,6 +88,16 @@ struct Fake {
     range: Cell<RangeData>,
     async_flags: RefCell<HashMap<Handle, bool>>,
     last_async: RefCell<HashMap<Handle, u64>>,
+    /// The frame queue counters of each source (#5992).
+    queues: RefCell<HashMap<Handle, AsyncCounters>>,
+    /// The sources with audio, their audio counters and the audio sample
+    /// rate (#5996); 0 stands for no audio output.
+    audio_sources: RefCell<Vec<Handle>>,
+    audio: RefCell<HashMap<Handle, AudioCounters>>,
+    audio_rate: Cell<u32>,
+    /// The audio filter counters of the sources the ops made filters with
+    /// `filter_audio` (#6015).
+    audio_filters: RefCell<HashMap<Handle, AudioFilterCounters>>,
     destroyed_timers: RefCell<Vec<Handle>>,
     destroyed_ranges: RefCell<Vec<Handle>>,
     warnings: Cell<usize>,
@@ -109,6 +125,11 @@ impl Fake {
             }),
             async_flags: RefCell::new(HashMap::new()),
             last_async: RefCell::new(HashMap::new()),
+            queues: RefCell::new(HashMap::new()),
+            audio_sources: RefCell::new(Vec::new()),
+            audio: RefCell::new(HashMap::new()),
+            audio_rate: Cell::new(0),
+            audio_filters: RefCell::new(HashMap::new()),
             destroyed_timers: RefCell::new(Vec::new()),
             destroyed_ranges: RefCell::new(Vec::new()),
             warnings: Cell::new(0),
@@ -176,6 +197,43 @@ impl Host for Fake {
     fn last_async_ts(&self, source: Handle) -> u64 {
         self.last_async.borrow().get(&source).copied().unwrap_or(0)
     }
+    fn audio_filter_counters(&self, source: Handle) -> Option<AudioFilterCounters> {
+        // As the libobs reader: the slowest call goes back to 0.
+        let mut filters = self.audio_filters.borrow_mut();
+        let counters = filters.get_mut(&source)?;
+        let read = *counters;
+        counters.max_ns = 0;
+        Some(read)
+    }
+    fn audio_counters(&self, source: Handle) -> Option<AudioCounters> {
+        // As the libobs host: an input source with audio, with an audio
+        // output; a filter has none (#6015).
+        let rate = self.audio_rate.get();
+        if rate == 0
+            || !self.audio_sources.borrow().contains(&source)
+            || self.audio_filters.borrow().contains_key(&source)
+        {
+            return None;
+        }
+        let mut counters = self
+            .audio
+            .borrow()
+            .get(&source)
+            .copied()
+            .unwrap_or_default();
+        counters.sample_rate = rate;
+        Some(counters)
+    }
+    fn async_counters(&self, source: Handle) -> Option<AsyncCounters> {
+        // As the libobs host: only an async video source has them.
+        self.is_async_video(source).then(|| {
+            self.queues
+                .borrow()
+                .get(&source)
+                .copied()
+                .unwrap_or_default()
+        })
+    }
     fn warn_disjoint(&self) {
         self.warnings.set(self.warnings.get() + 1);
     }
@@ -225,6 +283,13 @@ struct FrameOp {
     ticks: [Option<u64>; 3],
     renders: [Vec<u64>; 3],
     gpu_ticks: Option<u64>,
+    /// Pass `k` of the frame reports `gpu_ticks + k * gpu_step` (#5957).
+    gpu_step: u64,
+    /// Every `gpu_gap`-th pass (from the first) reports no data; 0 none.
+    gpu_gap: usize,
+    /// Source 0's first pass draws the passes of sources 1 and 2 inside
+    /// it, as a scene does (#5957).
+    nest: bool,
     disjoint: bool,
     frequency: u64,
     null_handles: bool,
@@ -238,6 +303,15 @@ enum Op {
     Frame(FrameOp),
     Async(usize, u64),
     LastAsync(usize, u64),
+    /// A source's frame queue counters: queued, received, dropped, refused
+    /// (#5992).
+    Queue(usize, [u32; 4]),
+    /// A source's audio counters: queued frames, buffering ms, dropped
+    /// frames, restarts (#5996).
+    Audio(usize, [u32; 4]),
+    /// A filter's audio filter counters: ns, calls, slowest call; the
+    /// source is a filter with `filter_audio` from then on (#6015).
+    AudioFilter(usize, [u32; 3]),
     Remove(usize),
     /// A run with GPU timing or not, and its seconds (#5939).
     RunStart(bool, u32),
@@ -257,12 +331,24 @@ fn frame_op() -> impl Strategy<Value = FrameOp> {
         // frequency 0 is excluded: the C divides by zero
         prop_oneof![Just(1_000_000_000u64), 1u64..=1_000_000_000],
         prop::bool::weighted(0.05),
+        (0u64..400_000, 0usize..4, prop::bool::weighted(0.5)),
     )
         .prop_map(
-            |(ticks, renders, gpu_ticks, disjoint, frequency, null_handles)| FrameOp {
+            |(
                 ticks,
                 renders,
                 gpu_ticks,
+                disjoint,
+                frequency,
+                null_handles,
+                (gpu_step, gpu_gap, nest),
+            )| FrameOp {
+                ticks,
+                renders,
+                gpu_ticks,
+                gpu_step,
+                gpu_gap,
+                nest,
                 disjoint,
                 frequency,
                 null_handles,
@@ -280,10 +366,43 @@ fn op() -> impl Strategy<Value = Op> {
         10 => frame_op().prop_map(Op::Frame),
         2 => (0usize..3, 1u64..u64::MAX).prop_map(|(s, t)| Op::Async(s, t)),
         1 => (0usize..3, 0u64..1_000).prop_map(|(s, t)| Op::LastAsync(s, t)),
+        // Counters that also wrap at 2^32.
+        2 => (
+            0usize..3,
+            0u32..40,
+            prop_oneof![0u32..100, (u32::MAX - 5)..=u32::MAX],
+            0u32..100,
+            0u32..100,
+        )
+            .prop_map(|(s, q, r, d, f)| Op::Queue(s, [q, r, d, f])),
+        2 => (
+            0usize..3,
+            0u32..4800,
+            prop_oneof![0u32..100, (u32::MAX - 5)..=u32::MAX],
+            0u32..5000,
+            0u32..4,
+        )
+            .prop_map(|(s, q, b, d, r)| Op::Audio(s, [q, b, d, r])),
+        2 => (
+            0usize..3,
+            prop_oneof![0u32..5_000_000, (u32::MAX - 1_000)..=u32::MAX],
+            0u32..100,
+            0u32..400_000,
+        )
+            .prop_map(|(s, n, c, m)| Op::AudioFilter(s, [n, c, m])),
         1 => (0usize..3).prop_map(Op::Remove),
         1 => (any::<bool>(), 0u32..3).prop_map(|(g, s)| Op::RunStart(g, s)),
         1 => Just(Op::RunStop),
     ]
+}
+
+/// A render pass started on both sides.
+struct PassStart {
+    c_start: u64,
+    c_timer: *mut c_void,
+    start: u64,
+    timer: Handle,
+    clock: u64,
 }
 
 /// One sequence on both sides.
@@ -303,7 +422,14 @@ impl Pair {
             SOURCE_FLAGS.map(|f| oracle_sp_source_new(f))
         };
         let host = Fake::new();
+        // A 48 kHz audio output on both sides (#5996).
+        host.audio_rate.set(48_000);
+        // SAFETY: an oracle setting under ORACLE.
+        unsafe { oracle_sp_set_audio_rate(48_000) };
         for (i, &s) in sources.iter().enumerate() {
+            if SOURCE_FLAGS[i] & OBS_SOURCE_AUDIO != 0 {
+                host.audio_sources.borrow_mut().push(s.addr());
+            }
             host.async_flags
                 .borrow_mut()
                 .insert(s.addr(), SOURCE_FLAGS[i] == OBS_SOURCE_ASYNC_VIDEO);
@@ -362,6 +488,50 @@ impl Pair {
                     oracle_sp_source_set_last_async_ts(self.sources[i], ts);
                     h.last_async.borrow_mut().insert(self.sources[i].addr(), ts);
                 }
+                Op::AudioFilter(i, [ns, calls, max_ns]) => {
+                    oracle_sp_source_set_audio_filter_counters(self.sources[i], ns, calls, max_ns);
+                    h.audio_filters.borrow_mut().insert(
+                        self.sources[i].addr(),
+                        AudioFilterCounters { ns, calls, max_ns },
+                    );
+                }
+                Op::Audio(i, [queued, buffering, dropped, restarts]) => {
+                    oracle_sp_source_set_audio_counters(
+                        self.sources[i],
+                        queued,
+                        buffering,
+                        dropped,
+                        restarts,
+                    );
+                    h.audio.borrow_mut().insert(
+                        self.sources[i].addr(),
+                        AudioCounters {
+                            queued,
+                            sample_rate: 0,
+                            buffering_ms: buffering,
+                            dropped,
+                            restarts,
+                        },
+                    );
+                }
+                Op::Queue(i, [queued, received, dropped, refused]) => {
+                    oracle_sp_source_set_async_counters(
+                        self.sources[i],
+                        queued,
+                        received,
+                        dropped,
+                        refused,
+                    );
+                    h.queues.borrow_mut().insert(
+                        self.sources[i].addr(),
+                        AsyncCounters {
+                            queued,
+                            received,
+                            dropped,
+                            refused,
+                        },
+                    );
+                }
                 Op::Remove(i) => {
                     oracle_source_profiler_remove_source(self.sources[i]);
                     if self.p.should_queue_removal() {
@@ -371,13 +541,13 @@ impl Pair {
                 Op::RunStart(gpu, seconds) => {
                     assert_eq!(
                         oracle_source_profiler_run_start(gpu, seconds),
-                        self.p.run_start(gpu, seconds),
+                        self.p.run_start(gpu, seconds, &self.host),
                         "run started"
                     );
                 }
                 Op::RunStop => {
                     oracle_source_profiler_run_stop();
-                    self.p.run_stop();
+                    self.p.run_stop(&self.host);
                 }
                 Op::Frame(_) => unreachable!("frames go through frame()"),
             }
@@ -417,18 +587,26 @@ impl Pair {
         // SAFETY: as apply.
         unsafe { oracle_source_profiler_render_begin() };
         self.p.render_begin(&self.host);
-        for i in 0..3 {
-            for &delta in &f.renders[i] {
-                self.timed(delta);
-                let src = self.sources[i];
-                // SAFETY: as apply; the timer out-pointer is a local.
-                unsafe {
-                    let mut timer: *mut c_void = ptr::null_mut();
-                    let s = oracle_source_profiler_source_render_begin(&raw mut timer);
-                    oracle_source_profiler_source_render_end(src, s, timer);
+        let mut pass = 0usize;
+        if f.nest && !f.renders[0].is_empty() {
+            let outer = self.pass_begin(f, &mut pass);
+            for i in 1..3 {
+                for &delta in &f.renders[i] {
+                    let inner = self.pass_begin(f, &mut pass);
+                    self.pass_end(i, delta, inner);
                 }
-                let (s, timer) = self.p.source_render_begin(&self.host).unwrap_or((0, 0));
-                self.p.source_render_end(src.addr(), s, timer, &self.host);
+            }
+            self.pass_end(0, f.renders[0][0], outer);
+            for &delta in &f.renders[0][1..] {
+                let p = self.pass_begin(f, &mut pass);
+                self.pass_end(0, delta, p);
+            }
+        } else {
+            for i in 0..3 {
+                for &delta in &f.renders[i] {
+                    let p = self.pass_begin(f, &mut pass);
+                    self.pass_end(i, delta, p);
+                }
             }
         }
         // SAFETY: as apply.
@@ -437,6 +615,45 @@ impl Pair {
         // SAFETY: as apply.
         unsafe { oracle_source_profiler_frame_collect() };
         self.p.frame_collect(&self.host);
+    }
+
+    /// Starts a render pass on both sides; its timer reports pass `pass`'s
+    /// ticks. The CPU time is pushed at [`Pair::pass_end`].
+    fn pass_begin(&mut self, f: &FrameOp, pass: &mut usize) -> PassStart {
+        let k = *pass;
+        *pass += 1;
+        let gap = f.gpu_gap != 0 && k.is_multiple_of(f.gpu_gap);
+        let ticks = f
+            .gpu_ticks
+            .filter(|_| !gap)
+            .map(|t| t.wrapping_add(f.gpu_step.wrapping_mul(u64::try_from(k).unwrap_or(0))));
+        // SAFETY: as apply.
+        unsafe { oracle_sp_set_next_ticks(ticks.is_some(), ticks.unwrap_or(0)) };
+        self.host.next_ticks.set(ticks);
+        // The begin hooks read the clock first: push the start now.
+        self.push_time(self.clock);
+        let mut c_timer: *mut c_void = ptr::null_mut();
+        // SAFETY: as apply; the timer out-pointer is a local.
+        let c_start = unsafe { oracle_source_profiler_source_render_begin(&raw mut c_timer) };
+        let (start, timer) = self.p.source_render_begin(&self.host).unwrap_or((0, 0));
+        PassStart {
+            c_start,
+            c_timer,
+            start,
+            timer,
+            clock: self.clock,
+        }
+    }
+
+    /// Ends a pass of source `i` that took `delta` on the CPU.
+    fn pass_end(&mut self, i: usize, delta: u64, s: PassStart) {
+        self.push_time(s.clock.wrapping_add(delta));
+        self.clock = self.clock.wrapping_add(1_000_000_007);
+        let src = self.sources[i];
+        // SAFETY: as apply.
+        unsafe { oracle_source_profiler_source_render_end(src, s.c_start, s.c_timer) };
+        self.p
+            .source_render_end(src.addr(), s.start, s.timer, &self.host);
     }
 
     fn run(&mut self, op: &Op) {
@@ -573,6 +790,17 @@ impl Pair {
         // SAFETY: an oracle counter under ORACLE.
         let c_finished = unsafe { oracle_sp_run_finished() };
         assert_eq!(c_finished, h.run_finished.get(), "run signals after {step}");
+        // The run's start and end lines (#5956), the same text in order.
+        // SAFETY: oracle reads under ORACLE, into a local.
+        let c_info = unsafe {
+            let mut text = vec![0u8; 1 << 16];
+            let n = oracle_sp_take_info_lines(text.as_mut_ptr().cast(), text.len());
+            assert!(n < text.len(), "info lines fit");
+            text.truncate(n);
+            String::from_utf8_lossy(&text).into_owned()
+        };
+        let rust_info = std::mem::take(&mut *h.info_lines.borrow_mut());
+        assert_eq!(c_info, rust_info, "run info lines after {step}");
     }
 
     /// `source_profiler_free()` on both sides: the plugin totals block
@@ -856,6 +1084,9 @@ fn frame_all(tick: u64, render: u64, gpu_ticks: Option<u64>) -> Op {
         disjoint: false,
         frequency: 1_000_000,
         null_handles: false,
+        gpu_step: 0,
+        gpu_gap: 0,
+        nest: false,
     })
 }
 
@@ -888,6 +1119,9 @@ fn parity_gpu_frames() {
         disjoint: true,
         frequency: 1,
         null_handles: false,
+        gpu_step: 0,
+        gpu_gap: 0,
+        nest: false,
     }));
     ops.push(frame_all(10, 100, Some(7)));
     ops.push(Op::GpuEnable(false));
@@ -912,6 +1146,9 @@ fn parity_late_lines_and_their_rate_limit() {
             disjoint: false,
             frequency: 1_000_000_000,
             null_handles: false,
+            gpu_step: 0,
+            gpu_gap: 0,
+            nest: false,
         })
     };
     let mut ops = vec![Op::Enable(true)];
@@ -952,6 +1189,9 @@ fn parity_plugin_totals_block() {
             disjoint: false,
             frequency: 1_000_000_000,
             null_handles: false,
+            gpu_step: 0,
+            gpu_gap: 0,
+            nest: false,
         })
     };
     let mut ops = vec![Op::Enable(true)];
@@ -1019,6 +1259,198 @@ fn parity_runs_and_their_json() {
     assert!(!results.active);
     assert!(results.frames > 0);
     assert!(results.sources.iter().any(|s| s.removed), "{results:?}");
+    pair.free_and_compare("the last op");
+}
+
+#[test]
+fn parity_gpu_self_time_of_nested_passes() {
+    // Source 0 draws sources 1 and 2 inside its first pass, as a scene
+    // does (#5957). Each pass reports other ticks; a gap, a frame without
+    // data, a disjoint frame, a removal and a run without GPU timing come
+    // in between. Both sides must give the same GPU self times in the run
+    // results and the totals block.
+    let nested = |gpu_ticks: Option<u64>, gpu_step: u64, gpu_gap: usize, disjoint: bool| {
+        Op::Frame(FrameOp {
+            ticks: [Some(5); 3],
+            renders: [vec![40, 20], vec![30], vec![10, 10]],
+            gpu_ticks,
+            gpu_step,
+            gpu_gap,
+            nest: true,
+            disjoint,
+            frequency: 1_000_000,
+            null_handles: false,
+        })
+    };
+    let mut ops = vec![Op::RunStart(true, 0)];
+    for n in 0..6u64 {
+        // The outer pass is created first, so it reports the least: the
+        // self time of source 0 is clamped at 0 when the step is large.
+        ops.push(nested(Some(9_000 + n), 100 * (n % 3), 0, false));
+    }
+    ops.push(nested(Some(9_000), 50, 2, false));
+    ops.push(nested(None, 0, 0, false));
+    ops.push(nested(Some(9_000), 50, 0, true));
+    ops.push(nested(Some(9_000), 50, 0, false));
+    ops.push(Op::Remove(2));
+    ops.push(nested(Some(9_000), 50, 0, false));
+    ops.push(nested(Some(9_000), 50, 0, false));
+    ops.push(Op::RunStop);
+    ops.push(Op::RunStart(false, 0));
+    ops.push(nested(Some(9_000), 50, 0, false));
+    ops.push(nested(Some(9_000), 50, 0, false));
+    let _guard = ORACLE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut pair = Pair::new(30, 1);
+    pair.compare("the first video reset");
+    let mut gpu_seen = false;
+    for (n, op) in ops.iter().enumerate() {
+        pair.run(op);
+        pair.compare(&format!("op {n}: {op:?}"));
+        gpu_seen |= pair
+            .p
+            .run_results()
+            .sources
+            .iter()
+            .any(|s| s.gpu_frames > 0);
+    }
+    assert!(gpu_seen, "a run had GPU self times");
+    pair.free_and_compare("the last op");
+}
+
+#[test]
+fn parity_video_queues_in_a_run_and_the_totals() {
+    // Source 1 is the async one (#5992): its counters move between frames,
+    // drops and refusals wrap at 2^32, the source is removed and comes back
+    // with new samples, and a run with the frame queue ends.
+    let mut ops = vec![Op::RunStart(false, 0)];
+    let mut received = u32::MAX - 3;
+    for n in 0..12u32 {
+        received = received.wrapping_add(n % 3);
+        ops.push(Op::Queue(1, [n % 5, received, 2 * n, n / 4]));
+        if n % 2 == 0 {
+            ops.push(Op::LastAsync(1, 100 + u64::from(n)));
+        }
+        ops.push(frame_all(3, 40, None));
+    }
+    ops.push(Op::Remove(1));
+    ops.push(frame_all(3, 40, None));
+    ops.push(Op::Queue(1, [7, 9, 9, 9]));
+    ops.push(frame_all(3, 40, None));
+    ops.push(frame_all(3, 40, None));
+    ops.push(Op::RunStop);
+    let _guard = ORACLE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut pair = Pair::new(30, 1);
+    pair.compare("the first video reset");
+    let mut queue_seen = false;
+    for (n, op) in ops.iter().enumerate() {
+        pair.run(op);
+        pair.compare(&format!("op {n}: {op:?}"));
+        queue_seen |= pair
+            .p
+            .run_results()
+            .sources
+            .iter()
+            .any(|s| s.queue.is_some());
+    }
+    assert!(queue_seen, "a run had a frame queue");
+    pair.free_and_compare("the last op");
+}
+
+#[test]
+fn parity_audio_filters_in_a_run_and_the_totals() {
+    // Source 2 becomes a filter with filter_audio (#6015): its counters
+    // move between frames, the totals wrap at 2^32, the slowest call goes
+    // back to 0 at each read, the filter is removed and comes back.
+    let mut ops = vec![Op::RunStart(false, 0)];
+    let mut ns = u32::MAX - 2_000_000;
+    for n in 0..12u32 {
+        ns = ns.wrapping_add(250_000 * (n % 3));
+        ops.push(Op::AudioFilter(2, [ns, 10 * n, 20_000 * (n % 4)]));
+        ops.push(frame_all(3, 40, None));
+    }
+    ops.push(Op::Remove(2));
+    ops.push(frame_all(3, 40, None));
+    ops.push(Op::AudioFilter(2, [7, 9, 9]));
+    ops.push(frame_all(3, 40, None));
+    ops.push(frame_all(3, 40, None));
+    ops.push(Op::RunStop);
+    let _guard = ORACLE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut pair = Pair::new(30, 1);
+    pair.compare("the first video reset");
+    let mut filter_seen = false;
+    for (n, op) in ops.iter().enumerate() {
+        pair.run(op);
+        pair.compare(&format!("op {n}: {op:?}"));
+        filter_seen |= pair
+            .p
+            .run_results()
+            .sources
+            .iter()
+            .any(|s| s.audio_filter.is_some_and(|f| f.calls != 0));
+    }
+    assert!(filter_seen, "a run had audio filter time");
+    pair.free_and_compare("the last op");
+}
+
+#[test]
+fn parity_a_filter_with_audio_has_no_audio_queue() {
+    // Source 0 has audio and becomes a filter with filter_audio (#6015):
+    // from then on it has audio filter time and no audio queue.
+    let ops = vec![
+        Op::RunStart(false, 0),
+        Op::Audio(0, [480, 0, 0, 0]),
+        frame_all(3, 40, None),
+        frame_all(3, 40, None),
+        Op::AudioFilter(0, [1_000, 2, 500]),
+        frame_all(3, 40, None),
+        Op::Audio(0, [960, 10, 96, 1]),
+        Op::AudioFilter(0, [3_000, 4, 900]),
+        frame_all(3, 40, None),
+        frame_all(3, 40, None),
+        Op::RunStop,
+    ];
+    let _guard = ORACLE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut pair = Pair::new(30, 1);
+    pair.compare("the first video reset");
+    for (n, op) in ops.iter().enumerate() {
+        pair.run(op);
+        pair.compare(&format!("op {n}: {op:?}"));
+    }
+    pair.free_and_compare("the last op");
+}
+
+#[test]
+fn parity_audio_queues_in_a_run_and_the_totals() {
+    // Source 0 has audio (#5996): its counters move between frames, the
+    // totals wrap at 2^32, the source is removed and comes back.
+    let mut ops = vec![Op::RunStart(false, 0)];
+    let mut buffering = u32::MAX - 20;
+    for n in 0..12u32 {
+        buffering = buffering.wrapping_add(10 * (n % 3));
+        ops.push(Op::Audio(0, [480 * (n % 4), buffering, 96 * n, n / 5]));
+        ops.push(frame_all(3, 40, None));
+    }
+    ops.push(Op::Remove(0));
+    ops.push(frame_all(3, 40, None));
+    ops.push(Op::Audio(0, [7, 9, 9, 9]));
+    ops.push(frame_all(3, 40, None));
+    ops.push(frame_all(3, 40, None));
+    ops.push(Op::RunStop);
+    let _guard = ORACLE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut pair = Pair::new(30, 1);
+    pair.compare("the first video reset");
+    let mut audio_seen = false;
+    for (n, op) in ops.iter().enumerate() {
+        pair.run(op);
+        pair.compare(&format!("op {n}: {op:?}"));
+        audio_seen |= pair
+            .p
+            .run_results()
+            .sources
+            .iter()
+            .any(|s| s.audio.is_some());
+    }
+    assert!(audio_seen, "a run had an audio queue");
     pair.free_and_compare("the last op");
 }
 

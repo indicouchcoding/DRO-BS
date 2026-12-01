@@ -103,6 +103,167 @@ static void results_cases()
 	      "a plugin line needs a name");
 }
 
+static const char *gpu_json = R"({"active":true,"frames":4,
+ "plugins":[
+  {"plugin":"distroav","render_avg_ns":2000000,"render_max_ns":3000000,"gpu_render_avg_ns":1500000,"gpu_render_max_ns":2500000,"tick_avg_ns":100000,"late_frames":0},
+  {"plugin":"core","render_avg_ns":5,"render_max_ns":5,"tick_avg_ns":5,"late_frames":0}],
+ "sources":[
+  {"name":"Camera 2","plugin":"distroav","render_avg_ns":2000000,"render_max_ns":3000000,"gpu_render_avg_ns":1500000,"gpu_render_max_ns":2500000,"tick_avg_ns":100000,"late_frames":0,"removed":false}]})";
+
+static void gpu_cases()
+{
+	std::map<std::string, std::string> names;
+	// GPU time (#5957) on the rows that have it.
+	SourceProfilerResults r = SourceProfilerParseResults(gpu_json, names);
+	check(r.valid, "results with GPU time are valid");
+	check(r.hasGpu, "a row with GPU time shows the GPU column");
+	if (r.plugins.size() == 2) {
+		const SourceProfilerTimes &av = r.plugins[0].times;
+		check(av.gpuAvgNs && *av.gpuAvgNs == 1500000, "the plugin's GPU average is read");
+		check(av.gpuMaxNs && *av.gpuMaxNs == 2500000, "the plugin's GPU maximum is read");
+		check(!r.plugins[1].times.gpuAvgNs && !r.plugins[1].times.gpuMaxNs, "a row without GPU time has none");
+		check(r.plugins[0].sources.size() == 1 && r.plugins[0].sources[0].times.gpuAvgNs &&
+			      *r.plugins[0].sources[0].times.gpuAvgNs == 1500000,
+		      "the source's GPU average is read");
+	} else {
+		check(false, "two plugins");
+	}
+
+	// Without GPU time anywhere the column is hidden.
+	SourceProfilerResults cpu = SourceProfilerParseResults(results_json, names);
+	check(cpu.valid && !cpu.hasGpu, "results without GPU time hide the column");
+
+	// One GPU field without the other, or a wrong type, is not valid.
+	check(!SourceProfilerParseResults(
+		       R"({"active":false,"frames":1,"plugins":[{"plugin":"a","render_avg_ns":1,"render_max_ns":1,"gpu_render_avg_ns":1,"tick_avg_ns":1,"late_frames":0}],"sources":[]})",
+		       names)
+		       .valid,
+	      "both GPU fields or none");
+	check(!SourceProfilerParseResults(
+		       R"({"active":false,"frames":1,"plugins":[{"plugin":"a","render_avg_ns":1,"render_max_ns":1,"gpu_render_avg_ns":"1","gpu_render_max_ns":1,"tick_avg_ns":1,"late_frames":0}],"sources":[]})",
+		       names)
+		       .valid,
+	      "GPU fields are numbers");
+}
+
+static const char *queue_json = R"({"active":false,"frames":3,
+ "plugins":[
+  {"plugin":"distroav","render_avg_ns":1,"render_max_ns":1,"tick_avg_ns":1,"late_frames":0,"queue_max":4,"dropped_frames":3,"refused_frames":1},
+  {"plugin":"core","render_avg_ns":1,"render_max_ns":1,"tick_avg_ns":1,"late_frames":0}],
+ "sources":[
+  {"name":"Cam","plugin":"distroav","render_avg_ns":1,"render_max_ns":1,"tick_avg_ns":1,"late_frames":0,"queue_avg_milli":2333,"queue_max":4,"dropped_frames":3,"refused_frames":1,"input_fps_milli":60000,"rendered_fps_milli":20000,"removed":false},
+  {"name":"Text","plugin":"core","render_avg_ns":1,"render_max_ns":1,"tick_avg_ns":1,"late_frames":0,"removed":false}]})";
+
+static void queue_cases()
+{
+	std::map<std::string, std::string> names;
+	// The frame queue (#5992) on the rows of async sources.
+	SourceProfilerResults r = SourceProfilerParseResults(queue_json, names);
+	check(r.valid, "results with a frame queue are valid");
+	check(r.hasQueue, "a row with a frame queue shows the queue columns");
+	if (r.plugins.size() == 2 && r.plugins[0].sources.size() == 1 && r.plugins[1].sources.size() == 1) {
+		const auto &plugin = r.plugins[0].times.queue;
+		check(plugin && plugin->max == 4 && plugin->dropped == 3 && plugin->refused == 1,
+		      "the plugin's queue is read");
+		const auto &source = r.plugins[0].sources[0].times.queue;
+		check(source && source->avgMilli == 2333 && source->max == 4 && source->dropped == 3 &&
+			      source->refused == 1 && source->inputFpsMilli == 60000 &&
+			      source->renderedFpsMilli == 20000,
+		      "the source's queue is read");
+		check(!r.plugins[1].times.queue && !r.plugins[1].sources[0].times.queue,
+		      "rows without a frame queue have none");
+	} else {
+		check(false, "two plugins with one source each");
+	}
+
+	SourceProfilerResults cpu = SourceProfilerParseResults(results_json, names);
+	check(cpu.valid && !cpu.hasQueue, "results without a frame queue hide the columns");
+
+	// A source row with only some queue fields is not valid.
+	check(!SourceProfilerParseResults(
+		       R"({"active":false,"frames":1,"plugins":[],"sources":[{"name":"a","plugin":"p","render_avg_ns":1,"render_max_ns":1,"tick_avg_ns":1,"late_frames":0,"queue_max":2,"removed":false}]})",
+		       names)
+		       .valid,
+	      "all queue fields or none");
+}
+
+static const char *audio_json = R"({"active":false,"frames":3,
+ "plugins":[
+  {"plugin":"linux-alsa","render_avg_ns":0,"render_max_ns":0,"tick_avg_ns":1,"late_frames":0,"audio_queued_max_ns":20000000,"audio_buffering_added_ns":30000000,"audio_dropped_ns":12000000,"audio_restarts":1},
+  {"plugin":"core","render_avg_ns":1,"render_max_ns":1,"tick_avg_ns":1,"late_frames":0}],
+ "sources":[
+  {"name":"Mic","plugin":"linux-alsa","render_avg_ns":0,"render_max_ns":0,"tick_avg_ns":1,"late_frames":0,"audio_queued_avg_ns":11666666,"audio_queued_max_ns":20000000,"audio_buffering_added_ns":30000000,"audio_dropped_ns":12000000,"audio_restarts":1,"removed":false},
+  {"name":"Text","plugin":"core","render_avg_ns":1,"render_max_ns":1,"tick_avg_ns":1,"late_frames":0,"removed":false}]})";
+
+static void audio_cases()
+{
+	std::map<std::string, std::string> names;
+	// The audio queue (#5996) on the rows of sources with audio.
+	SourceProfilerResults r = SourceProfilerParseResults(audio_json, names);
+	check(r.valid, "results with an audio queue are valid");
+	check(r.hasAudio, "a row with an audio queue shows the audio columns");
+	if (r.plugins.size() == 2 && r.plugins[0].sources.size() == 1 && r.plugins[1].sources.size() == 1) {
+		const auto &plugin = r.plugins[0].times.audio;
+		check(plugin && plugin->queuedMaxNs == 20000000 && plugin->bufferingNs == 30000000 &&
+			      plugin->droppedNs == 12000000 && plugin->restarts == 1,
+		      "the plugin's audio queue is read");
+		const auto &source = r.plugins[0].sources[0].times.audio;
+		check(source && source->queuedAvgNs == 11666666 && source->queuedMaxNs == 20000000,
+		      "the source's audio queue is read");
+		check(!r.plugins[1].times.audio && !r.plugins[1].sources[0].times.audio,
+		      "rows without audio have no audio queue");
+	} else {
+		check(false, "two plugins with one source each");
+	}
+
+	SourceProfilerResults none = SourceProfilerParseResults(results_json, names);
+	check(none.valid && !none.hasAudio, "results without audio hide the audio columns");
+
+	check(!SourceProfilerParseResults(
+		       R"({"active":false,"frames":1,"plugins":[{"plugin":"p","render_avg_ns":1,"render_max_ns":1,"tick_avg_ns":1,"late_frames":0,"audio_restarts":2}],"sources":[]})",
+		       names)
+		       .valid,
+	      "all audio fields or none");
+}
+
+static const char *audio_filter_json = R"({"active":false,"frames":3,
+ "plugins":[
+  {"plugin":"obs-filters","render_avg_ns":0,"render_max_ns":0,"tick_avg_ns":1,"late_frames":0,"audio_filter_ns":1333333,"audio_filter_max_ns":400000,"audio_filter_calls":30},
+  {"plugin":"core","render_avg_ns":1,"render_max_ns":1,"tick_avg_ns":1,"late_frames":0}],
+ "sources":[
+  {"name":"Noise Suppression","plugin":"obs-filters","render_avg_ns":0,"render_max_ns":0,"tick_avg_ns":1,"late_frames":0,"audio_filter_ns":833333,"audio_filter_max_ns":300000,"audio_filter_calls":20,"removed":false},
+  {"name":"Text","plugin":"core","render_avg_ns":1,"render_max_ns":1,"tick_avg_ns":1,"late_frames":0,"removed":false}]})";
+
+static void audio_filter_cases()
+{
+	std::map<std::string, std::string> names;
+	// The audio filter time (#6015) on the rows of audio filters.
+	SourceProfilerResults r = SourceProfilerParseResults(audio_filter_json, names);
+	check(r.valid, "results with audio filter time are valid");
+	check(r.hasAudioFilter, "a row with audio filter time shows the audio filter column");
+	if (r.plugins.size() == 2 && r.plugins[0].sources.size() == 1 && r.plugins[1].sources.size() == 1) {
+		const auto &plugin = r.plugins[0].times.audioFilter;
+		check(plugin && plugin->ns == 1333333 && plugin->maxNs == 400000 && plugin->calls == 30,
+		      "the plugin's audio filter time is read");
+		const auto &source = r.plugins[0].sources[0].times.audioFilter;
+		check(source && source->ns == 833333 && source->maxNs == 300000 && source->calls == 20,
+		      "the filter's audio filter time is read");
+		check(!r.plugins[1].times.audioFilter && !r.plugins[1].sources[0].times.audioFilter,
+		      "rows without an audio filter have no audio filter time");
+	} else {
+		check(false, "two plugins with one source each");
+	}
+
+	SourceProfilerResults none = SourceProfilerParseResults(results_json, names);
+	check(none.valid && !none.hasAudioFilter, "results without audio filters hide the audio filter column");
+
+	check(!SourceProfilerParseResults(
+		       R"({"active":false,"frames":1,"plugins":[{"plugin":"p","render_avg_ns":1,"render_max_ns":1,"tick_avg_ns":1,"late_frames":0,"audio_filter_calls":2}],"sources":[]})",
+		       names)
+		       .valid,
+	      "all audio filter fields or none");
+}
+
 static void text_cases()
 {
 	check(SourceProfilerMsText(1240000) == "1.24", "ns to ms with 2 decimals");
@@ -110,6 +271,10 @@ static void text_cases()
 	check(SourceProfilerMsText(0) == "0.00", "zero");
 	check(SourceProfilerMsText(1245000) == "1.25", "half rounds up");
 	check(SourceProfilerMsText(4999) == "0.00", "below half a hundredth");
+
+	check(SourceProfilerMilliText(59940) == "59.94", "thousandths with 2 decimals");
+	check(SourceProfilerMilliText(2335) == "2.34", "thousandths: half rounds up");
+	check(SourceProfilerMilliText(0) == "0.00", "thousandths: zero");
 
 	check(SourceProfilerTimeLeftText(252) == "4:12", "minutes and seconds");
 	check(SourceProfilerTimeLeftText(5) == "0:05", "seconds padded");
@@ -132,6 +297,10 @@ int main()
 {
 	status_cases();
 	results_cases();
+	gpu_cases();
+	queue_cases();
+	audio_cases();
+	audio_filter_cases();
 	text_cases();
 	return failures == 0 ? 0 : 1;
 }

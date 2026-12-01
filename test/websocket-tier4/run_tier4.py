@@ -1994,17 +1994,98 @@ async def profiler_vendor(c, request_type, data=None):
             r.get("d", {}).get("responseData", {}).get("responseData", {}))
 
 
-async def wait_profiler_finished(c, timeout):
-    """The event data of this vendor's SourceProfilerRunFinished, or None."""
+def profiler_finished_events(c):
+    """The event data of this vendor's SourceProfilerRunFinished events."""
+    found = []
+    for e in c.events("VendorEvent"):
+        data = e.get("d", {}).get("eventData", {})
+        if data.get("vendorName") == PROFILER_VENDOR and \
+                data.get("eventType") == "SourceProfilerRunFinished":
+            found.append(data.get("eventData", {}))
+    return found
+
+
+async def wait_profiler_finished(c, timeout, seen=0):
+    """The event data of the first SourceProfilerRunFinished after the first
+    `seen` ones, or None."""
     deadline = asyncio.get_event_loop().time() + timeout
     while asyncio.get_event_loop().time() < deadline:
-        for e in c.events("VendorEvent"):
-            data = e.get("d", {}).get("eventData", {})
-            if data.get("vendorName") == PROFILER_VENDOR and \
-                    data.get("eventType") == "SourceProfilerRunFinished":
-                return data.get("eventData", {})
+        found = profiler_finished_events(c)
+        if len(found) > seen:
+            return found[seen]
         await asyncio.sleep(0.05)
     return None
+
+
+async def profiler_queue_run(c, server):
+    """The frame queue of an async video source (obs-rust/obs-studio#5992):
+    a media source playing a short clip has the queue fields; the color
+    source has none. Needs a host ffmpeg to make the clip."""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        print("  (no ffmpeg: profiler frame queue check skipped)", flush=True)
+        return
+    clip = os.path.join(server.home, "profiler-clip.mkv")
+    subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+                    "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=10",
+                    "-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000:duration=10",
+                    "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+                    "-c:a", "aac", "-b:a", "128k", clip], check=True)
+    r = await c.request("CreateInput", {
+        "sceneName": "T4Profiler", "inputName": "T4ProfilerClip",
+        "inputKind": "ffmpeg_source",
+        "inputSettings": {"is_local_file": True, "local_file": clip, "looping": True}})
+    check("profiler:media clip added", resp_status(r).get("code") == STATUS_SUCCESS,
+          json.dumps(r)[:300])
+    # An audio filter on the clip (obs-rust/obs-studio#6015).
+    r = await c.request("CreateSourceFilter", {
+        "sourceName": "T4ProfilerClip", "filterName": "T4ProfilerGain",
+        "filterKind": "gain_filter", "filterSettings": {"db": 0.0}})
+    check("profiler:gain filter added", resp_status(r).get("code") == STATUS_SUCCESS,
+          json.dumps(r)[:300])
+    await asyncio.sleep(1.0)
+    seen = len(profiler_finished_events(c))
+    code, data = await profiler_vendor(c, "StartSourceProfilerRun", {"seconds": 2})
+    check("profiler:a 2 s run with the clip starts",
+          code == STATUS_SUCCESS and data.get("started") is True, f"code={code} data={data}")
+    finished = await wait_profiler_finished(c, timeout=15.0, seen=seen)
+    check("profiler:the clip run finishes", finished is not None,
+          f"events={c.events('VendorEvent')}")
+    code, data = await profiler_vendor(c, "GetSourceProfilerRunResults")
+    sources = data.get("sources", [])
+    clip_row = next((s for s in sources if s.get("name") == "T4ProfilerClip"), {})
+    color_row = next((s for s in sources if s.get("name") == "T4ProfilerColor"), {})
+    keys = ("queue_avg_milli", "queue_max", "dropped_frames", "refused_frames",
+            "input_fps_milli", "rendered_fps_milli")
+    check("profiler:the media source has its frame queue",
+          code == STATUS_SUCCESS and all(isinstance(clip_row.get(k), int) for k in keys)
+          and clip_row.get("input_fps_milli", 0) > 0,
+          json.dumps(clip_row)[:600])
+    # The audio queue (obs-rust/obs-studio#5996): the clip has sound.
+    audio_keys = ("audio_queued_avg_ns", "audio_queued_max_ns", "audio_buffering_added_ns",
+                  "audio_dropped_ns", "audio_restarts")
+    check("profiler:the media source has its audio queue",
+          all(isinstance(clip_row.get(k), int) for k in audio_keys),
+          json.dumps(clip_row)[:600])
+    # The audio filter time (obs-rust/obs-studio#6015): the gain filter
+    # processed the clip's sound.
+    gain_row = next((s for s in sources if s.get("name") == "T4ProfilerGain"), {})
+    filter_keys = ("audio_filter_ns", "audio_filter_max_ns", "audio_filter_calls")
+    check("profiler:the gain filter has its audio filter time",
+          all(isinstance(gain_row.get(k), int) for k in filter_keys)
+          and gain_row.get("audio_filter_calls", 0) > 0,
+          json.dumps(gain_row)[:600])
+    check("profiler:the media source has no audio filter time",
+          "audio_filter_ns" not in clip_row, json.dumps(clip_row)[:600])
+    check("profiler:the color source has no frame queue",
+          bool(color_row) and "queue_max" not in color_row, json.dumps(color_row)[:400])
+    plugin = next((p for p in data.get("plugins", [])
+                   if p.get("plugin") == clip_row.get("plugin")), {})
+    check("profiler:the media plugin has its queue",
+          all(isinstance(plugin.get(k), int)
+              for k in ("queue_max", "dropped_frames", "refused_frames")),
+          json.dumps(plugin)[:400])
+    print(f"profiler: clip run results {json.dumps(clip_row)}")
 
 
 async def test_source_profiler_vendor(server):
@@ -2051,6 +2132,38 @@ async def test_source_profiler_vendor(server):
               and any(s.get("name") == "T4ProfilerColor"
                       and s.get("plugin") == "image-source" for s in sources),
               f"code={code} data={json.dumps(data)[:600]}")
+        check("profiler:a run without GPU timing has no GPU time",
+              "gpu_render" not in json.dumps(data), json.dumps(data)[:600])
+
+        # GPU self time (obs-rust/obs-studio#5957): OpenGL and D3D11 have GPU
+        # timers, the Metal renderer has none, so its rows have no GPU time.
+        seen = len(profiler_finished_events(c))
+        code, data = await profiler_vendor(c, "StartSourceProfilerRun",
+                                           {"seconds": 1, "gpu": True})
+        check("profiler:a 1 s GPU run starts",
+              code == STATUS_SUCCESS and data.get("started") is True
+              and data.get("status", {}).get("gpu") is True,
+              f"code={code} data={data}")
+        finished = await wait_profiler_finished(c, timeout=15.0, seen=seen)
+        check("profiler:the GPU run finishes", finished is not None,
+              f"events={c.events('VendorEvent')}")
+        code, data = await profiler_vendor(c, "GetSourceProfilerRunResults")
+        color = next((s for s in data.get("sources", [])
+                      if s.get("name") == "T4ProfilerColor"), {})
+        if sys.platform == "darwin":
+            check("profiler:Metal gives no GPU time",
+                  code == STATUS_SUCCESS and "gpu_render_avg_ns" not in color,
+                  json.dumps(color))
+        else:
+            avg = color.get("gpu_render_avg_ns")
+            peak = color.get("gpu_render_max_ns")
+            check("profiler:the color source has GPU time",
+                  code == STATUS_SUCCESS and isinstance(avg, int)
+                  and isinstance(peak, int) and avg <= peak,
+                  json.dumps(data)[:800])
+            print(f"profiler: GPU run results {json.dumps(data)}")
+
+        await profiler_queue_run(c, server)
 
         code, data = await profiler_vendor(c, "StartSourceProfilerRun",
                                            {"seconds": -1})

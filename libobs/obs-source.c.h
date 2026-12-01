@@ -29,136 +29,16 @@ static inline bool deinterlacing_enabled(const struct obs_source *source)
 	return source->deinterlace_mode != OBS_DEINTERLACE_MODE_DISABLE;
 }
 
-struct obs_source_info *get_source_info2(const char *unversioned_id, uint32_t ver)
-{
-	for (size_t i = 0; i < obs->source_types.num; i++) {
-		struct obs_source_info *info = &obs->source_types.array[i];
-		if (strcmp(info->unversioned_id, unversioned_id) == 0 && info->version == ver)
-			return info;
-	}
-
-	return NULL;
-}
-
-static void allocate_audio_output_buffer(struct obs_source *source)
-{
-	size_t size = sizeof(float) * AUDIO_OUTPUT_FRAMES * MAX_AUDIO_CHANNELS * MAX_AUDIO_MIXES;
-	float *ptr = bzalloc(size);
-
-	for (size_t mix = 0; mix < MAX_AUDIO_MIXES; mix++) {
-		size_t mix_pos = mix * AUDIO_OUTPUT_FRAMES * MAX_AUDIO_CHANNELS;
-
-		for (size_t i = 0; i < MAX_AUDIO_CHANNELS; i++) {
-			source->audio_output_buf[mix][i] = ptr + mix_pos + AUDIO_OUTPUT_FRAMES * i;
-		}
-	}
-}
-
-static void allocate_audio_mix_buffer(struct obs_source *source)
-{
-	size_t size = sizeof(float) * AUDIO_OUTPUT_FRAMES * MAX_AUDIO_CHANNELS;
-	float *ptr = bzalloc(size);
-
-	for (size_t i = 0; i < MAX_AUDIO_CHANNELS; i++) {
-		source->audio_mix_buf[i] = ptr + AUDIO_OUTPUT_FRAMES * i;
-	}
-}
-
-static inline bool is_audio_source(const struct obs_source *source)
-{
-	return source->info.output_flags & OBS_SOURCE_AUDIO;
-}
+/* get_source_info2(), the versioned source type lookup, and the hidden
+ * export obs_enable_source_type() are in obs-source-info-versioned.c.h
+ * (#6014). */
 
 static inline bool is_composite_source(const struct obs_source *source)
 {
 	return source->info.output_flags & OBS_SOURCE_COMPOSITE;
 }
 
-static inline bool requires_canvas(const struct obs_source *source)
-{
-	return source->info.output_flags & OBS_SOURCE_REQUIRES_CANVAS;
-}
-
 extern char *find_libobs_data_file(const char *file);
-
-/* internal initialization */
-static bool obs_source_init(struct obs_source *source)
-{
-	source->user_volume = 1.0f;
-	source->volume = 1.0f;
-	source->sync_offset = 0;
-	source->balance = 0.5f;
-	source->audio_active = true;
-	pthread_mutex_init_value(&source->filter_mutex);
-	pthread_mutex_init_value(&source->async_mutex);
-	pthread_mutex_init_value(&source->audio_mutex);
-	pthread_mutex_init_value(&source->audio_buf_mutex);
-	pthread_mutex_init_value(&source->audio_cb_mutex);
-	pthread_mutex_init_value(&source->caption_cb_mutex);
-	pthread_mutex_init_value(&source->media_actions_mutex);
-
-	if (pthread_mutex_init_recursive(&source->filter_mutex) != 0)
-		return false;
-	if (pthread_mutex_init(&source->audio_buf_mutex, NULL) != 0)
-		return false;
-	if (pthread_mutex_init(&source->audio_actions_mutex, NULL) != 0)
-		return false;
-	if (pthread_mutex_init(&source->audio_cb_mutex, NULL) != 0)
-		return false;
-	if (pthread_mutex_init(&source->audio_mutex, NULL) != 0)
-		return false;
-	if (pthread_mutex_init_recursive(&source->async_mutex) != 0)
-		return false;
-	if (pthread_mutex_init(&source->caption_cb_mutex, NULL) != 0)
-		return false;
-	if (pthread_mutex_init(&source->media_actions_mutex, NULL) != 0)
-		return false;
-
-	if (is_audio_source(source) || is_composite_source(source))
-		allocate_audio_output_buffer(source);
-	if (source->info.audio_mix)
-		allocate_audio_mix_buffer(source);
-
-	if (source->info.type == OBS_SOURCE_TYPE_TRANSITION) {
-		if (!obs_transition_init(source))
-			return false;
-	}
-
-	obs_context_init_control(&source->context, source, (obs_destroy_cb)obs_source_destroy);
-
-	source->deinterlace_top_first = true;
-	source->audio_mixers = 0xFF;
-
-	source->private_settings = obs_data_create();
-	return true;
-}
-
-static void obs_source_init_finalize(struct obs_source *source, obs_canvas_t *canvas)
-{
-	if (is_audio_source(source)) {
-		pthread_mutex_lock(&obs->data.audio_sources_mutex);
-
-		source->next_audio_source = obs->data.first_audio_source;
-		source->prev_next_audio_source = &obs->data.first_audio_source;
-		if (obs->data.first_audio_source)
-			obs->data.first_audio_source->prev_next_audio_source = &source->next_audio_source;
-		obs->data.first_audio_source = source;
-
-		pthread_mutex_unlock(&obs->data.audio_sources_mutex);
-	}
-
-	if (!source->context.private) {
-		if (requires_canvas(source)) {
-			obs_canvas_insert_source(canvas, source);
-		} else {
-			obs_context_data_insert_name(&source->context, &obs->data.sources_mutex,
-						     &obs->data.public_sources);
-		}
-	} else if (requires_canvas(source)) {
-		source->canvas = obs_canvas_get_weak_canvas(canvas);
-	}
-	obs_context_data_insert_uuid(&source->context, &obs->data.sources_mutex, &obs->data.sources);
-}
 
 /* The hotkey callbacks obs_source_init_audio_hotkeys() registers
  * (obs-source-audio-hotkeys.c.h), static in the registration files of this
@@ -177,131 +57,8 @@ obs_hotkey_func obs_source_audio_hotkeys_push_func(bool talk)
 	return talk ? obs_source_hotkey_push_to_talk : obs_source_hotkey_push_to_mute;
 }
 
-void obs_source_init_audio_hotkeys(struct obs_source *source);
-
-static obs_source_t *obs_source_create_internal(const char *id, const char *name, const char *uuid,
-						obs_data_t *settings, obs_data_t *hotkey_data, bool private,
-						uint32_t last_obs_ver, obs_canvas_t *canvas)
-{
-	struct obs_source *source = bzalloc(sizeof(struct obs_source));
-
-	const struct obs_source_info *info = get_source_info(id);
-	if (!info) {
-		blog(LOG_ERROR, "Source ID '%s' not found", id);
-
-		source->info.id = bstrdup(id);
-		source->owns_info_id = true;
-		source->info.unversioned_id = bstrdup(source->info.id);
-	} else {
-		source->info = *info;
-
-		/* Always mark filters as private so they aren't found by
-		 * source enum/search functions.
-		 *
-		 * XXX: Fix design flaws with filters */
-		if (info->type == OBS_SOURCE_TYPE_FILTER)
-			private = true;
-	}
-
-	source->mute_unmute_key = OBS_INVALID_HOTKEY_PAIR_ID;
-	source->monitor_on_off_key = OBS_INVALID_HOTKEY_PAIR_ID;
-	source->push_to_mute_key = OBS_INVALID_HOTKEY_ID;
-	source->push_to_talk_key = OBS_INVALID_HOTKEY_ID;
-	source->last_obs_ver = last_obs_ver;
-
-	if (!obs_source_init_context(source, settings, name, uuid, hotkey_data, private))
-		goto fail;
-
-	/* The module's type list names the unversioned id (#5879). */
-	if (info)
-		source->context.owner = obs_source_get_module(info->unversioned_id);
-
-	if (info) {
-		if (info->get_defaults) {
-			info->get_defaults(source->context.settings);
-		}
-		if (info->get_defaults2) {
-			info->get_defaults2(info->type_data, source->context.settings);
-		}
-	}
-
-	if (!obs_source_init(source))
-		goto fail;
-
-	/* Scenes need canvases, fall back to using default canvas if none provided here. */
-	if (requires_canvas(source) && !canvas) {
-		blog(LOG_WARNING, "Attempted to add Scene without specifying a canvas! Using default canvas instead.");
-		canvas = obs->data.main_canvas;
-	}
-
-	if (!private)
-		obs_source_init_audio_hotkeys(source);
-
-	/* A plugin may start capture threads from its create callback. */
-	source->flags = source->default_flags;
-	source->enabled = true;
-
-	/* allow the source to be created even if creation fails so that the
-	 * user's data doesn't become lost */
-	if (info && info->create)
-		source->context.data = info->create(source->context.settings, source);
-	if ((!info || info->create) && !source->context.data)
-		blog(LOG_ERROR, "Failed to create source '%s'!", name);
-
-	blog(LOG_DEBUG, "%ssource '%s' (%s) created", private ? "private " : "", name, id);
-
-	/* Preserve defaults set by create without racing capture threads when
-	 * the defaults have not changed. */
-	if (source->flags != source->default_flags)
-		source->flags = source->default_flags;
-
-	/* audio deduplication initialization */
-	source->audio_is_duplicated = false;
-
-	obs_source_init_finalize(source, canvas);
-	if (!private) {
-		if (canvas)
-			obs_source_dosignal_canvas(source, canvas, "source_create_canvas", NULL);
-		if (!canvas || canvas == obs->data.main_canvas)
-			obs_source_dosignal(source, "source_create", NULL);
-	}
-
-	return source;
-
-fail:
-	blog(LOG_ERROR, "obs_source_create failed");
-	obs_source_destroy(source);
-	return NULL;
-}
-
-obs_source_t *obs_source_create(const char *id, const char *name, obs_data_t *settings, obs_data_t *hotkey_data)
-{
-	return obs_source_create_internal(id, name, NULL, settings, hotkey_data, false, LIBOBS_API_VER, NULL);
-}
-
-obs_source_t *obs_source_create_private(const char *id, const char *name, obs_data_t *settings)
-{
-	return obs_source_create_internal(id, name, NULL, settings, NULL, true, LIBOBS_API_VER, NULL);
-}
-
-obs_source_t *obs_source_create_canvas(obs_canvas_t *canvas, const char *id, const char *name, obs_data_t *settings,
-				       obs_data_t *hotkey_data)
-{
-	return obs_source_create_internal(id, name, NULL, settings, hotkey_data, false, LIBOBS_API_VER, canvas);
-}
-
-obs_source_t *obs_source_create_private_with_canvas(obs_canvas_t *canvas, const char *id, const char *name,
-						    obs_data_t *settings)
-{
-	return obs_source_create_internal(id, name, NULL, settings, NULL, true, LIBOBS_API_VER, canvas);
-}
-
-obs_source_t *obs_source_create_set_last_ver(obs_canvas_t *canvas, const char *id, const char *name, const char *uuid,
-					     obs_data_t *settings, obs_data_t *hotkey_data, uint32_t last_obs_ver,
-					     bool is_private)
-{
-	return obs_source_create_internal(id, name, uuid, settings, hotkey_data, is_private, last_obs_ver, canvas);
-}
+/* The public source constructors are in obs-source-public-constructors.c.h
+ * (#6010). */
 
 _Static_assert(OBS_SOURCE_DUPLICATE_TYPE_FILTER == OBS_SOURCE_TYPE_FILTER, "OBS_SOURCE_TYPE_FILTER");
 _Static_assert(OBS_SOURCE_DUPLICATE_TYPE_SCENE == OBS_SOURCE_TYPE_SCENE, "OBS_SOURCE_TYPE_SCENE");
@@ -311,162 +68,14 @@ _Static_assert(OBS_SOURCE_DUPLICATE_DUP_COPY == OBS_SCENE_DUP_COPY, "OBS_SCENE_D
 _Static_assert(OBS_SOURCE_DUPLICATE_DUP_PRIVATE_REFS == OBS_SCENE_DUP_PRIVATE_REFS, "OBS_SCENE_DUP_PRIVATE_REFS");
 _Static_assert(OBS_SOURCE_DUPLICATE_DUP_PRIVATE_COPY == OBS_SCENE_DUP_PRIVATE_COPY, "OBS_SCENE_DUP_PRIVATE_COPY");
 
-static inline void obs_source_frame_decref(struct obs_source_frame *frame)
-{
-	if (os_atomic_dec_long(&frame->refs) == 0)
-		obs_source_frame_destroy(frame);
-}
+/* obs_source_destroy(), with is_audio_source() and requires_canvas(), is in
+ * obs-source-destroy.c.h (#5998); obs_source_destroy_defer(), which it
+ * queues on the destruction thread, with obs_source_frame_decref(), in
+ * obs-source-destroy-defer.c.h (#6001). */
 
-static void obs_source_destroy_defer(struct obs_source *source);
-
-void obs_source_destroy(struct obs_source *source)
-{
-	if (!obs_source_valid(source, "obs_source_destroy"))
-		return;
-
-	if (os_atomic_set_long(&source->destroying, true) == true) {
-		blog(LOG_ERROR, "Double destroy just occurred. "
-				"Something called addref on a source "
-				"after it was already fully released, "
-				"I guess.");
-		return;
-	}
-
-	if (is_audio_source(source)) {
-		pthread_mutex_lock(&source->audio_cb_mutex);
-		da_free(source->audio_cb_list);
-		pthread_mutex_unlock(&source->audio_cb_mutex);
-	}
-
-	pthread_mutex_lock(&source->caption_cb_mutex);
-	da_free(source->caption_cb_list);
-	pthread_mutex_unlock(&source->caption_cb_mutex);
-
-	if (source->info.type == OBS_SOURCE_TYPE_TRANSITION)
-		obs_transition_clear(source);
-
-	pthread_mutex_lock(&obs->data.audio_sources_mutex);
-	if (source->prev_next_audio_source) {
-		*source->prev_next_audio_source = source->next_audio_source;
-		if (source->next_audio_source)
-			source->next_audio_source->prev_next_audio_source = source->prev_next_audio_source;
-	}
-	pthread_mutex_unlock(&obs->data.audio_sources_mutex);
-
-	if (source->filter_parent)
-		obs_source_filter_remove_refless(source->filter_parent, source);
-
-	while (source->filters.num)
-		obs_source_filter_remove(source, source->filters.array[0]);
-
-	obs_context_data_remove_uuid(&source->context, &obs->data.sources_mutex, &obs->data.sources);
-	if (!source->context.private) {
-		if (requires_canvas(source)) {
-			obs_canvas_remove_source(source);
-		} else {
-			obs_context_data_remove_name(&source->context, &obs->data.sources_mutex,
-						     &obs->data.public_sources);
-		}
-	} else if (source->canvas) {
-		obs_weak_canvas_release(source->canvas);
-		source->canvas = NULL;
-	}
-
-	source_profiler_remove_source(source);
-
-	/* defer source destroy */
-	os_task_queue_queue_task(obs->destruction_task_thread, (os_task_t)obs_source_destroy_defer, source);
-}
-
-/* The file name, without the extension, of the module that registered the
- * source's type; NULL for a type libobs registers itself. The source
- * profiler names it in its late line (#5903). */
-const char *obs_source_get_owner_mod_name(const obs_source_t *source)
-{
-	const obs_module_t *owner = source ? obs_context_owner(&source->context) : NULL;
-	return owner ? owner->mod_name : NULL;
-}
-
-static void obs_source_destroy_defer(struct obs_source *source)
-{
-	size_t i;
-
-	/* prevents the destruction of sources if destroy triggered inside of
-	 * a video tick call */
-	obs_context_wait(&source->context);
-
-	obs_source_dosignal(source, "source_destroy", "destroy");
-
-	if (source->context.data) {
-		source->info.destroy(source->context.data);
-		source->context.data = NULL;
-	}
-
-	blog(LOG_DEBUG, "%ssource '%s' destroyed", source->context.private ? "private " : "", source->context.name);
-
-	audio_monitor_destroy(source->monitor);
-
-	obs_hotkey_unregister(source->push_to_talk_key);
-	obs_hotkey_unregister(source->push_to_mute_key);
-	obs_hotkey_pair_unregister(source->mute_unmute_key);
-	obs_hotkey_pair_unregister(source->monitor_on_off_key);
-
-	for (i = 0; i < source->async_cache.num; i++)
-		obs_source_frame_decref(source->async_cache.array[i].frame);
-
-	gs_enter_context(obs->video.graphics);
-	if (source->async_texrender)
-		gs_texrender_destroy(source->async_texrender);
-	if (source->async_prev_texrender)
-		gs_texrender_destroy(source->async_prev_texrender);
-	for (size_t c = 0; c < MAX_AV_PLANES; c++) {
-		gs_texture_destroy(source->async_textures[c]);
-		gs_texture_destroy(source->async_prev_textures[c]);
-	}
-	if (source->filter_texrender)
-		gs_texrender_destroy(source->filter_texrender);
-	if (source->color_space_texrender)
-		gs_texrender_destroy(source->color_space_texrender);
-	gs_leave_context();
-
-	for (i = 0; i < MAX_AV_PLANES; i++)
-		bfree(source->audio_data.data[i]);
-	for (i = 0; i < MAX_AUDIO_CHANNELS; i++)
-		deque_free(&source->audio_input_buf[i]);
-	audio_resampler_destroy(source->resampler);
-	bfree(source->audio_output_buf[0][0]);
-	bfree(source->audio_mix_buf[0]);
-
-	obs_source_frame_destroy(source->async_preload_frame);
-
-	if (source->info.type == OBS_SOURCE_TYPE_TRANSITION)
-		obs_transition_free(source);
-
-	da_free(source->audio_actions);
-	da_free(source->audio_cb_list);
-	da_free(source->caption_cb_list);
-	da_free(source->async_cache);
-	da_free(source->async_frames);
-	da_free(source->filters);
-	da_free(source->media_actions);
-	pthread_mutex_destroy(&source->filter_mutex);
-	pthread_mutex_destroy(&source->audio_actions_mutex);
-	pthread_mutex_destroy(&source->audio_buf_mutex);
-	pthread_mutex_destroy(&source->audio_cb_mutex);
-	pthread_mutex_destroy(&source->audio_mutex);
-	pthread_mutex_destroy(&source->caption_cb_mutex);
-	pthread_mutex_destroy(&source->async_mutex);
-	pthread_mutex_destroy(&source->media_actions_mutex);
-	obs_data_release(source->private_settings);
-	obs_context_data_free(&source->context);
-
-	if (source->owns_info_id) {
-		bfree((void *)(uintptr_t)source->info.id);
-		bfree((void *)(uintptr_t)source->info.unversioned_id);
-	}
-
-	bfree(source);
-}
+/* The source type owner registry (obs_register_source_owner(),
+ * obs_source_get_registered_owner(), obs_source_owners_free()) and
+ * obs_source_get_owner_mod_name() are in obs-source-owners.c.h (#6018). */
 
 void obs_source_reset_settings(obs_source_t *source, obs_data_t *settings)
 {
@@ -664,18 +273,8 @@ _Static_assert(OBS_SOURCE_FILTER_CHAIN_MOVE_DOWN == OBS_ORDER_MOVE_DOWN, "OBS_OR
 _Static_assert(OBS_SOURCE_FILTER_CHAIN_MOVE_TOP == OBS_ORDER_MOVE_TOP, "OBS_ORDER_MOVE_TOP");
 _Static_assert(OBS_SOURCE_FILTER_CHAIN_MOVE_BOTTOM == OBS_ORDER_MOVE_BOTTOM, "OBS_ORDER_MOVE_BOTTOM");
 
-void reorder_filter_targets(obs_source_t *source)
-{
-	/* reorder filter targets, not the nicest way of dealing with things */
-	for (size_t i = 0; i < source->filters.num; i++) {
-		obs_source_t *next_filter = obs_source_filter_chain_target_of(i, source->filters.num) ==
-							    OBS_SOURCE_FILTER_CHAIN_TARGET_SOURCE
-						    ? source
-						    : source->filters.array[i + 1];
-
-		source->filters.array[i]->filter_target = next_filter;
-	}
-}
+/* reorder_filter_targets() (obs-internal.h, no EXPORT) is in
+ * obs-source-reorder-filter-targets.c.h (#6021). */
 
 static bool set_filter_index(obs_source_t *source, obs_source_t *filter, size_t index)
 {
@@ -840,21 +439,6 @@ obs_source_t *obs_source_get_filter_by_name(obs_source_t *source, const char *na
 	pthread_mutex_unlock(&source->filter_mutex);
 
 	return filter;
-}
-
-/* hidden/undocumented export to allow source type redefinition for scripts */
-
-EXPORT void obs_enable_source_type(const char *name, bool enable);
-EXPORT void obs_enable_source_type(const char *name, bool enable)
-{
-	struct obs_source_info *info = get_source_info(name);
-	if (!info)
-		return;
-
-	if (enable)
-		info->output_flags &= ~(uint32_t)OBS_SOURCE_CAP_DISABLED;
-	else
-		info->output_flags |= OBS_SOURCE_CAP_DISABLED;
 }
 
 _Static_assert(OBS_SOURCE_MEDIA_CONTROLLABLE == OBS_SOURCE_CONTROLLABLE_MEDIA, "OBS_SOURCE_CONTROLLABLE_MEDIA");

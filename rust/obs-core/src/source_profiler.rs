@@ -72,6 +72,86 @@ pub const FRAME_BUFFER_SIZE: usize = 2;
 /// passes is kept per frame sample.
 const RENDER_TIMES_RESERVATION: usize = 2;
 
+/// The frame queue counters of an async video source (#5992), as
+/// `struct obs_source_async_counters`: the frames queued when pacing last
+/// looked, and running totals that wrap at 2^32 of the frames the source
+/// output, pacing dropped, and `cache_video()` refused with a full queue.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AsyncCounters {
+    pub queued: u32,
+    pub received: u32,
+    pub dropped: u32,
+    pub refused: u32,
+}
+
+/// The audio queue counters of an input source with audio (#5996), as
+/// `struct obs_source_audio_counters`: the sample frames buffered after the
+/// last mix, the audio sample rate, and running totals that wrap at 2^32
+/// of the ms of audio buffering libobs added because of the source, the
+/// sample frames it dropped, and the times it restarted the source's audio.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AudioCounters {
+    pub queued: u32,
+    pub sample_rate: u32,
+    pub buffering_ms: u32,
+    pub dropped: u32,
+    pub restarts: u32,
+}
+
+/// The audio queue of a source over a run, or of a plugin over a run or a
+/// session (#5996), times in ns: the frames it was collected in, the
+/// buffered audio summed and the highest, the buffering added, the audio
+/// dropped and the restarts. A plugin's has the highest buffered audio of
+/// its sources and the sums of the rest; its `frames` and `queued_sum`
+/// stay 0.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AudioTotal {
+    pub frames: u64,
+    pub queued_sum: u64,
+    pub queued_max: u64,
+    pub buffering_added: u64,
+    pub dropped: u64,
+    pub restarts: u64,
+}
+
+/// The audio filter counters of a filter with `filter_audio` (#6015), as
+/// `struct obs_source_audio_filter_counters`: running totals that wrap at
+/// 2^32 of the ns its `filter_audio` calls took and of the calls, and the
+/// slowest call since the counters were read before.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AudioFilterCounters {
+    pub ns: u32,
+    pub calls: u32,
+    pub max_ns: u32,
+}
+
+/// The time in a filter's `filter_audio` calls over a run, or of a
+/// plugin's filters over a run or a session (#6015): the ns summed, the
+/// calls, and the slowest call in ns.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AudioFilterTotal {
+    pub ns: u64,
+    pub calls: u64,
+    pub max_ns: u64,
+}
+
+/// The frame queue of an async video source over a run or a session
+/// (#5992): the frames it was collected in, the queued frames summed and
+/// the highest, the frames it output and that were drawn, and the frames
+/// dropped and refused. A plugin's has the highest queue of its sources
+/// and the sums of their dropped and refused frames; its other fields
+/// stay 0.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct QueueTotal {
+    pub frames: u64,
+    pub queued_sum: u64,
+    pub queued_max: u64,
+    pub received: u64,
+    pub rendered: u64,
+    pub dropped: u64,
+    pub refused: u64,
+}
+
 /// An opaque libobs pointer (a source, a `gs_timer_t`, a
 /// `gs_timer_range_t`) as an address. 0 is NULL.
 pub type Handle = usize;
@@ -109,6 +189,22 @@ pub trait Host {
     fn is_async_video(&self, source: Handle) -> bool;
     /// `obs_source_get_last_async_ts`.
     fn last_async_ts(&self, source: Handle) -> u64;
+    /// `obs_source_profiler_async_counters` (#5992): the frame queue
+    /// counters of an async video source, `None` for any other source.
+    fn async_counters(&self, _source: Handle) -> Option<AsyncCounters> {
+        None
+    }
+    /// `obs_source_profiler_audio_counters` (#5996): the audio queue
+    /// counters of an input source with audio, `None` for any other source.
+    fn audio_counters(&self, _source: Handle) -> Option<AudioCounters> {
+        None
+    }
+    /// `obs_source_profiler_audio_filter_counters` (#6015): the audio
+    /// filter counters of a filter with `filter_audio`, `None` for any
+    /// other source.
+    fn audio_filter_counters(&self, _source: Handle) -> Option<AudioFilterCounters> {
+        None
+    }
     /// The "GPU Timers were disjoint, discarding samples." warning.
     fn warn_disjoint(&self);
     /// `profile_start` / `profile_end` of `source_profiler_frame_collect`.
@@ -124,11 +220,45 @@ pub trait Host {
     /// A [`late_line`] (`blog(LOG_WARNING, ...)`).
     fn warn_late(&self, _line: &str) {}
     /// A line of the [`totals_lines`] block (`blog(LOG_INFO, ...)`), written
-    /// by [`SourceProfiler::free`] (#5936).
+    /// by [`SourceProfiler::free`] (#5936), or a run's start or end line
+    /// (#5956).
     fn info(&self, _line: &str) {}
     /// A timed run ended (#5939): the global `source_profiler_run_finished`
     /// signal, emitted after the locks are released.
     fn run_finished(&self) {}
+}
+
+/// How a run ended, for its [`run_ended_line`] (#5956).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunEnd {
+    /// `source_profiler_run_stop`.
+    Stopped,
+    /// A timed run reached its frames.
+    Finished,
+    /// `obs_shutdown()` with a run active.
+    Shutdown,
+}
+
+/// The info line at a run's start (#5956): the duration (or "until
+/// stopped") and what it measures.
+pub fn run_started_line(gpu: bool, seconds: u32) -> String {
+    let duration = if seconds == 0 {
+        "until stopped".to_owned()
+    } else {
+        format!("{seconds} s")
+    };
+    let measures = if gpu { "CPU and GPU" } else { "CPU" };
+    format!("Source profiler run: started ({duration}, {measures})")
+}
+
+/// The info line at a run's end (#5956), with its profiled frames.
+pub fn run_ended_line(end: RunEnd, frames: u64) -> String {
+    let how = match end {
+        RunEnd::Stopped => "stopped",
+        RunEnd::Finished => "finished",
+        RunEnd::Shutdown => "stopped at shutdown",
+    };
+    format!("Source profiler run: {how} after {frames} profiled frames")
 }
 
 /// What `source_profiler_run_status` reports (#5939).
@@ -153,6 +283,19 @@ pub struct SourceTotal {
     pub render_max: u64,
     pub tick_sum: u64,
     pub late_frames: u64,
+    /// GPU self time (#5957): the frames with a GPU value, their sum and
+    /// the highest one, in ns. A frame counts only when every render pass
+    /// counted has timer data and so do the passes drawn inside it.
+    pub gpu_frames: u64,
+    pub gpu_sum: u64,
+    pub gpu_max: u64,
+    /// The frame queue (#5992); `None` without an async video source.
+    pub queue: Option<QueueTotal>,
+    /// The audio queue (#5996); `None` without a source with audio.
+    pub audio: Option<AudioTotal>,
+    /// The time in `filter_audio` (#6015); `None` without a filter with
+    /// `filter_audio`.
+    pub audio_filter: Option<AudioFilterTotal>,
     /// The source was removed during the run.
     pub removed: bool,
 }
@@ -165,6 +308,10 @@ pub struct RunResults {
     pub frames: u64,
     pub plugins: Vec<PluginTotal>,
     pub sources: Vec<SourceTotal>,
+    /// The frame rate at the run's start, for the fps of a source's frame
+    /// queue (#5992); 0/0 before a video reset.
+    pub fps_num: u64,
+    pub fps_den: u64,
 }
 
 /// [`RunStatus`] as the JSON object of `source_profiler_run_status`.
@@ -206,12 +353,17 @@ pub fn results_json(results: &RunResults) -> String {
         .iter()
         .map(|p| {
             format!(
-                "{{\"plugin\":{},\"render_avg_ns\":{},\"render_max_ns\":{},\"tick_avg_ns\":{},\"late_frames\":{}}}",
+                "{{\"plugin\":{},\"render_avg_ns\":{},\"render_max_ns\":{}{},\"tick_avg_ns\":{},\"late_frames\":{}{}{}{}}}",
                 json_string(&p.plugin),
                 avg(p.render_sum),
                 p.render_max,
+                gpu_json(p.gpu_frames, p.gpu_sum, p.gpu_max),
                 avg(p.tick_sum),
-                p.late_frames
+                p.late_frames,
+                p.queue.map_or_else(String::new, |q| plugin_queue_json(&q)),
+                p.audio.map_or_else(String::new, |a| audio_json(&a, false)),
+                p.audio_filter
+                    .map_or_else(String::new, |f| audio_filter_json(&f, results.frames))
             )
         })
         .collect();
@@ -220,13 +372,20 @@ pub fn results_json(results: &RunResults) -> String {
         .iter()
         .map(|s| {
             format!(
-                "{{\"name\":{},\"plugin\":{},\"render_avg_ns\":{},\"render_max_ns\":{},\"tick_avg_ns\":{},\"late_frames\":{},\"removed\":{}}}",
+                "{{\"name\":{},\"plugin\":{},\"render_avg_ns\":{},\"render_max_ns\":{}{},\"tick_avg_ns\":{},\"late_frames\":{}{}{}{},\"removed\":{}}}",
                 json_string(&s.name),
                 json_string(&s.plugin),
                 avg(s.render_sum),
                 s.render_max,
+                gpu_json(s.gpu_frames, s.gpu_sum, s.gpu_max),
                 avg(s.tick_sum),
                 s.late_frames,
+                s.queue.map_or_else(String::new, |q| {
+                    source_queue_json(&q, results.fps_num, results.fps_den)
+                }),
+                s.audio.map_or_else(String::new, |a| audio_json(&a, true)),
+                s.audio_filter
+                    .map_or_else(String::new, |f| audio_filter_json(&f, results.frames)),
                 s.removed
             )
         })
@@ -240,6 +399,144 @@ pub fn results_json(results: &RunResults) -> String {
     )
 }
 
+/// The audio filter fields (#6015): the time per profiled frame, the
+/// slowest call in ns, and the calls.
+fn audio_filter_json(f: &AudioFilterTotal, frames: u64) -> String {
+    format!(
+        ",\"audio_filter_ns\":{},\"audio_filter_max_ns\":{},\"audio_filter_calls\":{}",
+        f.ns.checked_div(frames).unwrap_or(0),
+        f.max_ns,
+        f.calls
+    )
+}
+
+/// The audio queue fields (#5996), in ns: a source's average and highest
+/// buffered audio, a plugin's highest only, and both the buffering added,
+/// the audio dropped and the restarts.
+fn audio_json(a: &AudioTotal, source: bool) -> String {
+    let avg = if source {
+        format!(
+            ",\"audio_queued_avg_ns\":{}",
+            a.queued_sum.checked_div(a.frames).unwrap_or(0)
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        "{avg},\"audio_queued_max_ns\":{},\"audio_buffering_added_ns\":{},\"audio_dropped_ns\":{},\"audio_restarts\":{}",
+        a.queued_max, a.buffering_added, a.dropped, a.restarts
+    )
+}
+
+/// A plugin's frame queue fields (#5992): its sources' highest queue and
+/// their dropped and refused frames.
+fn plugin_queue_json(q: &QueueTotal) -> String {
+    format!(
+        ",\"queue_max\":{},\"dropped_frames\":{},\"refused_frames\":{}",
+        q.queued_max, q.dropped, q.refused
+    )
+}
+
+/// A source's frame queue fields (#5992). The average queue and the rates
+/// are integer thousandths, so Rust and the C give the same text: frames
+/// per second over the source's collected frames at the run's frame rate.
+fn source_queue_json(q: &QueueTotal, fps_num: u64, fps_den: u64) -> String {
+    let milli = |count: u64| {
+        let per = fps_den.wrapping_mul(q.frames);
+        if per == 0 {
+            0
+        } else {
+            mul_div64(count.wrapping_mul(1000), fps_num, per)
+        }
+    };
+    format!(
+        ",\"queue_avg_milli\":{},\"queue_max\":{},\"dropped_frames\":{},\"refused_frames\":{},\"input_fps_milli\":{},\"rendered_fps_milli\":{}",
+        q.queued_sum
+            .wrapping_mul(1000)
+            .checked_div(q.frames)
+            .unwrap_or(0),
+        q.queued_max,
+        q.dropped,
+        q.refused,
+        milli(q.received),
+        milli(q.rendered)
+    )
+}
+
+/// The GPU fields of a results row (#5957): averaged over the frames with
+/// a GPU value, and only on a row that has one.
+fn gpu_json(frames: u64, sum: u64, max: u64) -> String {
+    match sum.checked_div(frames) {
+        Some(avg) => format!(",\"gpu_render_avg_ns\":{avg},\"gpu_render_max_ns\":{max}"),
+        None => String::new(),
+    }
+}
+
+/// Reads the timers of the frame being collected and works out each pass's
+/// GPU self time (#5957): its timer minus the timers of the passes drawn
+/// directly inside it, clamped at 0, and no value when it or one of them
+/// has none. Fills `gpu_sources` and clears the frame's table. Nothing is
+/// read when the frame's GPU data is not valid (no range, disjoint).
+fn gpu_self_times<H: Host>(graphics: &mut Graphics, valid: bool, frequency: u64, host: &H) {
+    let idx = graphics.pass_idx.wrapping_add(1) % FRAME_BUFFER_SIZE;
+    let sources = &mut graphics.gpu_sources;
+    sources.clear();
+    let Some(table) = graphics.gpu_passes.get_mut(idx) else {
+        return;
+    };
+    if valid {
+        for pass in table.iter_mut() {
+            pass.ns = if pass.dropped {
+                None
+            } else {
+                host.timer_get_data(pass.timer)
+                    .map(|ticks| ticks_to_ns(ticks, frequency))
+            };
+        }
+        for i in 0..table.len() {
+            let Some(&GpuPass { parent, ns, .. }) = table.get(i) else {
+                continue;
+            };
+            if let Some(outer) = parent.and_then(|p| table.get_mut(p)) {
+                match ns {
+                    Some(ns) => outer.inner_ns = outer.inner_ns.wrapping_add(ns),
+                    None => outer.inner_missing = true,
+                }
+            }
+        }
+        for pass in table.iter().filter(|pass| !pass.dropped) {
+            let ns = pass
+                .ns
+                .filter(|_| !pass.inner_missing)
+                .map(|ns| ns.saturating_sub(pass.inner_ns));
+            sources.push(SourceGpu {
+                source: pass.source,
+                ns,
+            });
+        }
+        sources.sort_by_key(|s| s.source);
+        sources.dedup_by(|later, kept| {
+            if later.source != kept.source {
+                return false;
+            }
+            kept.ns = kept.ns.zip(later.ns).map(|(a, b)| a.wrapping_add(b));
+            true
+        });
+    }
+    table.clear();
+}
+
+/// The GPU self time of a collected source (#5957): the sum over its passes
+/// with a timer; 0 when it was not drawn; `None` when one pass has no value
+/// or a pass of it had no timer.
+fn source_gpu(sources: &[SourceGpu], source: Handle, sample: &FrameSample) -> Option<u64> {
+    match sources.binary_search_by_key(&source, |s| s.source) {
+        Ok(i) => sources.get(i).and_then(|s| s.ns),
+        Err(_) if sample.render_cpu.is_empty() => Some(0),
+        Err(_) => None,
+    }
+}
+
 /// A collected frame's tick time and its self time summed over the passes:
 /// what the late line and the totals use.
 fn sample_times(sample: &FrameSample) -> [u64; 2] {
@@ -250,6 +547,19 @@ fn sample_times(sample: &FrameSample) -> [u64; 2] {
     [sample.tick, render]
 }
 
+/// What a collection takes from one source's sample: its tick and render
+/// self time, whether it was late (#5936), its GPU self time (#5957) and
+/// its frame queue (#5992).
+#[derive(Debug, Clone, Copy)]
+struct Collected {
+    times: [u64; 2],
+    late: bool,
+    gpu: Option<u64>,
+    queue: Option<QueueFrame>,
+    audio: Option<AudioFrame>,
+    audio_filter: Option<AudioFilterFrame>,
+}
+
 /// Adds one source's collected frame to the session's and the active run's
 /// totals (#5936, #5939).
 fn add_to_totals(
@@ -257,16 +567,123 @@ fn add_to_totals(
     run: &mut Run,
     source: Handle,
     samples: &SourceSamples,
-    times: [u64; 2],
-    late: bool,
+    c: Collected,
 ) {
-    totals.add(samples.plugin_slot, times[0], times[1], late);
+    let [tick, render] = c.times;
+    totals.add(samples.plugin_slot, tick, render, c.late, c.gpu);
+    totals.add_queue(samples.plugin_slot, c.queue);
+    totals.add_audio(samples.plugin_slot, c.audio);
+    totals.add_audio_filter(samples.plugin_slot, c.audio_filter);
     if run.active {
+        // GPU time only in a run with GPU timing: after a GPU run, timing
+        // ends a collection late, and that one counts for the next run.
+        let gpu = c.gpu.filter(|_| run.gpu);
         let slot = run.plugin(totals, samples.plugin_slot);
-        run.plugins.add(slot, times[0], times[1], late);
+        run.plugins.add(slot, tick, render, c.late, gpu);
+        run.plugins.add_queue(slot, c.queue);
+        run.plugins.add_audio(slot, c.audio);
+        run.plugins.add_audio_filter(slot, c.audio_filter);
         let idx = run.source(source, &samples.label);
-        run.add_source(idx, times[0], times[1], late);
+        run.add_source(idx, tick, render, c.late, gpu);
+        run.add_source_queue(idx, c.queue);
+        run.add_source_audio(idx, c.audio);
+        run.add_source_audio_filter(idx, c.audio_filter);
     }
+}
+
+/// One collected frame of a filter's audio filter time (#6015): the ns and
+/// the calls since the frame before, and the slowest call since the read
+/// before.
+#[derive(Debug, Clone, Copy)]
+struct AudioFilterFrame {
+    ns: u64,
+    calls: u64,
+    max_ns: u64,
+}
+
+/// The audio filter frame of a collected sample: the differences to
+/// `last`, which it then replaces. The totals wrap at 2^32. `None` for a
+/// source that is not a filter with `filter_audio`.
+fn filter_frame(
+    last: &mut Option<AudioFilterCounters>,
+    now: Option<AudioFilterCounters>,
+) -> Option<AudioFilterFrame> {
+    let counters = now?;
+    let before = last.unwrap_or(counters);
+    *last = Some(counters);
+    Some(AudioFilterFrame {
+        ns: u64::from(counters.ns.wrapping_sub(before.ns)),
+        calls: u64::from(counters.calls.wrapping_sub(before.calls)),
+        max_ns: u64::from(counters.max_ns),
+    })
+}
+
+/// Adds one collected frame to a filter's or a plugin's audio filter time
+/// (#6015): the ns and the calls summed, the slowest call.
+fn add_audio_filter(total: &mut AudioFilterTotal, f: AudioFilterFrame) {
+    total.ns = total.ns.wrapping_add(f.ns);
+    total.calls = total.calls.wrapping_add(f.calls);
+    total.max_ns = total.max_ns.max(f.max_ns);
+}
+
+/// One collected frame of a source's audio queue (#5996), in ns: the audio
+/// buffered, and the buffering added, the audio dropped and the restarts
+/// since the frame before.
+#[derive(Debug, Clone, Copy)]
+struct AudioFrame {
+    queued: u64,
+    buffering_added: u64,
+    dropped: u64,
+    restarts: u64,
+}
+
+/// The audio frame of a collected sample: the differences to `last`, which
+/// it then replaces, at the sample rate. The totals wrap at 2^32. `None`
+/// for a source without audio.
+fn audio_frame(last: &mut Option<AudioCounters>, now: Option<AudioCounters>) -> Option<AudioFrame> {
+    let counters = now?;
+    let before = last.unwrap_or(counters);
+    *last = Some(counters);
+    let rate = u64::from(counters.sample_rate);
+    let ns = |frames: u32| mul_div64(u64::from(frames), 1_000_000_000, rate);
+    Some(AudioFrame {
+        queued: ns(counters.queued),
+        buffering_added: u64::from(counters.buffering_ms.wrapping_sub(before.buffering_ms))
+            .wrapping_mul(1_000_000),
+        dropped: ns(counters.dropped.wrapping_sub(before.dropped)),
+        restarts: u64::from(counters.restarts.wrapping_sub(before.restarts)),
+    })
+}
+
+/// One collected frame of an async video source's frame queue (#5992):
+/// the frames queued, and the frames output, drawn, dropped and refused
+/// since the frame before.
+#[derive(Debug, Clone, Copy)]
+struct QueueFrame {
+    queued: u64,
+    received: u64,
+    rendered: u64,
+    dropped: u64,
+    refused: u64,
+}
+
+/// The queue frame of a collected sample: the differences to `last`,
+/// which it then replaces. The totals wrap at 2^32. `None` for a source
+/// without a frame queue.
+fn queue_frame(
+    last: &mut Option<(AsyncCounters, u64)>,
+    now: Option<(AsyncCounters, u64)>,
+) -> Option<QueueFrame> {
+    let (counters, drawn) = now?;
+    let (before, drawn_before) = last.unwrap_or((counters, drawn));
+    *last = Some((counters, drawn));
+    Some(QueueFrame {
+        queued: u64::from(counters.queued),
+        received: u64::from(counters.received.wrapping_sub(before.received)),
+        rendered: u64::from(drawn != drawn_before),
+        dropped: u64::from(counters.dropped.wrapping_sub(before.dropped)),
+        refused: u64::from(counters.refused.wrapping_sub(before.refused)),
+    })
 }
 
 /// Ends a collection's totals; true when it ends a timed run.
@@ -297,6 +714,9 @@ struct Run {
     gpu: bool,
     /// Profiled frames that end a timed run; 0 runs until stopped.
     target: u64,
+    /// The frame rate at the start (#5992).
+    fps_num: u64,
+    fps_den: u64,
     plugins: Totals,
     sources: Vec<RunSource>,
     /// The run slot of each source that has samples and is not removed.
@@ -336,7 +756,7 @@ impl Run {
         idx
     }
 
-    fn add_source(&mut self, idx: usize, tick: u64, render: u64, late: bool) {
+    fn add_source(&mut self, idx: usize, tick: u64, render: u64, late: bool, gpu: Option<u64>) {
         if let Some(s) = self.sources.get_mut(idx) {
             let t = &mut s.total;
             t.tick_sum = t.tick_sum.wrapping_add(tick);
@@ -345,6 +765,47 @@ impl Run {
             if late {
                 t.late_frames = t.late_frames.wrapping_add(1);
             }
+            if let Some(gpu) = gpu {
+                t.gpu_frames = t.gpu_frames.wrapping_add(1);
+                t.gpu_sum = t.gpu_sum.wrapping_add(gpu);
+                t.gpu_max = t.gpu_max.max(gpu);
+            }
+        }
+    }
+
+    fn add_source_queue(&mut self, idx: usize, queue: Option<QueueFrame>) {
+        if let (Some(s), Some(q)) = (self.sources.get_mut(idx), queue) {
+            let total = s.total.queue.get_or_insert_with(QueueTotal::default);
+            total.frames = total.frames.wrapping_add(1);
+            total.queued_sum = total.queued_sum.wrapping_add(q.queued);
+            total.queued_max = total.queued_max.max(q.queued);
+            total.received = total.received.wrapping_add(q.received);
+            total.rendered = total.rendered.wrapping_add(q.rendered);
+            total.dropped = total.dropped.wrapping_add(q.dropped);
+            total.refused = total.refused.wrapping_add(q.refused);
+        }
+    }
+
+    fn add_source_audio_filter(&mut self, idx: usize, filter: Option<AudioFilterFrame>) {
+        if let (Some(s), Some(f)) = (self.sources.get_mut(idx), filter) {
+            add_audio_filter(
+                s.total
+                    .audio_filter
+                    .get_or_insert_with(AudioFilterTotal::default),
+                f,
+            );
+        }
+    }
+
+    fn add_source_audio(&mut self, idx: usize, audio: Option<AudioFrame>) {
+        if let (Some(s), Some(a)) = (self.sources.get_mut(idx), audio) {
+            let total = s.total.audio.get_or_insert_with(AudioTotal::default);
+            total.frames = total.frames.wrapping_add(1);
+            total.queued_sum = total.queued_sum.wrapping_add(a.queued);
+            total.queued_max = total.queued_max.max(a.queued);
+            total.buffering_added = total.buffering_added.wrapping_add(a.buffering_added);
+            total.dropped = total.dropped.wrapping_add(a.dropped);
+            total.restarts = total.restarts.wrapping_add(a.restarts);
         }
     }
 
@@ -362,6 +823,8 @@ impl Run {
             frames,
             plugins,
             sources,
+            fps_num: self.fps_num,
+            fps_den: self.fps_den,
         }
     }
 }
@@ -378,6 +841,19 @@ pub struct PluginTotal {
     pub render_max: u64,
     pub tick_sum: u64,
     pub late_frames: u64,
+    /// GPU self time (#5957): the frames with a GPU value, their sum and
+    /// the highest one, in ns. A frame counts only when every render pass
+    /// counted has timer data and so do the passes drawn inside it.
+    pub gpu_frames: u64,
+    pub gpu_sum: u64,
+    pub gpu_max: u64,
+    /// The frame queue (#5992); `None` without an async video source.
+    pub queue: Option<QueueTotal>,
+    /// The audio queue (#5996); `None` without a source with audio.
+    pub audio: Option<AudioTotal>,
+    /// The time in `filter_audio` (#6015); `None` without a filter with
+    /// `filter_audio`.
+    pub audio_filter: Option<AudioFilterTotal>,
 }
 
 /// The block [`SourceProfiler::free`] writes at `obs_shutdown()`: a header
@@ -391,14 +867,66 @@ pub fn totals_lines(frames: u64, totals: &[PluginTotal]) -> Vec<String> {
         let hundredths = ns / 10_000;
         format!("{}.{:02}", hundredths / 100, hundredths % 100)
     };
+    let plural = |n: u64| if n == 1 { "" } else { "s" };
+    let any_gpu = totals.iter().any(|t| t.gpu_frames != 0);
     let mut lines = Vec::with_capacity(totals.len() + 1);
     lines.push(format!(
-        "Source profiler: plugin totals over {frames} profiled frame{} (CPU time)",
-        if frames == 1 { "" } else { "s" }
+        "Source profiler: plugin totals over {frames} profiled frame{} (CPU time{})",
+        plural(frames),
+        if any_gpu {
+            ", GPU time where measured"
+        } else {
+            ""
+        }
     ));
     for total in totals {
+        // GPU self time (#5957), over the frames that have a value.
+        let gpu = total
+            .gpu_sum
+            .checked_div(total.gpu_frames)
+            .map_or_else(String::new, |avg| {
+                format!(
+                    ", gpu render {} ms per frame (max {} ms) over {} frame{}",
+                    ms(avg),
+                    ms(total.gpu_max),
+                    total.gpu_frames,
+                    plural(total.gpu_frames)
+                )
+            });
+        // The frame queue (#5992), when a frame was dropped or refused.
+        let queue = total
+            .queue
+            .filter(|q| q.dropped != 0 || q.refused != 0)
+            .map_or_else(String::new, |q| {
+                format!(", {} dropped and {} refused frames", q.dropped, q.refused)
+            });
+        // The audio queue (#5996), when buffering was added, audio dropped
+        // or restarted.
+        let audio = total
+            .audio
+            .filter(|a| a.buffering_added != 0 || a.dropped != 0 || a.restarts != 0)
+            .map_or_else(String::new, |a| {
+                format!(
+                    ", audio: {} ms buffering added, {} ms dropped, {} restart{}",
+                    ms(a.buffering_added),
+                    ms(a.dropped),
+                    a.restarts,
+                    plural(a.restarts)
+                )
+            });
+        // The audio filter time (#6015), when a filter had calls.
+        let filters = total
+            .audio_filter
+            .filter(|f| f.calls != 0)
+            .map_or_else(String::new, |f| {
+                format!(
+                    ", audio filters: {} ms per frame (max {} ms)",
+                    ms(f.ns / frames),
+                    ms(f.max_ns)
+                )
+            });
         lines.push(format!(
-            "  {}: render {} ms per frame (max {} ms), tick {} ms per frame, {} late frame{}",
+            "  {}: render {} ms per frame (max {} ms){gpu}, tick {} ms per frame, {} late frame{}{queue}{audio}{filters}",
             total.plugin,
             ms(total.render_sum / frames),
             ms(total.render_max),
@@ -418,6 +946,11 @@ struct PluginSlot {
     seen: bool,
     frame_render: u64,
     frame_late: bool,
+    /// The GPU self time of the frame being collected (#5957): its sum, a
+    /// collected source of the plugin, and a source without a value.
+    frame_gpu: u64,
+    frame_any: bool,
+    frame_gpu_missing: bool,
 }
 
 /// The totals of every plugin since the start or the last
@@ -448,13 +981,54 @@ impl Totals {
     }
 
     /// Adds one source's collected frame to its plugin.
-    fn add(&mut self, slot: usize, tick: u64, render: u64, late: bool) {
+    fn add(&mut self, slot: usize, tick: u64, render: u64, late: bool, gpu: Option<u64>) {
         if let Some(s) = self.slots.get_mut(slot) {
             s.seen = true;
+            s.frame_any = true;
+            match gpu {
+                Some(gpu) => s.frame_gpu = s.frame_gpu.wrapping_add(gpu),
+                None => s.frame_gpu_missing = true,
+            }
             s.total.tick_sum = s.total.tick_sum.wrapping_add(tick);
             s.total.render_sum = s.total.render_sum.wrapping_add(render);
             s.frame_render = s.frame_render.wrapping_add(render);
             s.frame_late |= late;
+        }
+    }
+
+    /// Adds one collected frame of a source's frame queue to its plugin
+    /// (#5992): the highest queue, and the dropped and refused frames.
+    fn add_queue(&mut self, slot: usize, queue: Option<QueueFrame>) {
+        if let (Some(s), Some(q)) = (self.slots.get_mut(slot), queue) {
+            let total = s.total.queue.get_or_insert_with(QueueTotal::default);
+            total.queued_max = total.queued_max.max(q.queued);
+            total.dropped = total.dropped.wrapping_add(q.dropped);
+            total.refused = total.refused.wrapping_add(q.refused);
+        }
+    }
+
+    /// Adds one collected frame of a filter's audio filter time to its
+    /// plugin (#6015).
+    fn add_audio_filter(&mut self, slot: usize, filter: Option<AudioFilterFrame>) {
+        if let (Some(s), Some(f)) = (self.slots.get_mut(slot), filter) {
+            add_audio_filter(
+                s.total
+                    .audio_filter
+                    .get_or_insert_with(AudioFilterTotal::default),
+                f,
+            );
+        }
+    }
+
+    /// Adds one collected frame of a source's audio queue to its plugin
+    /// (#5996): the highest buffered audio, and the rest summed.
+    fn add_audio(&mut self, slot: usize, audio: Option<AudioFrame>) {
+        if let (Some(s), Some(a)) = (self.slots.get_mut(slot), audio) {
+            let total = s.total.audio.get_or_insert_with(AudioTotal::default);
+            total.queued_max = total.queued_max.max(a.queued);
+            total.buffering_added = total.buffering_added.wrapping_add(a.buffering_added);
+            total.dropped = total.dropped.wrapping_add(a.dropped);
+            total.restarts = total.restarts.wrapping_add(a.restarts);
         }
     }
 
@@ -468,8 +1042,17 @@ impl Totals {
             if s.frame_late {
                 s.total.late_frames = s.total.late_frames.wrapping_add(1);
             }
+            if s.frame_any && !s.frame_gpu_missing {
+                let t = &mut s.total;
+                t.gpu_frames = t.gpu_frames.wrapping_add(1);
+                t.gpu_sum = t.gpu_sum.wrapping_add(s.frame_gpu);
+                t.gpu_max = t.gpu_max.max(s.frame_gpu);
+            }
             s.frame_render = 0;
             s.frame_late = false;
+            s.frame_gpu = 0;
+            s.frame_any = false;
+            s.frame_gpu_missing = false;
         }
     }
 
@@ -757,6 +1340,15 @@ pub struct FrameSample {
     /// Self time of each render pass: its CPU time minus the sources
     /// rendered inside it (#5890).
     pub render_self: Vec<u64>,
+    /// An async video source's frame queue counters after this frame's
+    /// tick, with its last drawn frame's timestamp (#5992).
+    pub queue: Option<(AsyncCounters, u64)>,
+    /// A source with audio's audio counters after this frame's tick
+    /// (#5996).
+    pub audio: Option<AudioCounters>,
+    /// A filter with `filter_audio`'s audio filter counters after this
+    /// frame's tick (#6015).
+    pub audio_filter: Option<AudioFilterCounters>,
 }
 
 impl FrameSample {
@@ -766,6 +1358,9 @@ impl FrameSample {
             render_cpu: Vec::with_capacity(RENDER_TIMES_RESERVATION),
             render_timers: Vec::with_capacity(RENDER_TIMES_RESERVATION),
             render_self: Vec::with_capacity(RENDER_TIMES_RESERVATION),
+            queue: None,
+            audio: None,
+            audio_filter: None,
         }
     }
 }
@@ -782,6 +1377,15 @@ pub struct SourceSamples {
     pub late: [LateState; 2],
     /// The source's plugin in the totals (#5936).
     pub plugin_slot: usize,
+    /// The frame queue counters of the last collected frame, or of the first
+    /// tick: what the next collection takes its differences from (#5992).
+    pub queue_last: Option<(AsyncCounters, u64)>,
+    /// The audio counters of the last collected frame, or of the first
+    /// tick (#5996).
+    pub audio_last: Option<AudioCounters>,
+    /// The audio filter counters of the last collected frame, or of the
+    /// first tick (#6015).
+    pub audio_filter_last: Option<AudioFilterCounters>,
 }
 
 impl SourceSamples {
@@ -792,6 +1396,9 @@ impl SourceSamples {
             label,
             late: [LateState::default(); 2],
             plugin_slot,
+            queue_last: None,
+            audio_last: None,
+            audio_filter_last: None,
         }
     }
 
@@ -855,15 +1462,56 @@ pub enum Fill {
     Found(ProfilerResult),
 }
 
+/// A render pass with a GPU timer, in the frame it was drawn (#5957).
+#[derive(Debug, Clone, Copy)]
+struct GpuPass {
+    source: Handle,
+    timer: Handle,
+    /// The pass drawn around it in the same frame.
+    parent: Option<usize>,
+    /// Its timer may not be read: the pass did not end, or its timer was
+    /// destroyed (a source without samples, a removed source).
+    dropped: bool,
+    /// Its timer in ns, read at collection.
+    ns: Option<u64>,
+    /// The timers of the passes drawn directly inside it.
+    inner_ns: u64,
+    /// A pass drawn inside it has no value.
+    inner_missing: bool,
+}
+
+/// A render pass in progress (#5890, #5957).
+#[derive(Debug, Clone, Copy)]
+struct StackSlot {
+    /// The inclusive CPU time of the passes that ended inside it.
+    children: u64,
+    /// Its entry in the frame's [`GpuPass`] table, when it has a timer.
+    pass: Option<usize>,
+}
+
+/// The GPU self time of one source in the collected frame (#5957): the sum
+/// over its passes, `None` when one of them has no value.
+#[derive(Debug, Clone, Copy)]
+struct SourceGpu {
+    source: Handle,
+    ns: Option<u64>,
+}
+
 /// The graphics thread's state: `hm_samples` and the GPU timer ranges.
 #[derive(Debug)]
 struct Graphics {
     samples: BTreeMap<Handle, SourceSamples>,
     timer_idx: usize,
     timer_ranges: [Handle; FRAME_BUFFER_SIZE],
-    /// One slot per render pass in progress, innermost last: the inclusive
-    /// time of the passes that ended inside it (#5890).
-    render_stack: Vec<u64>,
+    /// One slot per render pass in progress, innermost last.
+    render_stack: Vec<StackSlot>,
+    /// The passes with a GPU timer of the frame being drawn and of the
+    /// frame being collected (#5957); `pass_idx` is the one being drawn.
+    gpu_passes: [Vec<GpuPass>; FRAME_BUFFER_SIZE],
+    pass_idx: usize,
+    /// The collected frame's GPU self time per source, sorted by source;
+    /// kept so a collection allocates nothing.
+    gpu_sources: Vec<SourceGpu>,
     /// Collections so far: the clock of the late-line rate limit (#5903).
     collected: u64,
     /// Each plugin's totals (#5936).
@@ -925,6 +1573,9 @@ impl SourceProfiler {
                 timer_idx: 0,
                 timer_ranges: [0; FRAME_BUFFER_SIZE],
                 render_stack: Vec::new(),
+                gpu_passes: [Vec::new(), Vec::new()],
+                pass_idx: 0,
+                gpu_sources: Vec::new(),
                 collected: 0,
                 totals: Totals {
                     frames: 0,
@@ -934,6 +1585,8 @@ impl SourceProfiler {
                     active: false,
                     gpu: false,
                     target: 0,
+                    fps_num: 0,
+                    fps_den: 0,
                     plugins: Totals {
                         frames: 0,
                         slots: Vec::new(),
@@ -961,6 +1614,13 @@ impl SourceProfiler {
     /// The profiler collects (`sp_enabled`).
     pub fn is_enabled(&self) -> bool {
         self.enabled.load(Ordering::Relaxed)
+    }
+
+    /// `source_profiler_measures_filters` (#6015): the profiler is on or
+    /// turns on at the next frame, so `filter_audio` calls are timed. Any
+    /// thread.
+    pub fn measures_filters(&self) -> bool {
+        self.enable_next.load(Ordering::Relaxed)
     }
 
     /// GPU timing is on (`gpu_enabled`).
@@ -1033,6 +1693,9 @@ impl SourceProfiler {
             for (_, mut samples) in std::mem::take(&mut graphics.samples) {
                 samples.take_timers(&mut timers);
             }
+            for table in &mut graphics.gpu_passes {
+                table.clear();
+            }
         }
         destroy_timers(&timers, host);
         self.entries_write().clear();
@@ -1103,7 +1766,15 @@ impl SourceProfiler {
         }
         // A pass that never ended (a render hook without its end) must not
         // charge the next frame.
-        self.graphics().render_stack.clear();
+        {
+            let mut graphics = self.graphics();
+            graphics.render_stack.clear();
+            graphics.pass_idx = graphics.pass_idx.wrapping_add(1) % FRAME_BUFFER_SIZE;
+            let idx = graphics.pass_idx;
+            if let Some(table) = graphics.gpu_passes.get_mut(idx) {
+                table.clear();
+            }
+        }
         if !self.is_gpu_enabled()
             && self.is_enabled()
             && self.gpu_enable_next.load(Ordering::Relaxed)
@@ -1156,6 +1827,8 @@ impl SourceProfiler {
             let window = self.late_window.load(Ordering::Relaxed);
             let mut graphics = self.graphics();
             let graphics = &mut *graphics;
+            let gpu_valid = gpu_ready && !gpu.disjoint;
+            gpu_self_times(graphics, gpu_valid, gpu.frequency, host);
             graphics.collected = graphics.collected.wrapping_add(1);
             let collected = graphics.collected;
             let mut entries = self.entries_write();
@@ -1170,8 +1843,17 @@ impl SourceProfiler {
                     continue;
                 }
                 let times = sample_times(sample);
-                // The same values and limit as the late line (#5936).
-                let late = limit != 0 && times.iter().any(|&ns| ns > limit);
+                let c = Collected {
+                    times,
+                    // The same values and limit as the late line (#5936).
+                    late: limit != 0 && times.iter().any(|&ns| ns > limit),
+                    gpu: gpu_valid
+                        .then(|| source_gpu(&graphics.gpu_sources, source, sample))
+                        .flatten(),
+                    queue: queue_frame(&mut samples.queue_last, sample.queue),
+                    audio: audio_frame(&mut samples.audio_last, sample.audio),
+                    audio_filter: filter_frame(&mut samples.audio_filter_last, sample.audio_filter),
+                };
                 collected_any = true;
                 let entry = entries
                     .entry(source)
@@ -1186,14 +1868,7 @@ impl SourceProfiler {
                 if host.is_async_video(source) {
                     entry.async_rendered_ts.push(host.last_async_ts(source));
                 }
-                add_to_totals(
-                    &mut graphics.totals,
-                    &mut graphics.run,
-                    source,
-                    samples,
-                    times,
-                    late,
-                );
+                add_to_totals(&mut graphics.totals, &mut graphics.run, source, samples, c);
                 if limit == 0 {
                     continue;
                 }
@@ -1254,13 +1929,27 @@ impl SourceProfiler {
             return;
         }
         let delta = host.now_ns().wrapping_sub(start);
+        // After the tick, which paced the frame queue (#5992).
+        let queue = host
+            .async_counters(source)
+            .map(|counters| (counters, host.last_async_ts(source)));
+        // The audio queue (#5996), without an audio output none.
+        let audio = host
+            .audio_counters(source)
+            .filter(|counters| counters.sample_rate != 0);
+        // The audio filter time (#6015), on a filter with filter_audio.
+        let audio_filter = host.audio_filter_counters(source);
         let mut graphics = self.graphics();
         let graphics = &mut *graphics;
         let samples = match graphics.samples.entry(source) {
             std::collections::btree_map::Entry::Vacant(slot) => {
                 let label = host.source_label(source);
                 let plugin_slot = graphics.totals.slot(&label);
-                slot.insert(SourceSamples::new(label, plugin_slot))
+                let samples = slot.insert(SourceSamples::new(label, plugin_slot));
+                samples.queue_last = queue;
+                samples.audio_last = audio;
+                samples.audio_filter_last = audio_filter;
+                samples
             }
             std::collections::btree_map::Entry::Occupied(slot) => {
                 let samples = slot.into_mut();
@@ -1270,6 +1959,9 @@ impl SourceProfiler {
         };
         if let Some(frame) = samples.current() {
             frame.tick = delta;
+            frame.queue = queue;
+            frame.audio = audio;
+            frame.audio_filter = audio_filter;
         }
     }
 
@@ -1287,7 +1979,36 @@ impl SourceProfiler {
         } else {
             0
         };
-        self.graphics().render_stack.push(0);
+        {
+            let mut graphics = self.graphics();
+            let graphics = &mut *graphics;
+            let parent = graphics.render_stack.last().and_then(|slot| slot.pass);
+            let table = graphics.gpu_passes.get_mut(graphics.pass_idx);
+            let pass = match table {
+                Some(table) if timer != 0 => {
+                    table.push(GpuPass {
+                        source: 0,
+                        timer,
+                        parent,
+                        dropped: true,
+                        ns: None,
+                        inner_ns: 0,
+                        inner_missing: false,
+                    });
+                    Some(table.len() - 1)
+                }
+                // A pass without a timer inside a timed one: the outer pass
+                // cannot take its time off.
+                Some(table) => {
+                    if let Some(outer) = parent.and_then(|idx| table.get_mut(idx)) {
+                        outer.inner_missing = true;
+                    }
+                    None
+                }
+                None => None,
+            };
+            graphics.render_stack.push(StackSlot { children: 0, pass });
+        }
         Some((host.now_ns(), timer))
     }
 
@@ -1304,12 +2025,13 @@ impl SourceProfiler {
         let delta = host.now_ns().wrapping_sub(start);
         let kept = {
             let mut graphics = self.graphics();
-            let children = graphics.render_stack.pop().unwrap_or(0);
+            let slot = graphics.render_stack.pop();
+            let children = slot.map_or(0, |slot| slot.children);
             if let Some(parent) = graphics.render_stack.last_mut() {
-                *parent = parent.wrapping_add(delta);
+                parent.children = parent.children.wrapping_add(delta);
             }
             let own = delta.saturating_sub(children);
-            match graphics
+            let kept = match graphics
                 .samples
                 .get_mut(&source)
                 .and_then(SourceSamples::current)
@@ -1323,7 +2045,20 @@ impl SourceProfiler {
                     true
                 }
                 None => false,
+            };
+            // The pass's timer can be read at collection only when it is
+            // kept with the samples.
+            let idx = graphics.pass_idx;
+            if kept
+                && let Some(pass) = slot
+                    .and_then(|slot| slot.pass)
+                    .and_then(|pass| graphics.gpu_passes.get_mut(idx)?.get_mut(pass))
+                && pass.timer == timer
+            {
+                pass.source = source;
+                pass.dropped = false;
             }
+            kept
         };
         if !kept && timer != 0 {
             host.timer_destroy(timer);
@@ -1335,7 +2070,7 @@ impl SourceProfiler {
     /// [`SourceProfiler::run_stop`]; a duration needs a frame rate
     /// (`reset_video`), else nothing starts and the result is false. The
     /// profiler is on while the setting or a run asks for it.
-    pub fn run_start(&self, gpu: bool, seconds: u32) -> bool {
+    pub fn run_start<H: Host>(&self, gpu: bool, seconds: u32, host: &H) -> bool {
         let (num, den) = (
             self.fps_num.load(Ordering::Relaxed),
             self.fps_den.load(Ordering::Relaxed),
@@ -1353,12 +2088,15 @@ impl SourceProfiler {
                 active: true,
                 gpu,
                 target,
+                fps_num: num,
+                fps_den: den,
                 ..Run::default()
             };
         }
         self.run_gpu.store(gpu, Ordering::Relaxed);
         self.run_active.store(true, Ordering::Relaxed);
         self.update_next();
+        host.info(&run_started_line(gpu, seconds));
         true
     }
 
@@ -1368,16 +2106,26 @@ impl SourceProfiler {
         if finished {
             self.run_active.store(false, Ordering::Relaxed);
             self.update_next();
+            let frames = self.graphics().run.plugins.frames;
+            host.info(&run_ended_line(RunEnd::Finished, frames));
             host.run_finished();
         }
     }
 
     /// `source_profiler_run_stop` (#5939): the results stay until the next
     /// start.
-    pub fn run_stop(&self) {
-        self.graphics().run.active = false;
+    pub fn run_stop<H: Host>(&self, host: &H) {
+        let stopped = {
+            let mut graphics = self.graphics();
+            let run = &mut graphics.run;
+            let active = std::mem::replace(&mut run.active, false);
+            active.then_some(run.plugins.frames)
+        };
         self.run_active.store(false, Ordering::Relaxed);
         self.update_next();
+        if let Some(frames) = stopped {
+            host.info(&run_ended_line(RunEnd::Stopped, frames));
+        }
     }
 
     /// `source_profiler_run_status` (#5939).
@@ -1415,7 +2163,15 @@ impl SourceProfiler {
     /// At `obs_shutdown()`, while the graphics context still exists: turns
     /// the profiler off and destroys every sample, timer and range (#5892).
     pub fn free<H: Host>(&self, host: &H) {
-        // The totals block (#5936), written after the lock is released.
+        // An active run's end line (#5956), then the totals block (#5936),
+        // written after the lock is released.
+        let running = {
+            let graphics = self.graphics();
+            graphics.run.active.then_some(graphics.run.plugins.frames)
+        };
+        if let Some(frames) = running {
+            host.info(&run_ended_line(RunEnd::Shutdown, frames));
+        }
         let (frames, totals) = std::mem::take(&mut self.graphics().totals).sorted();
         for line in totals_lines(frames, &totals) {
             host.info(&line);
@@ -1447,6 +2203,12 @@ impl SourceProfiler {
                 && let Some(s) = graphics.run.sources.get_mut(idx)
             {
                 s.total.removed = true;
+            }
+            // Its timers are destroyed below: they must not be read (#5957).
+            for pass in graphics.gpu_passes.iter_mut().flatten() {
+                if pass.source == source {
+                    pass.dropped = true;
+                }
             }
             graphics.samples.remove(&source)
         };

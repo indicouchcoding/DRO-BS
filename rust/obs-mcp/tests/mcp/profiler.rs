@@ -21,8 +21,21 @@ const RESULTS: &str = concat!(
     r#""late_frames":1,"removed":true}]}"#
 );
 
+/// A run with GPU time (#5957): the fields are on the rows that have GPU
+/// frames only.
+const RESULTS_GPU: &str = concat!(
+    r#"{"active":false,"frames":2,"plugins":[{"plugin":"distroav","render_avg_ns":3000000,"#,
+    r#""render_max_ns":4000000,"gpu_render_avg_ns":1500000,"gpu_render_max_ns":2000000,"#,
+    r#""tick_avg_ns":100000,"late_frames":1},{"plugin":"core","render_avg_ns":5,"render_max_ns":5,"#,
+    r#""tick_avg_ns":5,"late_frames":0}],"sources":[{"name":"Cam","plugin":"distroav","#,
+    r#""render_avg_ns":3000000,"render_max_ns":4000000,"gpu_render_avg_ns":1500000,"#,
+    r#""gpu_render_max_ns":2000000,"tick_avg_ns":100000,"late_frames":1,"removed":false}]}"#
+);
+
 #[derive(Default)]
 struct Fake {
+    /// The results JSON; [`RESULTS`] when unset.
+    results: Option<&'static str>,
     no_frame_rate: bool,
     started: RefCell<Vec<(bool, u32)>>,
     active: Cell<bool>,
@@ -50,7 +63,7 @@ impl ProfilerBackend for Fake {
         })
     }
     fn profiler_results(&self, _: EmptyInput) -> Result<ProfilerResults, ToolError> {
-        parse_results(RESULTS)
+        parse_results(self.results.unwrap_or(RESULTS))
     }
 }
 
@@ -96,17 +109,23 @@ fn the_procs_json_parses_into_typed_values() {
                 plugin: "distroav".into(),
                 render_avg_ns: 3_000_000,
                 render_max_ns: 4_000_000,
+                gpu_render_avg_ns: None,
+                gpu_render_max_ns: None,
                 tick_avg_ns: 100_000,
                 late_frames: 1,
+                ..ProfilerPlugin::default()
             }],
             sources: vec![ProfilerSource {
                 name: "Cam \"2\"".into(),
                 plugin: "distroav".into(),
                 render_avg_ns: 3_000_000,
                 render_max_ns: 4_000_000,
+                gpu_render_avg_ns: None,
+                gpu_render_max_ns: None,
                 tick_avg_ns: 100_000,
                 late_frames: 1,
                 removed: true,
+                ..ProfilerSource::default()
             }],
         }
     );
@@ -175,4 +194,163 @@ fn wait_for_a_run_end_is_satisfied_when_no_run_is_active() {
         ..ProfilerStatus::default()
     });
     assert!(ended.satisfied);
+}
+
+#[test]
+fn gpu_time_reaches_the_client_only_where_measured() {
+    let (mut with_gpu, _) = server(Fake {
+        results: Some(RESULTS_GPU),
+        ..Fake::default()
+    });
+    let results = rpc(&mut with_gpu, "profiler_results", json!({}));
+    let content = &results["result"]["structuredContent"];
+    let distroav = &content["plugins"][0];
+    assert_eq!(distroav["gpu_render_avg_ns"], 1_500_000, "{results}");
+    assert_eq!(distroav["gpu_render_max_ns"], 2_000_000, "{results}");
+    let core = content["plugins"][1].as_object().expect("core");
+    assert!(!core.contains_key("gpu_render_avg_ns"), "{results}");
+    assert_eq!(
+        content["sources"][0]["gpu_render_avg_ns"], 1_500_000,
+        "{results}"
+    );
+    assert_eq!(
+        content["sources"][0]["gpu_render_max_ns"], 2_000_000,
+        "{results}"
+    );
+
+    // Without GPU time the rows have no GPU fields.
+    let (mut without, _) = server(Fake::default());
+    let results = rpc(&mut without, "profiler_results", json!({}));
+    let text = results["result"]["structuredContent"].to_string();
+    assert!(!text.contains("gpu_render"), "{text}");
+}
+
+/// A run with an async video source (#5992): the frame queue fields are on
+/// its rows only.
+const RESULTS_QUEUE: &str = concat!(
+    r#"{"active":false,"frames":3,"plugins":[{"plugin":"distroav","render_avg_ns":1,"render_max_ns":1,"#,
+    r#""tick_avg_ns":1,"late_frames":0,"queue_max":4,"dropped_frames":3,"refused_frames":1},"#,
+    r#"{"plugin":"core","render_avg_ns":1,"render_max_ns":1,"tick_avg_ns":1,"late_frames":0}],"#,
+    r#""sources":[{"name":"Cam","plugin":"distroav","render_avg_ns":1,"render_max_ns":1,"#,
+    r#""tick_avg_ns":1,"late_frames":0,"queue_avg_milli":2333,"queue_max":4,"dropped_frames":3,"#,
+    r#""refused_frames":1,"input_fps_milli":60000,"rendered_fps_milli":20000,"removed":false}]}"#
+);
+
+#[test]
+fn the_frame_queue_reaches_the_client_only_for_async_sources() {
+    let (mut with_queue, _) = server(Fake {
+        results: Some(RESULTS_QUEUE),
+        ..Fake::default()
+    });
+    let results = rpc(&mut with_queue, "profiler_results", json!({}));
+    let content = &results["result"]["structuredContent"];
+    let plugin = &content["plugins"][0];
+    assert_eq!(plugin["queue_max"], 4, "{results}");
+    assert_eq!(plugin["dropped_frames"], 3, "{results}");
+    assert_eq!(plugin["refused_frames"], 1, "{results}");
+    let core = content["plugins"][1].as_object().expect("core");
+    assert!(!core.contains_key("queue_max"), "{results}");
+    let source = &content["sources"][0];
+    for (key, value) in [
+        ("queue_avg_milli", 2333),
+        ("queue_max", 4),
+        ("dropped_frames", 3),
+        ("refused_frames", 1),
+        ("input_fps_milli", 60000),
+        ("rendered_fps_milli", 20000),
+    ] {
+        assert_eq!(source[key], value, "{key}: {results}");
+    }
+
+    let (mut without, _) = server(Fake::default());
+    let results = rpc(&mut without, "profiler_results", json!({}));
+    let text = results["result"]["structuredContent"].to_string();
+    assert!(!text.contains("queue"), "{text}");
+}
+
+/// A run with sources with audio (#5996): the audio queue fields are on
+/// their rows only.
+const RESULTS_AUDIO: &str = concat!(
+    r#"{"active":false,"frames":3,"plugins":[{"plugin":"linux-alsa","render_avg_ns":0,"render_max_ns":0,"#,
+    r#""tick_avg_ns":1,"late_frames":0,"audio_queued_max_ns":20000000,"audio_buffering_added_ns":30000000,"#,
+    r#""audio_dropped_ns":12000000,"audio_restarts":1},{"plugin":"core","render_avg_ns":1,"render_max_ns":1,"#,
+    r#""tick_avg_ns":1,"late_frames":0}],"sources":[{"name":"Mic","plugin":"linux-alsa","render_avg_ns":0,"#,
+    r#""render_max_ns":0,"tick_avg_ns":1,"late_frames":0,"audio_queued_avg_ns":11666666,"#,
+    r#""audio_queued_max_ns":20000000,"audio_buffering_added_ns":30000000,"audio_dropped_ns":12000000,"#,
+    r#""audio_restarts":1,"removed":false}]}"#
+);
+
+#[test]
+fn the_audio_queue_reaches_the_client_only_for_sources_with_audio() {
+    let (mut with_audio, _) = server(Fake {
+        results: Some(RESULTS_AUDIO),
+        ..Fake::default()
+    });
+    let results = rpc(&mut with_audio, "profiler_results", json!({}));
+    let content = &results["result"]["structuredContent"];
+    let plugin = &content["plugins"][0];
+    for (key, value) in [
+        ("audio_queued_max_ns", 20_000_000),
+        ("audio_buffering_added_ns", 30_000_000),
+        ("audio_dropped_ns", 12_000_000),
+        ("audio_restarts", 1),
+    ] {
+        assert_eq!(plugin[key], value, "{key}: {results}");
+    }
+    let core = content["plugins"][1].as_object().expect("core");
+    assert!(!core.contains_key("audio_restarts"), "{results}");
+    assert_eq!(
+        content["sources"][0]["audio_queued_avg_ns"], 11_666_666,
+        "{results}"
+    );
+    assert_eq!(content["sources"][0]["audio_restarts"], 1, "{results}");
+
+    let (mut without, _) = server(Fake::default());
+    let results = rpc(&mut without, "profiler_results", json!({}));
+    let text = results["result"]["structuredContent"].to_string();
+    assert!(!text.contains("audio_"), "{text}");
+}
+
+/// A run with an audio filter (#6015): the audio filter fields are on the
+/// filter's and its plugin's rows only.
+const RESULTS_AUDIO_FILTER: &str = concat!(
+    r#"{"active":false,"frames":3,"plugins":[{"plugin":"obs-filters","render_avg_ns":0,"render_max_ns":0,"#,
+    r#""tick_avg_ns":1,"late_frames":0,"audio_filter_ns":1333333,"audio_filter_max_ns":400000,"#,
+    r#""audio_filter_calls":30},{"plugin":"core","render_avg_ns":1,"render_max_ns":1,"#,
+    r#""tick_avg_ns":1,"late_frames":0}],"sources":[{"name":"Noise Suppression","plugin":"obs-filters","#,
+    r#""render_avg_ns":0,"render_max_ns":0,"tick_avg_ns":1,"late_frames":0,"audio_filter_ns":833333,"#,
+    r#""audio_filter_max_ns":300000,"audio_filter_calls":20,"removed":false}]}"#
+);
+
+#[test]
+fn the_audio_filter_time_reaches_the_client_only_for_filters() {
+    let (mut with_filter, _) = server(Fake {
+        results: Some(RESULTS_AUDIO_FILTER),
+        ..Fake::default()
+    });
+    let results = rpc(&mut with_filter, "profiler_results", json!({}));
+    let content = &results["result"]["structuredContent"];
+    let plugin = &content["plugins"][0];
+    for (key, value) in [
+        ("audio_filter_ns", 1_333_333),
+        ("audio_filter_max_ns", 400_000),
+        ("audio_filter_calls", 30),
+    ] {
+        assert_eq!(plugin[key], value, "{key}: {results}");
+    }
+    let core = content["plugins"][1].as_object().expect("core");
+    assert!(!core.contains_key("audio_filter_ns"), "{results}");
+    let filter = &content["sources"][0];
+    for (key, value) in [
+        ("audio_filter_ns", 833_333),
+        ("audio_filter_max_ns", 300_000),
+        ("audio_filter_calls", 20),
+    ] {
+        assert_eq!(filter[key], value, "{key}: {results}");
+    }
+
+    let (mut without, _) = server(Fake::default());
+    let results = rpc(&mut without, "profiler_results", json!({}));
+    let text = results["result"]["structuredContent"].to_string();
+    assert!(!text.contains("audio_filter"), "{text}");
 }
