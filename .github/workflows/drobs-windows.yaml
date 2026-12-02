@@ -48,6 +48,12 @@ jobs:
 
       - name: Build DROBS 🧱
         uses: ./.github/actions/build-obs
+        env:
+          # Raises DROBS's GPU priority (libobs-d3d11 set_priority) so a game
+          # in the foreground does not starve rendering and encoding. Upstream
+          # keeps this value in a secret; without it the feature is compiled
+          # out. 7 is the highest SetGPUThreadPriority accepts.
+          GPU_PRIORITY_VAL: '7'
         with:
           target: x64
           config: RelWithDebInfo
