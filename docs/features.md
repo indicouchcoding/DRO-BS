@@ -495,6 +495,11 @@ not get a line.
 - **DRO-BS logo.** The app icon, window icon, installer icon and README
   carry the DRO-BS logo. *All*, DROBS. PR
   [indicouchcoding/DRO-BS#12](https://github.com/indicouchcoding/DRO-BS/pull/12).
+- **Games in the foreground no longer starve DROBS.** DROBS builds with
+  GPU priority on, and without administrator rights it falls back to the
+  high GPU scheduling class instead of giving up, so clicking into a game
+  no longer overloads the encoder. *Windows*, DROBS. PR
+  [indicouchcoding/DRO-BS#11](https://github.com/indicouchcoding/DRO-BS/pull/11).
 - **Image sources load in the background.** A scene collection with
   Image sources opens without waiting for each picture to decode: the
   pictures decode side by side and appear a moment after the window. On an
