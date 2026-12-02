@@ -492,6 +492,9 @@ not get a line.
   before the log started (`Startup timing:`). *All* (process age: Windows),
   DROBS. PRs [indicouchcoding/DRO-BS#5](https://github.com/indicouchcoding/DRO-BS/pull/5),
   [indicouchcoding/DRO-BS#7](https://github.com/indicouchcoding/DRO-BS/pull/7).
+- **DRO-BS logo.** The app icon, window icon, installer icon and README
+  carry the DRO-BS logo. *All*, DROBS. PR
+  [indicouchcoding/DRO-BS#12](https://github.com/indicouchcoding/DRO-BS/pull/12).
 - **Games in the foreground no longer starve DROBS.** DROBS builds with
   GPU priority on, and without administrator rights it falls back to the
   high GPU scheduling class instead of giving up, so clicking into a game
