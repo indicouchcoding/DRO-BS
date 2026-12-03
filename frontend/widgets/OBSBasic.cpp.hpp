@@ -1006,6 +1006,8 @@ void OBSBasic::OBSInit()
 		QMetaObject::invokeMethod(this, &OBSBasic::EnablePreviewDisplay, Qt::QueuedConnection, true);
 	}
 
+	InitLowSpecMode();
+
 	disableSaving--;
 
 	auto addDisplay = [this](OBSQTDisplay *window) {

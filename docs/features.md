@@ -492,6 +492,24 @@ not get a line.
   before the log started (`Startup timing:`). *All* (process age: Windows),
   DROBS. PRs [indicouchcoding/DRO-BS#5](https://github.com/indicouchcoding/DRO-BS/pull/5),
   [indicouchcoding/DRO-BS#7](https://github.com/indicouchcoding/DRO-BS/pull/7).
+- **Low-spec mode.** View > Low-Spec Mode turns off the preview, repaints
+  the volume meters at 20 fps instead of 60 and turns off UI animations, so
+  more of an older PC goes to the stream. It is a per-PC setting and is
+  turned on for low-tier PCs by Optimize for This PC. *All*, DROBS. PR
+  [indicouchcoding/DRO-BS#14](https://github.com/indicouchcoding/DRO-BS/pull/14).
+- **Optimize for This PC.** Tools > Optimize for This PC detects the CPU,
+  memory, GPUs, monitor and hardware encoders, picks the encoder (NVENC,
+  Quick Sync, AMF, Apple, else x264 with a preset that follows the core
+  count) and the resolution, frame rate and bitrate the PC can hold, and
+  applies them on request. The first-run setup uses the same detection.
+  *All*, DROBS. PR
+  [indicouchcoding/DRO-BS#14](https://github.com/indicouchcoding/DRO-BS/pull/14).
+- **Live dropped-frames warning.** When rendering lag, encoder overload or
+  network drops pass 1% over the last ten seconds, the status bar shows a
+  red warning naming the cause (and the tray notifies once when the window
+  is hidden); clicking it explains the fix and offers Low-Spec Mode or
+  Optimize for This PC. *All*, DROBS. PR
+  [indicouchcoding/DRO-BS#14](https://github.com/indicouchcoding/DRO-BS/pull/14).
 - **Installer, releases and updates.** DROBS is published as GitHub
   releases with an MSI installer (Start menu and desktop shortcuts) and a
   portable ZIP. Release builds check DROBS's own signed update feed when

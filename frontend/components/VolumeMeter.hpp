@@ -51,6 +51,8 @@ private:
 
 	/* The meters' shared repaint timer (#1281). */
 	static VolumeMeterTicker *ticker;
+	/* 16 ms, or 50 ms in DROBS's low-spec mode. */
+	static int tickerIntervalMs;
 	int tickerId{-1};
 	bool wantsRepaint();
 
@@ -142,6 +144,10 @@ private:
 	bool useDisabledColors{false};
 
 public:
+	/* DROBS low-spec mode: repaint the meters 20 times a second instead of
+	 * 60. Call on the UI thread. */
+	static void SetLowSpec(bool lowSpec);
+
 	explicit VolumeMeter(QWidget *parent = nullptr, obs_source_t *source = nullptr);
 	~VolumeMeter();
 
