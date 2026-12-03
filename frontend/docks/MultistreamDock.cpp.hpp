@@ -843,7 +843,7 @@ void MultistreamDock::OnStarted(uint64_t id)
 	blog(LOG_INFO, "[Multistream] '%s' is live", d->name.toUtf8().constData());
 }
 
-void MultistreamDock::OnStopped(uint64_t id, int code, QString error)
+void MultistreamDock::OnStopped(uint64_t id, int code, const QString &error)
 {
 	Destination *d = Find(id);
 	if (!d || !d->output) {
