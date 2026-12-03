@@ -1150,7 +1150,16 @@ void OBSBasic::OBSInit()
 	bool start_requested = opt_start_streaming || opt_start_recording || opt_start_replaybuffer ||
 			       opt_start_virtualcam;
 	if (ShowFirstRunWizard(first_run, has_last_version, Active(), start_requested)) {
-		QMetaObject::invokeMethod(this, &OBSBasic::on_autoConfigure_triggered, Qt::QueuedConnection);
+		/* DROBS: suggest settings for this PC first (utility/DrobsFirstRun.hpp);
+		 * the full Auto-Configuration Wizard is one of the choices. */
+		QMetaObject::invokeMethod(
+			this,
+			[this]() {
+				if (RunDrobsFirstRun(this) == DrobsFirstRunChoice::FullWizard) {
+					on_autoConfigure_triggered();
+				}
+			},
+			Qt::QueuedConnection);
 	}
 
 #if defined(OBS_BASIC_UPDATER) && (OBS_RELEASE_CANDIDATE > 0 || OBS_BETA > 0)
