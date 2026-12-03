@@ -341,28 +341,98 @@ QString ChatDock::TextHtml(const obs_chat_event *event)
 	return html;
 }
 
+/* The highlighted headline for a sub, gift, gift bomb or raid; empty for
+ * anything else. */
+QString ChatDock::AlertHeadline(const obs_chat_event *event)
+{
+	const QString display = Str(event, OBS_CHAT_FIELD_DISPLAY).toHtmlEscaped();
+	const uint64_t count = obs_chat_event_number(event, OBS_CHAT_NUMBER_COUNT);
+
+	switch (obs_chat_event_kind(event)) {
+	case OBS_CHAT_EVENT_SUB: {
+		const uint64_t months = obs_chat_event_number(event, OBS_CHAT_NUMBER_MONTHS);
+		return months > 1 ? QTStr("DROBS.Chat.Resub").arg(display).arg(months)
+				  : QTStr("DROBS.Chat.Sub").arg(display);
+	}
+	case OBS_CHAT_EVENT_GIFT:
+		return QTStr("DROBS.Chat.Gift").arg(display, Str(event, OBS_CHAT_FIELD_RECIPIENT).toHtmlEscaped());
+	case OBS_CHAT_EVENT_GIFT_BOMB:
+		return QTStr("DROBS.Chat.GiftBomb").arg(display).arg(count);
+	case OBS_CHAT_EVENT_RAID:
+		return QTStr("DROBS.Chat.Raid").arg(display).arg(count);
+	default:
+		return QString();
+	}
+}
+
+QString ChatDock::HighlightHtml(const QString &headline)
+{
+	return QString("<span style=\"background-color:#3b2763; color:#ffffff\">&nbsp;%1&nbsp;</span>").arg(headline);
+}
+
+void ChatDock::HandleMessage(const obs_chat_event *event)
+{
+	QString html = BadgesHtml(event) + NameHtml(event);
+	const QString text = TextHtml(event);
+	if (obs_chat_event_number(event, OBS_CHAT_NUMBER_ACTION)) {
+		html += QString(" <i style=\"color:%1\">%2</i>").arg(SafeColor(Str(event, OBS_CHAT_FIELD_COLOR)), text);
+	} else {
+		html += ": " + text;
+	}
+	if (const uint64_t bits = obs_chat_event_number(event, OBS_CHAT_NUMBER_BITS)) {
+		html = HighlightHtml(QTStr("DROBS.Chat.Cheer").arg(bits)) + " " + html;
+	}
+	Append(Str(event, OBS_CHAT_FIELD_ID), Str(event, OBS_CHAT_FIELD_LOGIN), html);
+}
+
+void ChatDock::HandleAlert(const obs_chat_event *event)
+{
+	QString html = HighlightHtml(AlertHeadline(event));
+	const QString text = TextHtml(event);
+	if (!text.isEmpty()) {
+		html += " " + text;
+	}
+	Append(Str(event, OBS_CHAT_FIELD_ID), Str(event, OBS_CHAT_FIELD_LOGIN), html);
+}
+
+void ChatDock::HandleNotice(const obs_chat_event *event)
+{
+	QString text = Str(event, OBS_CHAT_FIELD_SYSTEM_TEXT);
+	if (text.isEmpty()) {
+		text = Str(event, OBS_CHAT_FIELD_TEXT);
+	}
+	if (!text.isEmpty()) {
+		AppendNote(text);
+	}
+}
+
+void ChatDock::AppendNote(const QString &text)
+{
+	Append(QString(), QString(), QString("<i style=\"color:#9a9a9a\">%1</i>").arg(text.toHtmlEscaped()));
+}
+
+/* Removes the lines a moderator took down: one message, or everything a
+ * timed-out or banned chatter wrote. */
+void ChatDock::RemoveLines(const QString &id, const QString &login)
+{
+	const size_t before = lines.size();
+	lines.erase(std::remove_if(lines.begin(), lines.end(),
+				   [&](const Line &l) {
+					   return (!id.isEmpty() && l.id == id) ||
+						  (!login.isEmpty() && l.login == login);
+				   }),
+		    lines.end());
+	if (lines.size() != before) {
+		Rebuild();
+	}
+}
+
 void ChatDock::Handle(const obs_chat_event *event)
 {
-	const int kind = obs_chat_event_kind(event);
-	const QString display = Str(event, OBS_CHAT_FIELD_DISPLAY).toHtmlEscaped();
-
-	auto highlight = [&](const QString &headline) {
-		QString html = QString("<span style=\"background-color:#3b2763; color:#ffffff\">&nbsp;%1&nbsp;</span>")
-				       .arg(headline);
-		const QString text = TextHtml(event);
-		if (!text.isEmpty()) {
-			html += " " + text;
-		}
-		Append(Str(event, OBS_CHAT_FIELD_ID), Str(event, OBS_CHAT_FIELD_LOGIN), html);
-	};
-
-	switch (kind) {
-	case OBS_CHAT_EVENT_PING: {
-		const QByteArray pong =
-			"PONG :" + QByteArray(obs_chat_event_string(event, OBS_CHAT_FIELD_TEXT)) + "\r\n";
-		socket->write(pong);
+	switch (obs_chat_event_kind(event)) {
+	case OBS_CHAT_EVENT_PING:
+		socket->write("PONG :" + QByteArray(obs_chat_event_string(event, OBS_CHAT_FIELD_TEXT)) + "\r\n");
 		break;
-	}
 	case OBS_CHAT_EVENT_RECONNECT:
 		blog(LOG_INFO, "[Chat] Twitch asked to reconnect");
 		retrySeconds = 1;
@@ -372,79 +442,29 @@ void ChatDock::Handle(const obs_chat_event *event)
 		retrySeconds = 2;
 		SetStatus(QTStr("DROBS.Chat.Connected").arg(channel));
 		break;
-	case OBS_CHAT_EVENT_MESSAGE: {
-		QString html = BadgesHtml(event) + NameHtml(event);
-		const QString text = TextHtml(event);
-		if (obs_chat_event_number(event, OBS_CHAT_NUMBER_ACTION)) {
-			html += QString(" <i style=\"color:%1\">%2</i>")
-					.arg(SafeColor(Str(event, OBS_CHAT_FIELD_COLOR)), text);
-		} else {
-			html += ": " + text;
-		}
-		if (const uint64_t bits = obs_chat_event_number(event, OBS_CHAT_NUMBER_BITS)) {
-			html = QString("<span style=\"background-color:#3b2763; color:#ffffff\">&nbsp;%1&nbsp;</span> ")
-				       .arg(QTStr("DROBS.Chat.Cheer").arg(bits)) +
-			       html;
-		}
-		Append(Str(event, OBS_CHAT_FIELD_ID), Str(event, OBS_CHAT_FIELD_LOGIN), html);
+	case OBS_CHAT_EVENT_MESSAGE:
+		HandleMessage(event);
 		break;
-	}
-	case OBS_CHAT_EVENT_SUB: {
-		const uint64_t months = obs_chat_event_number(event, OBS_CHAT_NUMBER_MONTHS);
-		highlight(months > 1 ? QTStr("DROBS.Chat.Resub").arg(display).arg(months)
-				     : QTStr("DROBS.Chat.Sub").arg(display));
-		break;
-	}
+	case OBS_CHAT_EVENT_SUB:
 	case OBS_CHAT_EVENT_GIFT:
-		highlight(QTStr("DROBS.Chat.Gift").arg(display, Str(event, OBS_CHAT_FIELD_RECIPIENT).toHtmlEscaped()));
-		break;
 	case OBS_CHAT_EVENT_GIFT_BOMB:
-		highlight(QTStr("DROBS.Chat.GiftBomb")
-				  .arg(display)
-				  .arg(obs_chat_event_number(event, OBS_CHAT_NUMBER_COUNT)));
-		break;
 	case OBS_CHAT_EVENT_RAID:
-		highlight(
-			QTStr("DROBS.Chat.Raid").arg(display).arg(obs_chat_event_number(event, OBS_CHAT_NUMBER_COUNT)));
+		HandleAlert(event);
 		break;
-	case OBS_CHAT_EVENT_NOTICE: {
-		QString text = Str(event, OBS_CHAT_FIELD_SYSTEM_TEXT);
-		if (text.isEmpty()) {
-			text = Str(event, OBS_CHAT_FIELD_TEXT);
-		}
-		if (!text.isEmpty()) {
-			Append(QString(), QString(),
-			       QString("<i style=\"color:#9a9a9a\">%1</i>").arg(text.toHtmlEscaped()));
-		}
+	case OBS_CHAT_EVENT_NOTICE:
+		HandleNotice(event);
 		break;
-	}
-	case OBS_CHAT_EVENT_CLEAR_USER: {
-		const QString login = Str(event, OBS_CHAT_FIELD_LOGIN);
-		const size_t before = lines.size();
-		lines.erase(std::remove_if(lines.begin(), lines.end(), [&](const Line &l) { return l.login == login; }),
-			    lines.end());
-		if (lines.size() != before) {
-			Rebuild();
-		}
+	case OBS_CHAT_EVENT_CLEAR_USER:
+		RemoveLines(QString(), Str(event, OBS_CHAT_FIELD_LOGIN));
 		break;
-	}
+	case OBS_CHAT_EVENT_DELETE:
+		RemoveLines(Str(event, OBS_CHAT_FIELD_ID), QString());
+		break;
 	case OBS_CHAT_EVENT_CLEAR_ALL:
 		lines.clear();
 		view->clear();
-		Append(QString(), QString(),
-		       QString("<i style=\"color:#9a9a9a\">%1</i>").arg(QTStr("DROBS.Chat.Cleared").toHtmlEscaped()));
+		AppendNote(QTStr("DROBS.Chat.Cleared"));
 		break;
-	case OBS_CHAT_EVENT_DELETE: {
-		const QString id = Str(event, OBS_CHAT_FIELD_ID);
-		const size_t before = lines.size();
-		lines.erase(std::remove_if(lines.begin(), lines.end(),
-					   [&](const Line &l) { return !id.isEmpty() && l.id == id; }),
-			    lines.end());
-		if (lines.size() != before) {
-			Rebuild();
-		}
-		break;
-	}
 	default:
 		break;
 	}

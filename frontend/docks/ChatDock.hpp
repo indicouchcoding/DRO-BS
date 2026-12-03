@@ -80,10 +80,17 @@ private:
 	void SetStatus(const QString &text, bool error = false);
 
 	void Handle(const obs_chat_event *event);
+	void HandleMessage(const obs_chat_event *event);
+	void HandleAlert(const obs_chat_event *event);
+	void HandleNotice(const obs_chat_event *event);
+	void AppendNote(const QString &text);
+	void RemoveLines(const QString &id, const QString &login);
 	void Append(const QString &id, const QString &login, const QString &html);
 	void Rebuild();
 
 	static QString NameHtml(const obs_chat_event *event);
 	static QString TextHtml(const obs_chat_event *event);
 	static QString BadgesHtml(const obs_chat_event *event);
+	static QString AlertHeadline(const obs_chat_event *event);
+	static QString HighlightHtml(const QString &headline);
 };
