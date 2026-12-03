@@ -521,7 +521,7 @@ not get a line.
   and the settings it suggests (resolution, FPS, encoder, bitrate, low-spec
   mode). One click applies them; the full Auto-Configuration Wizard and
   "Not now" are the other choices. *All*, DROBS. PR
-  [indicouchcoding/DRO-BS#13](https://github.com/indicouchcoding/DRO-BS/pull/15).
+  [indicouchcoding/DRO-BS#13](https://github.com/indicouchcoding/DRO-BS/pull/13).
 - **DRO-BS logo.** The app icon, window icon, installer icon and README
   carry the DRO-BS logo. *All*, DROBS. PR
   [indicouchcoding/DRO-BS#12](https://github.com/indicouchcoding/DRO-BS/pull/12).
