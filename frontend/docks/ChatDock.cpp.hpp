@@ -358,7 +358,8 @@ void ChatDock::Handle(const obs_chat_event *event)
 
 	switch (kind) {
 	case OBS_CHAT_EVENT_PING: {
-		const QByteArray pong = "PONG :" + QByteArray(obs_chat_event_string(event, OBS_CHAT_FIELD_TEXT)) + "\r\n";
+		const QByteArray pong =
+			"PONG :" + QByteArray(obs_chat_event_string(event, OBS_CHAT_FIELD_TEXT)) + "\r\n";
 		socket->write(pong);
 		break;
 	}
@@ -398,10 +399,13 @@ void ChatDock::Handle(const obs_chat_event *event)
 		highlight(QTStr("DROBS.Chat.Gift").arg(display, Str(event, OBS_CHAT_FIELD_RECIPIENT).toHtmlEscaped()));
 		break;
 	case OBS_CHAT_EVENT_GIFT_BOMB:
-		highlight(QTStr("DROBS.Chat.GiftBomb").arg(display).arg(obs_chat_event_number(event, OBS_CHAT_NUMBER_COUNT)));
+		highlight(QTStr("DROBS.Chat.GiftBomb")
+				  .arg(display)
+				  .arg(obs_chat_event_number(event, OBS_CHAT_NUMBER_COUNT)));
 		break;
 	case OBS_CHAT_EVENT_RAID:
-		highlight(QTStr("DROBS.Chat.Raid").arg(display).arg(obs_chat_event_number(event, OBS_CHAT_NUMBER_COUNT)));
+		highlight(
+			QTStr("DROBS.Chat.Raid").arg(display).arg(obs_chat_event_number(event, OBS_CHAT_NUMBER_COUNT)));
 		break;
 	case OBS_CHAT_EVENT_NOTICE: {
 		QString text = Str(event, OBS_CHAT_FIELD_SYSTEM_TEXT);
@@ -409,7 +413,8 @@ void ChatDock::Handle(const obs_chat_event *event)
 			text = Str(event, OBS_CHAT_FIELD_TEXT);
 		}
 		if (!text.isEmpty()) {
-			Append(QString(), QString(), QString("<i style=\"color:#9a9a9a\">%1</i>").arg(text.toHtmlEscaped()));
+			Append(QString(), QString(),
+			       QString("<i style=\"color:#9a9a9a\">%1</i>").arg(text.toHtmlEscaped()));
 		}
 		break;
 	}
