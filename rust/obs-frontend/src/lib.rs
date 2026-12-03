@@ -19,3 +19,5 @@ pub use obs_fallback_warning::ffi as fallback_warning;
 pub use obs_gpu_status::ffi as gpu_status;
 /// DROBS hardware tiers, encoder pick and drop warning: `frontend/utility/obs-hardware-profile.h`.
 pub use obs_hardware_profile::ffi as hardware_profile;
+/// DROBS multi-streaming destinations: `frontend/utility/obs-multistream.h`.
+pub use obs_multistream::ffi as multistream;

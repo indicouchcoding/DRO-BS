@@ -32,3 +32,7 @@ mod pdh;
 mod render_adapter;
 mod report;
 mod usage;
+
+// obs-multistream (DROBS): the frontend's other Rust, same category.
+#[path = "../../../obs-multistream/tests/multistream/main.rs"]
+mod multistream;

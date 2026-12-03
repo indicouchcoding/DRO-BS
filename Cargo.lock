@@ -654,6 +654,7 @@ dependencies = [
  "obs-fallback-warning",
  "obs-gpu-status",
  "obs-hardware-profile",
+ "obs-multistream",
 ]
 
 [[package]]
@@ -666,6 +667,7 @@ dependencies = [
  "obs-exit-watchdog",
  "obs-fallback-warning",
  "obs-hardware-profile",
+ "obs-multistream",
 ]
 
 [[package]]
@@ -731,6 +733,10 @@ version = "0.1.0"
 dependencies = [
  "obs-util",
 ]
+
+[[package]]
+name = "obs-multistream"
+version = "0.1.0"
 
 [[package]]
 name = "obs-nvenc"
