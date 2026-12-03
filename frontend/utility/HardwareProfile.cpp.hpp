@@ -85,10 +85,11 @@ HardwareProfile DetectHardwareProfile()
 	profile.cpuName = caps.cpu.name.value_or("");
 	profile.physicalCores = caps.cpu.physical_cores;
 	profile.logicalCores = caps.cpu.logical_cores;
-	profile.ramMB = caps.memory.total / (1024 * 1024);
+	profile.ramMB = caps.memory.total / (uint64_t(1024) * 1024);
 	if (caps.gpu) {
 		for (const GoLiveApi::Gpu &gpu : *caps.gpu) {
-			profile.gpus.push_back({gpu.model, gpu.vendor_id, gpu.dedicated_video_memory / (1024 * 1024)});
+			profile.gpus.push_back(
+				{gpu.model, gpu.vendor_id, gpu.dedicated_video_memory / (uint64_t(1024) * 1024)});
 		}
 	}
 
