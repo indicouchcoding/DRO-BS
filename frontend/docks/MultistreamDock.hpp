@@ -91,6 +91,8 @@ private:
 	void EditDestination(Destination *d);
 	void RemoveDestination();
 	bool ShowEditor(Destination &d, bool adding);
+	QString CheckEditor(const QString &server, const QString &key, uint64_t id) const;
+	void OnItemChanged(QTreeWidgetItem *item, int column);
 
 	void StartAll();
 	void StopAll(bool force);
@@ -99,7 +101,7 @@ private:
 	void Release(Destination &d);
 
 	void OnStarted(uint64_t id);
-	void OnStopped(uint64_t id, int code, QString error);
+	void OnStopped(uint64_t id, int code, const QString &error);
 	void OnReconnecting(uint64_t id, int seconds);
 	void OnReconnected(uint64_t id);
 };
