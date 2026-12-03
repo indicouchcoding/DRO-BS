@@ -159,7 +159,8 @@ MultistreamDock::MultistreamDock(OBSBasic *main_) : QDockWidget(main_), main(mai
 	connect(addButton, &QPushButton::clicked, this, &MultistreamDock::AddDestination);
 	connect(editButton, &QPushButton::clicked, this, [this]() { EditDestination(Selected()); });
 	connect(removeButton, &QPushButton::clicked, this, &MultistreamDock::RemoveDestination);
-	connect(list, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem *, int) { EditDestination(Selected()); });
+	connect(list, &QTreeWidget::itemDoubleClicked, this,
+		[this](QTreeWidgetItem *, int) { EditDestination(Selected()); });
 	connect(list, &QTreeWidget::itemSelectionChanged, this, [this]() {
 		const bool selected = Selected() != nullptr;
 		editButton->setEnabled(selected);
@@ -670,9 +671,10 @@ bool MultistreamDock::ShowEditor(Destination &d, bool adding)
 			if (obs_multistream_same(s.constData(), k.constData(), other->server.toUtf8().constData(),
 						 other->key.toUtf8().constData())) {
 				problem = QTStr("DROBS.Multistream.Problem.Duplicate")
-						  .arg(other->name.isEmpty() ? QString::fromUtf8(obs_multistream_platform_name(
-										       other->platform))
-									     : other->name);
+						  .arg(other->name.isEmpty()
+							       ? QString::fromUtf8(
+									 obs_multistream_platform_name(other->platform))
+							       : other->name);
 			}
 		}
 
