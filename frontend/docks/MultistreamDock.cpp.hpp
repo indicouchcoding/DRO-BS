@@ -257,13 +257,13 @@ void MultistreamDock::OutputStarted(void *param, calldata_t *)
 		Qt::QueuedConnection);
 }
 
-void MultistreamDock::OutputStopped(void *param, calldata_t *data)
+void MultistreamDock::OutputStopped(void *param, calldata_t *cd)
 {
 	auto *d = static_cast<Destination *>(param);
 	QPointer<MultistreamDock> dock = d->dock;
 	const uint64_t id = d->id;
-	const int code = static_cast<int>(calldata_int(data, "code"));
-	auto *output = static_cast<obs_output_t *>(calldata_ptr(data, "output"));
+	const int code = static_cast<int>(calldata_int(cd, "code"));
+	auto *output = static_cast<obs_output_t *>(calldata_ptr(cd, "output"));
 	const char *error = output ? obs_output_get_last_error(output) : nullptr;
 	const QString text = error ? QString::fromUtf8(error) : QString();
 	QMetaObject::invokeMethod(
@@ -276,12 +276,12 @@ void MultistreamDock::OutputStopped(void *param, calldata_t *data)
 		Qt::QueuedConnection);
 }
 
-void MultistreamDock::OutputReconnecting(void *param, calldata_t *data)
+void MultistreamDock::OutputReconnecting(void *param, calldata_t *cd)
 {
 	auto *d = static_cast<Destination *>(param);
 	QPointer<MultistreamDock> dock = d->dock;
 	const uint64_t id = d->id;
-	const int seconds = static_cast<int>(calldata_int(data, "timeout_sec"));
+	const int seconds = static_cast<int>(calldata_int(cd, "timeout_sec"));
 	QMetaObject::invokeMethod(
 		dock,
 		[dock, id, seconds]() {
@@ -331,8 +331,8 @@ void MultistreamDock::Load()
 	destinations.clear();
 
 	const std::string path = ProfileFile(main);
-	OBSDataAutoRelease data = obs_data_create_from_json_file_safe(path.c_str(), "bak");
-	OBSDataArrayAutoRelease array = obs_data_get_array(data, "destinations");
+	OBSDataAutoRelease root = obs_data_create_from_json_file_safe(path.c_str(), "bak");
+	OBSDataArrayAutoRelease array = obs_data_get_array(root, "destinations");
 	const size_t count = obs_data_array_count(array);
 	for (size_t i = 0; i < count; i++) {
 		OBSDataAutoRelease item = obs_data_array_item(array, i);
@@ -353,7 +353,7 @@ void MultistreamDock::Load()
 
 void MultistreamDock::Save()
 {
-	OBSDataAutoRelease data = obs_data_create();
+	OBSDataAutoRelease root = obs_data_create();
 	OBSDataArrayAutoRelease array = obs_data_array_create();
 	for (const auto &d : destinations) {
 		OBSDataAutoRelease item = obs_data_create();
@@ -364,10 +364,10 @@ void MultistreamDock::Save()
 		obs_data_set_bool(item, "enabled", d->enabled);
 		obs_data_array_push_back(array, item);
 	}
-	obs_data_set_array(data, "destinations", array);
+	obs_data_set_array(root, "destinations", array);
 
 	const std::string path = ProfileFile(main);
-	if (!obs_data_save_json_safe(data, path.c_str(), "tmp", "bak")) {
+	if (!obs_data_save_json_safe(root, path.c_str(), "tmp", "bak")) {
 		blog(LOG_WARNING, "[Multistream] Could not save %s", path.c_str());
 	}
 }
@@ -776,11 +776,11 @@ void MultistreamDock::Start(Destination &d)
 	obs_output_set_service(d.output, d.service);
 	obs_output_set_reconnect_settings(d.output, kRetryCount, kRetrySeconds);
 
-	signal_handler_t *signals = obs_output_get_signal_handler(d.output);
-	d.startSignal.Connect(signals, "start", OutputStarted, &d);
-	d.stopSignal.Connect(signals, "stop", OutputStopped, &d);
-	d.reconnectSignal.Connect(signals, "reconnect", OutputReconnecting, &d);
-	d.reconnectSuccessSignal.Connect(signals, "reconnect_success", OutputReconnected, &d);
+	signal_handler_t *handler = obs_output_get_signal_handler(d.output);
+	d.startSignal.Connect(handler, "start", OutputStarted, &d);
+	d.stopSignal.Connect(handler, "stop", OutputStopped, &d);
+	d.reconnectSignal.Connect(handler, "reconnect", OutputReconnecting, &d);
+	d.reconnectSuccessSignal.Connect(handler, "reconnect_success", OutputReconnected, &d);
 
 	d.state = Destination::State::Connecting;
 	d.detail.clear();
