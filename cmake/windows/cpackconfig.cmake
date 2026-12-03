@@ -26,9 +26,9 @@ set(CPACK_WIX_PRODUCT_ICON "${CMAKE_SOURCE_DIR}/frontend/cmake/windows/obs-studi
 # DROBS: the installer pages show the DROBS emblem instead of WiX's stock art.
 set(CPACK_WIX_UI_BANNER "${CMAKE_SOURCE_DIR}/frontend/cmake/windows/drobs-wix-banner.bmp")
 set(CPACK_WIX_UI_DIALOG "${CMAKE_SOURCE_DIR}/frontend/cmake/windows/drobs-wix-dialog.bmp")
-set(CPACK_WIX_PROGRAM_MENU_FOLDER "DROBS")
+set(CPACK_WIX_PROGRAM_MENU_FOLDER "DRO-BS")
 set(CPACK_PACKAGE_INSTALL_DIRECTORY "DROBS")
-set(CPACK_PACKAGE_EXECUTABLES obs64 "DROBS")
+set(CPACK_PACKAGE_EXECUTABLES obs64 "DRO-BS")
 # DROBS: a desktop shortcut too, so a new user finds the app after installing.
 set(CPACK_CREATE_DESKTOP_LINKS obs64)
 set(CPACK_WIX_PROPERTY_ARPHELPLINK "https://github.com/indicouchcoding/DRO-BS/issues")

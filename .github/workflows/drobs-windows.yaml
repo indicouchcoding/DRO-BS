@@ -177,5 +177,5 @@ jobs:
             cat docs/drobs/release-notes.md
           } >notes.md
           gh release create "drobs-v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "DROBS $VERSION" --notes-file notes.md --latest dist/*
+            --title "DRO-BS $VERSION" --notes-file notes.md --latest dist/*
           echo "::notice::published https://github.com/$GITHUB_REPOSITORY/releases/tag/drobs-v$VERSION"

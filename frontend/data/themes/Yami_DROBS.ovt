@@ -1,12 +1,12 @@
 /* ------------------------------------------------------------------------- *
- * DROBS: the default look of DROBS. Orange from the DRO-BS emblem on the
+ * DRO-BS: the default look of DRO-BS. Orange from the DRO-BS emblem on the
  * emblem's near-black. It only changes Yami's color variables and adds no
  * style rules, so it costs no more to draw than Yami itself, which matters
  * on the older PCs DROBS is built for.
  * ------------------------------------------------------------------------- */
 
 @OBSThemeMeta {
-    name: 'DROBS';
+    name: 'DRO-BS';
     id: 'io.github.indicouchcoding.DROBS';
     extends: 'com.obsproject.Yami';
     author: 'DRO-BS';
