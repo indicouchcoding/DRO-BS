@@ -84,25 +84,33 @@ pub unsafe extern "C" fn obs_multistream_same(
     b_key: *const c_char,
 ) -> bool {
     // SAFETY: the caller's contract.
-    unsafe {
-        crate::same_destination(text(a_server), text(a_key), text(b_server), text(b_key))
-    }
+    unsafe { crate::same_destination(text(a_server), text(a_key), text(b_server), text(b_key)) }
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn obs_multistream_upload_kbps(video_kbps: u32, audio_kbps: u32, outputs: u32) -> u32 {
+pub extern "C" fn obs_multistream_upload_kbps(
+    video_kbps: u32,
+    audio_kbps: u32,
+    outputs: u32,
+) -> u32 {
     crate::upload_kbps(video_kbps, audio_kbps, outputs)
 }
 
 /// The platforms' names and servers as NUL-terminated statics, in
 /// [`Platform::ALL`] order.
 fn names() -> &'static [&'static CStr; 5] {
-    static NAMES: [&CStr; 5] = [c"", c"", c"", c"", c""];
+    static NAMES: [&CStr; 5] = [c"Custom", c"Twitch", c"YouTube", c"Kick", c"Facebook"];
     &NAMES
 }
 
 fn servers() -> &'static [&'static CStr; 5] {
-    static SERVERS: [&CStr; 5] = [c"", c"", c"", c"", c""];
+    static SERVERS: [&CStr; 5] = [
+        c"",
+        c"rtmp://live.twitch.tv/app",
+        c"rtmps://a.rtmps.youtube.com:443/live2",
+        c"rtmps://fa723fc1b171.global-contribute.live-video.net:443/app/",
+        c"rtmps://rtmp-api.facebook.com:443/rtmp/",
+    ];
     &SERVERS
 }
 

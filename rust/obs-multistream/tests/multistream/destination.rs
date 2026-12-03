@@ -56,25 +56,40 @@ fn detects_the_platform_from_the_server() {
     );
     assert_eq!(Platform::detect("rtmp://my.server/live"), Platform::Custom);
     // A host that only contains a platform's name is not that platform.
-    assert_eq!(Platform::detect("rtmp://nottwitch.tv.evil/app"), Platform::Custom);
+    assert_eq!(
+        Platform::detect("rtmp://nottwitch.tv.evil/app"),
+        Platform::Custom
+    );
     assert_eq!(Platform::detect(""), Platform::Custom);
 }
 
 #[test]
 fn checks_the_server_and_key() {
     assert_eq!(check_destination("rtmp://h/app", "k"), Problem::None);
-    assert_eq!(check_destination("  rtmps://h:443/app/  ", " k "), Problem::None);
+    assert_eq!(
+        check_destination("  rtmps://h:443/app/  ", " k "),
+        Problem::None
+    );
     assert_eq!(check_destination("", "k"), Problem::EmptyServer);
     assert_eq!(check_destination("   ", "k"), Problem::EmptyServer);
     assert_eq!(check_destination("http://h/app", "k"), Problem::BadScheme);
     assert_eq!(check_destination("srt://h:9000", "k"), Problem::BadScheme);
-    assert_eq!(check_destination("live.twitch.tv/app", "k"), Problem::BadScheme);
+    assert_eq!(
+        check_destination("live.twitch.tv/app", "k"),
+        Problem::BadScheme
+    );
     assert_eq!(check_destination("rtmp://", "k"), Problem::NoHost);
     assert_eq!(check_destination("rtmp:///app", "k"), Problem::NoHost);
     assert_eq!(check_destination("rtmp://h/app", ""), Problem::EmptyKey);
     assert_eq!(check_destination("rtmp://h/app", "  "), Problem::EmptyKey);
-    assert_eq!(check_destination("rtmp://h/app", "live_1 2"), Problem::KeyHasSpace);
-    assert_eq!(check_destination("rtmp://h a/app", "k"), Problem::ServerHasSpace);
+    assert_eq!(
+        check_destination("rtmp://h/app", "live_1 2"),
+        Problem::KeyHasSpace
+    );
+    assert_eq!(
+        check_destination("rtmp://h a/app", "k"),
+        Problem::ServerHasSpace
+    );
 }
 
 #[test]

@@ -29,23 +29,104 @@ impl Platform {
     ];
 
     pub fn index(self) -> i32 {
-        0
+        match self {
+            Platform::Custom => 0,
+            Platform::Twitch => 1,
+            Platform::YouTube => 2,
+            Platform::Kick => 3,
+            Platform::Facebook => 4,
+        }
     }
 
-    pub fn from_index(_index: i32) -> Self {
-        Platform::Custom
+    /// The platform at `index`; Custom for anything unknown.
+    pub fn from_index(index: i32) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|p| p.index() == index)
+            .unwrap_or(Platform::Custom)
     }
 
     pub fn name(self) -> &'static str {
-        ""
+        match self {
+            Platform::Custom => "Custom",
+            Platform::Twitch => "Twitch",
+            Platform::YouTube => "YouTube",
+            Platform::Kick => "Kick",
+            Platform::Facebook => "Facebook",
+        }
     }
 
+    /// The ingest the dialog fills in. Twitch's routes to the nearest
+    /// server; the others are the secure (RTMPS) ingests the platforms
+    /// publish. Kick shows its Stream URL in the dashboard, and the dialog
+    /// keeps the field editable for when it differs.
     pub fn server(self) -> &'static str {
-        ""
+        match self {
+            Platform::Custom => "",
+            Platform::Twitch => "rtmp://live.twitch.tv/app",
+            Platform::YouTube => "rtmps://a.rtmps.youtube.com:443/live2",
+            Platform::Kick => "rtmps://fa723fc1b171.global-contribute.live-video.net:443/app/",
+            Platform::Facebook => "rtmps://rtmp-api.facebook.com:443/rtmp/",
+        }
     }
 
-    pub fn detect(_server: &str) -> Self {
-        Platform::Custom
+    /// The platform a server URL belongs to, by its host.
+    pub fn detect(server: &str) -> Self {
+        let url = Url::parse(server);
+        let host = url.host_name();
+        let is = |domain: &str| host == domain || host.ends_with(&format!(".{domain}"));
+        if host.starts_with("fa723fc1b171.") && is("live-video.net") {
+            Platform::Kick
+        } else if is("twitch.tv") || is("contribute.live-video.net") {
+            Platform::Twitch
+        } else if is("youtube.com") {
+            Platform::YouTube
+        } else if is("facebook.com") {
+            Platform::Facebook
+        } else {
+            Platform::Custom
+        }
+    }
+}
+
+/// A server URL split into what the checks need: lowercase scheme and
+/// host (with any port), and the rest as typed.
+struct Url {
+    scheme: Option<String>,
+    host: String,
+    rest: String,
+}
+
+impl Url {
+    fn parse(server: &str) -> Self {
+        let server = server.trim();
+        let (scheme, after) = match server.split_once("://") {
+            Some((scheme, after)) => (Some(scheme.to_ascii_lowercase()), after),
+            None => (None, server),
+        };
+        let end = after.find(['/', '?']).unwrap_or(after.len());
+        let (host, rest) = after.split_at(end);
+        Self {
+            scheme,
+            host: host.to_ascii_lowercase(),
+            rest: rest.to_owned(),
+        }
+    }
+
+    /// The host without its port.
+    fn host_name(&self) -> &str {
+        self.host.split(':').next().unwrap_or("")
+    }
+
+    /// One spelling per destination: lowercase scheme and host, no
+    /// trailing slashes.
+    fn normalized(&self) -> String {
+        let scheme = self.scheme.as_deref().unwrap_or("");
+        format!(
+            "{scheme}://{}{}",
+            self.host,
+            self.rest.trim_end_matches('/')
+        )
     }
 }
 
@@ -61,14 +142,52 @@ pub enum Problem {
     KeyHasSpace,
 }
 
-pub fn check_destination(_server: &str, _key: &str) -> Problem {
+/// Whether `server` and `key` can be streamed to. The extra destinations
+/// use libobs' RTMP output, which speaks RTMP and RTMPS.
+pub fn check_destination(server: &str, key: &str) -> Problem {
+    let server = server.trim();
+    let key = key.trim();
+    if server.is_empty() {
+        return Problem::EmptyServer;
+    }
+    if server.contains(char::is_whitespace) {
+        return Problem::ServerHasSpace;
+    }
+    let url = Url::parse(server);
+    if !matches!(url.scheme.as_deref(), Some("rtmp" | "rtmps")) {
+        return Problem::BadScheme;
+    }
+    if url.host_name().is_empty() {
+        return Problem::NoHost;
+    }
+    if key.is_empty() {
+        return Problem::EmptyKey;
+    }
+    if key.contains(char::is_whitespace) {
+        return Problem::KeyHasSpace;
+    }
     Problem::None
 }
 
-pub fn same_destination(_a_server: &str, _a_key: &str, _b_server: &str, _b_key: &str) -> bool {
-    false
+/// Whether two destinations are one channel, so that streaming to both
+/// would make the platform drop one of them. A known platform's key is the
+/// channel, whatever ingest it goes to; a custom destination is its server
+/// and key.
+pub fn same_destination(a_server: &str, a_key: &str, b_server: &str, b_key: &str) -> bool {
+    let (a_key, b_key) = (a_key.trim(), b_key.trim());
+    if a_key.is_empty() || a_key != b_key {
+        return false;
+    }
+    let platform = Platform::detect(a_server);
+    if platform != Platform::Custom && platform == Platform::detect(b_server) {
+        return true;
+    }
+    Url::parse(a_server).normalized() == Url::parse(b_server).normalized()
 }
 
-pub fn upload_kbps(_video_kbps: u32, _audio_kbps: u32, _outputs: u32) -> u32 {
-    0
+/// The upload, in kbps, that sending a `video_kbps` + `audio_kbps` stream
+/// to `outputs` places needs, with 10% for RTMP's own overhead.
+pub fn upload_kbps(video_kbps: u32, audio_kbps: u32, outputs: u32) -> u32 {
+    let total = (u128::from(video_kbps) + u128::from(audio_kbps)) * u128::from(outputs);
+    u32::try_from((total * 11 + 5) / 10).unwrap_or(u32::MAX)
 }
