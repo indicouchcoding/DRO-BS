@@ -78,7 +78,11 @@ jobs:
           VERSION: ${{ inputs.release_version }}
         run: |
           if ( '${{ github.ref }}' -ne 'refs/heads/master' ) { throw 'Release from master only.' }
-          git ls-remote --tags origin | Set-Content -Path "$env:RUNNER_TEMP/tags.txt"
+          # A repository without tags prints nothing, so write the file
+          # explicitly rather than through a pipeline that may carry no lines.
+          $tags = @(git ls-remote --tags origin)
+          if ( $LASTEXITCODE -ne 0 ) { throw 'Could not list the existing tags.' }
+          [IO.File]::WriteAllLines("$env:RUNNER_TEMP/tags.txt", [string[]]$tags)
           uv run --script ci/drobs_release.py check-version --version "$env:VERSION" --tags "$env:RUNNER_TEMP/tags.txt"
           if ( $LASTEXITCODE -ne 0 ) { exit $LASTEXITCODE }
 

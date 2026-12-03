@@ -58,6 +58,21 @@ class VersionTest(unittest.TestCase):
             with self.assertRaises(drobs_release.ReleaseError, msg=stale):
                 drobs_release.check_version(stale, tags)
 
+    def test_cli_accepts_an_empty_tag_list(self):
+        # The first release: the repository has no tags, so the list is empty.
+        with tempfile.TemporaryDirectory() as tmp:
+            tags = Path(tmp) / "tags.txt"
+            tags.write_text("", encoding="utf-8")
+            self.assertEqual(drobs_release.main(["check-version", "--version", "1.0.0", "--tags", str(tags)]), 0)
+            self.assertEqual(
+                drobs_release.main(["check-version", "--version", "1.0.0", "--tags", str(Path(tmp) / "missing.txt")]), 1
+            )
+
+    def test_workflow_writes_the_tag_file_even_when_empty(self):
+        workflow = (ROOT / ".github" / "workflows" / "drobs-windows.yaml").read_text()
+        self.assertIn('[IO.File]::WriteAllLines("$env:RUNNER_TEMP/tags.txt"', workflow)
+        self.assertNotIn("| Set-Content -Path \"$env:RUNNER_TEMP/tags.txt\"", workflow)
+
     def test_rejects_malformed_versions(self):
         for bad in ("1.0", "v1.0.0", "1.0.0-", "1.0.0-beta..1", "1.0.0 ", "01.0"):
             with self.assertRaises(drobs_release.ReleaseError, msg=bad):
