@@ -1012,6 +1012,9 @@ void OBSBasic::OBSInit()
 	/* Before the dock layout is restored, so it reopens where it was. */
 	MultistreamDock::Create(this);
 #endif
+#ifdef OBS_CHAT
+	ChatDock::Create(this);
+#endif
 
 	disableSaving--;
 

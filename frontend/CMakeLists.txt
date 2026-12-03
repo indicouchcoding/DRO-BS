@@ -109,6 +109,7 @@ include(cmake/feature-fallback-warning.cmake)
 include(cmake/feature-gpu-status.cmake)
 include(cmake/feature-hardware-profile.cmake)
 include(cmake/feature-multistream.cmake)
+include(cmake/feature-chat.cmake)
 
 configure_file(cmake/templates/ui-config.h.in ui-config.h)
 
