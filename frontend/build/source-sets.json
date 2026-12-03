@@ -47,6 +47,13 @@
     "build/frontend.gpu-status+.hpp.cpp",
     "utility/GpuStatus.hpp"
   ],
+  "HARDWARE_PROFILE_RUST_HEADER": [
+    "utility/obs-hardware-profile.h"
+  ],
+  "HARDWARE_PROFILE": [
+    "build/frontend.hardware-profile+.hpp.cpp",
+    "utility/HardwareProfile.hpp"
+  ],
   "IDIAN_PLAYGROUND": [
     "dialogs/OBSIdianPlayground.hpp",
     "build/frontend.idian-playground+.hpp.cpp",

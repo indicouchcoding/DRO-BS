@@ -2,10 +2,14 @@
 
 #include "StatusBarWidget.hpp"
 
+#include <utility/HardwareProfile.hpp>
+
 #include <obs.hpp>
 
 #include <QPointer>
 #include <QStatusBar>
+
+#include <memory>
 
 class QPushButton;
 class QTimer;
@@ -61,6 +65,12 @@ private:
 
 	float lastCongestion = 0.0f;
 
+	/* DROBS: the live dropped-frames warning. */
+	QPointer<QPushButton> dropWarningButton;
+	std::unique_ptr<FrameDropMonitor> dropMonitor;
+	FrameDropMonitor::Cause dropCause = FrameDropMonitor::Cause::None;
+	bool dropNotify = true;
+
 	QPointer<QPushButton> gpuStatusButton;
 	QPointer<QTimer> gpuStatusTimer;
 
@@ -78,6 +88,8 @@ private:
 	void UpdateRecordTime();
 	void UpdateRecordTimeLabel();
 	void UpdateDroppedFrames();
+	void UpdateDropWarning();
+	void ResetDropWarning();
 
 	static void OBSOutputReconnect(void *data, calldata_t *params);
 	static void OBSOutputReconnectSuccess(void *data, calldata_t *params);
@@ -97,6 +109,7 @@ private slots:
 	void GpuStatusTick();
 	void UpdateGpuStatus();
 	void ShowGpuStatusDialog();
+	void ShowDropWarningHelp();
 
 public:
 	OBSBasicStatusBar(QWidget *parent);

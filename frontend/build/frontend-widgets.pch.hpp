@@ -147,6 +147,15 @@
 
 #include <widgets/OBSBasicStats.hpp>
 
+/* widgets/OBSBasic_LowSpec.cpp */
+#include <components/VolumeMeter.hpp>
+#include <utility/HardwareProfile.hpp>
+
+#include <QApplication>
+#include <QSignalBlocker>
+
+#include <vector>
+
 /* widgets/OBSBasic_MainControls.cpp */
 #include <utility/AppIdentity.hpp>
 

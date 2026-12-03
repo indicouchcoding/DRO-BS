@@ -821,6 +821,29 @@ private slots:
 	void on_actionOpenPluginManager_triggered();
 
 	/* -------------------------------------
+	 * MARK: - OBSBasic_LowSpec (DROBS)
+	 * -------------------------------------
+	 */
+private:
+	QPointer<QAction> lowSpecAction;
+	bool lowSpecApplied = false;
+
+	void InitLowSpecMode();
+	void ApplyLowSpecMode(bool enable);
+
+public:
+	/* Low-spec mode: the preview off, the volume meters at 20 fps and no
+	 * UI animations. A user setting (DROBS/LowSpecMode), so it follows the
+	 * PC, not the profile. */
+	bool LowSpecMode() const;
+	void SetLowSpecMode(bool enable);
+
+public slots:
+	/* Tools > Optimize for This PC: what this PC is and the settings it
+	 * should stream with; applies them on request. */
+	void ShowOptimizeForThisPC();
+
+	/* -------------------------------------
 	 * MARK: - OBSBasic_Preview
 	 * -------------------------------------
 	 */

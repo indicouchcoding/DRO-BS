@@ -51,6 +51,8 @@ private:
 
 	/* The meters' shared repaint timer (#1281). */
 	static VolumeMeterTicker *ticker;
+	/* 16 ms, or 50 ms in DROBS's low-spec mode. */
+	static int tickerIntervalMs;
 	int tickerId{-1};
 	bool wantsRepaint();
 
@@ -142,8 +144,12 @@ private:
 	bool useDisabledColors{false};
 
 public:
+	/* DROBS low-spec mode: repaint the meters 20 times a second instead of
+	 * 60. Call on the UI thread. */
+	static void SetLowSpec(bool lowSpec);
+
 	explicit VolumeMeter(QWidget *parent = nullptr, obs_source_t *source = nullptr);
-	~VolumeMeter();
+	~VolumeMeter() override;
 
 	void setLevels(const float magnitude[MAX_AUDIO_CHANNELS], const float peak[MAX_AUDIO_CHANNELS],
 		       const float inputPeak[MAX_AUDIO_CHANNELS]);
@@ -197,9 +203,9 @@ public:
 	void setPeakDecayRate(qreal v);
 	void setPeakMeterType(enum obs_peak_meter_type peakMeterType);
 
-	virtual void resizeEvent(QResizeEvent *event) override;
-	virtual void mousePressEvent(QMouseEvent *event) override;
-	virtual void wheelEvent(QWheelEvent *event) override;
+	void resizeEvent(QResizeEvent *event) override;
+	void mousePressEvent(QMouseEvent *event) override;
+	void wheelEvent(QWheelEvent *event) override;
 
 	QSize minimumSizeHint() const override;
 	QSize sizeHint() const override;

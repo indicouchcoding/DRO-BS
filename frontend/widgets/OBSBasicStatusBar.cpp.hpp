@@ -32,6 +32,22 @@ OBSBasicStatusBar::OBSBasicStatusBar(QWidget *parent)
 	statusWidget->ui->issuesFrame->hide();
 	statusWidget->ui->kbps->hide();
 
+	if (FrameDropMonitor::Available()) {
+		dropWarningButton = new QPushButton(statusWidget);
+		dropWarningButton->setObjectName("dropWarningButton");
+		dropWarningButton->setFlat(true);
+		dropWarningButton->setStyleSheet("QPushButton { color: #ff5a4f; font-weight: bold; }");
+		dropWarningButton->setToolTip(QTStr("DROBS.Drops.Tooltip"));
+		dropWarningButton->hide();
+		connect(dropWarningButton, &QPushButton::clicked, this, &OBSBasicStatusBar::ShowDropWarningHelp);
+		auto *row = qobject_cast<QBoxLayout *>(statusWidget->layout());
+		if (row) {
+			row->insertWidget(row->indexOf(statusWidget->ui->cpuFrame), dropWarningButton);
+		} else {
+			addPermanentWidget(dropWarningButton);
+		}
+	}
+
 	if (GpuStatus::Available()) {
 		gpuStatusButton = new QPushButton(statusWidget);
 		gpuStatusButton->setObjectName("gpuStatusButton");
@@ -82,6 +98,7 @@ void OBSBasicStatusBar::Activate()
 
 		refreshTimer->start(1000);
 		active = true;
+		ResetDropWarning();
 
 		if (streamOutput) {
 			statusWidget->ui->statusIcon->setPixmap(inactivePixmap);
@@ -143,6 +160,7 @@ void OBSBasicStatusBar::Deactivate()
 		reconnectTimeout = 0;
 		active = false;
 		overloadedNotify = true;
+		ResetDropWarning();
 
 		statusWidget->ui->statusIcon->setPixmap(inactivePixmap);
 	}
@@ -505,7 +523,10 @@ void OBSBasicStatusBar::UpdateStatusBar()
 	int diff = skipped - lastSkippedFrameCount;
 	double percentage = double(skipped) / double(total) * 100.0;
 
-	if (diff > 10 && percentage >= 0.1f) {
+	UpdateDropWarning();
+
+	/* DROBS's drop warning covers encoding lag; this is the fallback. */
+	if (!FrameDropMonitor::Available() && diff > 10 && percentage >= 0.1f) {
 		showMessage(QTStr("HighResourceUsage"), 4000);
 		if (!main->isVisible() && overloadedNotify) {
 			main->SysTrayNotify(QTStr("HighResourceUsage"), QSystemTrayIcon::Warning);
@@ -514,6 +535,95 @@ void OBSBasicStatusBar::UpdateStatusBar()
 	}
 
 	lastSkippedFrameCount = skipped;
+}
+
+void OBSBasicStatusBar::ResetDropWarning()
+{
+	dropMonitor.reset();
+	dropCause = FrameDropMonitor::Cause::None;
+	dropNotify = true;
+	if (dropWarningButton) {
+		dropWarningButton->hide();
+	}
+}
+
+static const char *DropWarningKey(FrameDropMonitor::Cause cause)
+{
+	switch (cause) {
+	case FrameDropMonitor::Cause::Rendering:
+		return "DROBS.Drops.Rendering";
+	case FrameDropMonitor::Cause::Network:
+		return "DROBS.Drops.Network";
+	default:
+		return "DROBS.Drops.Encoding";
+	}
+}
+
+void OBSBasicStatusBar::UpdateDropWarning()
+{
+	if (!dropWarningButton) {
+		return;
+	}
+	if (!dropMonitor) {
+		dropMonitor = std::make_unique<FrameDropMonitor>();
+	}
+
+	OBSOutput output = OBSGetStrongRef(streamOutput);
+	const FrameDropMonitor::Cause cause = dropMonitor->Sample(output);
+	if (cause == FrameDropMonitor::Cause::None) {
+		if (dropCause != FrameDropMonitor::Cause::None) {
+			blog(LOG_INFO, "[DROBS] Frame drops cleared");
+		}
+		dropCause = cause;
+		dropWarningButton->hide();
+		return;
+	}
+
+	const QString text = QTStr(DropWarningKey(cause)).arg(QString::number(dropMonitor->Percent(), 'f', 1));
+	dropWarningButton->setText(QString(QChar(0x26A0)) + QLatin1Char(' ') + text);
+	dropWarningButton->setAccessibleName(text);
+	dropWarningButton->show();
+
+	if (cause != dropCause) {
+		dropCause = cause;
+		blog(LOG_WARNING, "[DROBS] %s", QT_TO_UTF8(text));
+		OBSBasic *main = qobject_cast<OBSBasic *>(parent());
+		if (main && !main->isVisible() && dropNotify) {
+			main->SysTrayNotify(text, QSystemTrayIcon::Warning);
+			dropNotify = false;
+		}
+	}
+}
+
+void OBSBasicStatusBar::ShowDropWarningHelp()
+{
+	OBSBasic *main = qobject_cast<OBSBasic *>(parent());
+	const FrameDropMonitor::Cause cause =
+		dropCause == FrameDropMonitor::Cause::None ? FrameDropMonitor::Cause::Encoding : dropCause;
+	const char *help = cause == FrameDropMonitor::Cause::Rendering ? "DROBS.Drops.Help.Rendering"
+			   : cause == FrameDropMonitor::Cause::Network ? "DROBS.Drops.Help.Network"
+								       : "DROBS.Drops.Help.Encoding";
+
+	QMessageBox box(main ? static_cast<QWidget *>(main) : this);
+	box.setWindowTitle(QTStr("DROBS.Drops.Title"));
+	box.setIcon(QMessageBox::Warning);
+	box.setText(QTStr(help));
+	QPushButton *lowSpec = nullptr;
+	if (main && !main->LowSpecMode() && cause != FrameDropMonitor::Cause::Network) {
+		lowSpec = box.addButton(QTStr("DROBS.Drops.TurnOnLowSpec"), QMessageBox::AcceptRole);
+	}
+	QPushButton *optimize = nullptr;
+	if (main && cause != FrameDropMonitor::Cause::Network) {
+		optimize = box.addButton(QTStr("DROBS.Optimize"), QMessageBox::ActionRole);
+	}
+	box.addButton(QMessageBox::Close);
+	box.exec();
+
+	if (lowSpec && box.clickedButton() == lowSpec) {
+		main->SetLowSpecMode(true);
+	} else if (optimize && box.clickedButton() == optimize) {
+		main->ShowOptimizeForThisPC();
+	}
 }
 
 void OBSBasicStatusBar::StreamDelayStarting(int sec)
