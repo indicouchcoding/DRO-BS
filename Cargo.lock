@@ -653,6 +653,7 @@ dependencies = [
  "obs-exit-watchdog",
  "obs-fallback-warning",
  "obs-gpu-status",
+ "obs-hardware-profile",
 ]
 
 [[package]]
@@ -664,6 +665,7 @@ dependencies = [
  "obs-dock-layout",
  "obs-exit-watchdog",
  "obs-fallback-warning",
+ "obs-hardware-profile",
 ]
 
 [[package]]
@@ -676,6 +678,10 @@ dependencies = [
  "proptest",
  "tempfile",
 ]
+
+[[package]]
+name = "obs-hardware-profile"
+version = "0.1.0"
 
 [[package]]
 name = "obs-hotkey"

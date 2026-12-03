@@ -17,3 +17,5 @@ pub use obs_exit_watchdog::ffi as exit_watchdog;
 pub use obs_fallback_warning::ffi as fallback_warning;
 /// GPU acceleration status (#846): `frontend/utility/obs-gpu-status.h`.
 pub use obs_gpu_status::ffi as gpu_status;
+/// DROBS hardware tiers, encoder pick and drop warning: `frontend/utility/obs-hardware-profile.h`.
+pub use obs_hardware_profile::ffi as hardware_profile;

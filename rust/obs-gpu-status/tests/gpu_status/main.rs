@@ -21,6 +21,9 @@ mod ffi;
 mod fallback_warning;
 mod frame_window;
 mod frames;
+// obs-hardware-profile (DROBS): the frontend's other Rust, same category.
+#[path = "../../../obs-hardware-profile/tests/hardware_profile/main.rs"]
+mod hardware_profile;
 mod iokit;
 mod locale;
 mod log_lines;
