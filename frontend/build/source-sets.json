@@ -76,6 +76,13 @@
     "utility/models/whatsnew.hpp",
     "utility/update-helpers.hpp"
   ],
+  "MULTISTREAM_RUST_HEADER": [
+    "utility/obs-multistream.h"
+  ],
+  "MULTISTREAM": [
+    "build/frontend.multistream+.hpp.cpp",
+    "docks/MultistreamDock.hpp"
+  ],
   "PLUGIN_MANAGER": [
     "build/frontend.plugin-manager-installedpluginrow+.hpp.cpp",
     "plugin-manager/InstalledPluginRow.hpp",

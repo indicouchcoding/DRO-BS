@@ -510,6 +510,15 @@ not get a line.
   is hidden); clicking it explains the fix and offers Low-Spec Mode or
   Optimize for This PC. *All*, DROBS. PR
   [indicouchcoding/DRO-BS#14](https://github.com/indicouchcoding/DRO-BS/pull/14).
+- **Multi-streaming.** The Multistream dock (Docks > Multistream) sends the
+  stream to more platforms at once: Twitch, YouTube, Kick, Facebook or any
+  RTMP/RTMPS server. Each destination reuses the main stream's encoder, so
+  it costs upload bandwidth only, no CPU or GPU; it starts and stops with
+  the main stream, reconnects on its own, and shows its status and bitrate.
+  The dock shows the total upload needed and refuses a destination that is
+  the same channel as the main stream or another destination. Saved per
+  profile. *All*, DROBS. PR
+  [indicouchcoding/DRO-BS#17](https://github.com/indicouchcoding/DRO-BS/pull/17).
 - **Installer, releases and updates.** DROBS is published as GitHub
   releases with an MSI installer (Start menu and desktop shortcuts) and a
   portable ZIP. Release builds check DROBS's own signed update feed when

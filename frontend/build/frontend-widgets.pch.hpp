@@ -46,6 +46,10 @@
 #include <obs-module.h>
 #include <util/source-profiler.h>
 
+#ifdef OBS_MULTISTREAM
+#include <docks/MultistreamDock.hpp>
+#endif
+
 #ifdef YOUTUBE_ENABLED
 #include <docks/YouTubeAppDock.hpp>
 #endif
