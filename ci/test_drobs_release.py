@@ -1,11 +1,15 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["cryptography>=50.0.2,<51"]
 # ///
 """DROBS releases feed only DROBS's own updater, signed with DROBS's key.
 
     uv run --script ci/test_drobs_release.py
+    uv run --with "cryptography>=50.0.2,<51" ci/test_drobs_release.py
+
+The CI self-tests run on plain Python (ci/test_ci_tests_stdlib_only.py), so
+the tests that sign or load keys skip unless the cryptography package is
+installed; the second command runs them too.
 
 Checks ci/drobs_release.py (the release job's version gate and update
 manifest) against what frontend/utility/AutoUpdateThread.cpp.hpp accepts, and
@@ -28,12 +32,20 @@ spec = importlib.util.spec_from_file_location("drobs_release", ROOT / "ci" / "dr
 drobs_release = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(drobs_release)
 
+HAS_CRYPTOGRAPHY = importlib.util.find_spec("cryptography") is not None
+needs_cryptography = unittest.skipUnless(HAS_CRYPTOGRAPHY, "needs the cryptography package")
+
+
+def primitives(name: str):
+    """cryptography.hazmat.primitives.<name>, imported only by the tests that need it."""
+
+    return importlib.import_module(f"cryptography.hazmat.primitives.{name}")
+
 PUBLIC_KEY = ROOT / "frontend" / "data" / "DROBSPublicRSAKey.pem"
 
 
 def new_key():
-    from cryptography.hazmat.primitives import serialization
-    from cryptography.hazmat.primitives.asymmetric import rsa
+    serialization, rsa = primitives("serialization"), primitives("asymmetric.rsa")
 
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     pem = key.private_bytes(
@@ -80,9 +92,9 @@ class VersionTest(unittest.TestCase):
 
 
 class FeedTest(unittest.TestCase):
+    @needs_cryptography
     def test_signed_manifest_matches_updater_rules(self):
-        from cryptography.hazmat.primitives import hashes
-        from cryptography.hazmat.primitives.asymmetric import padding
+        hashes, padding = primitives("hashes"), primitives("asymmetric.padding")
 
         key, pem = new_key()
         with tempfile.TemporaryDirectory() as tmp:
@@ -116,9 +128,9 @@ class FeedTest(unittest.TestCase):
 
 
 class BuildWiringTest(unittest.TestCase):
+    @needs_cryptography
     def test_public_key_is_rsa_4096(self):
-        from cryptography.hazmat.primitives import serialization
-        from cryptography.hazmat.primitives.asymmetric import rsa
+        serialization, rsa = primitives("serialization"), primitives("asymmetric.rsa")
 
         key = serialization.load_pem_public_key(PUBLIC_KEY.read_bytes())
         self.assertIsInstance(key, rsa.RSAPublicKey)
