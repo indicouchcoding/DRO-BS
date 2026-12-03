@@ -20,6 +20,7 @@ obs-dock-layout = { path = "../obs-dock-layout" }
 obs-exit-watchdog = { path = "../obs-exit-watchdog" }
 obs-fallback-warning = { path = "../obs-fallback-warning" }
 obs-hardware-profile = { path = "../obs-hardware-profile" }
+obs-chat = { path = "../obs-chat" }
 obs-multistream = { path = "../obs-multistream" }
 
 [lib]

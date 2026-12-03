@@ -2,7 +2,7 @@
 autotests = false
 name = "obs-frontend"
 version = "0.1.0"
-description = "The frontend's staticlib: the C ABI of obs-gpu-status (#846), obs-fallback-warning (#2218), obs-camera-busy (#3724), obs-exit-watchdog (#4065), obs-dock-layout (#5230) and obs-hardware-profile and obs-multistream (DROBS)"
+description = "The frontend's staticlib: the C ABI of obs-gpu-status (#846), obs-fallback-warning (#2218), obs-camera-busy (#3724), obs-exit-watchdog (#4065), obs-dock-layout (#5230) and obs-hardware-profile, obs-multistream and obs-chat (DROBS)"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -23,4 +23,5 @@ obs-exit-watchdog = { path = "../obs-exit-watchdog" }
 obs-fallback-warning = { path = "../obs-fallback-warning" }
 obs-gpu-status = { path = "../obs-gpu-status" }
 obs-hardware-profile = { path = "../obs-hardware-profile" }
+obs-chat = { path = "../obs-chat" }
 obs-multistream = { path = "../obs-multistream" }

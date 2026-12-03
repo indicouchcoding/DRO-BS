@@ -570,6 +570,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "obs-chat"
+version = "0.1.0"
+
+[[package]]
 name = "obs-codec"
 version = "0.1.0"
 dependencies = [
@@ -649,6 +653,7 @@ name = "obs-frontend"
 version = "0.1.0"
 dependencies = [
  "obs-camera-busy",
+ "obs-chat",
  "obs-dock-layout",
  "obs-exit-watchdog",
  "obs-fallback-warning",
@@ -663,6 +668,7 @@ version = "0.1.0"
 dependencies = [
  "libloading",
  "obs-camera-busy",
+ "obs-chat",
  "obs-dock-layout",
  "obs-exit-watchdog",
  "obs-fallback-warning",

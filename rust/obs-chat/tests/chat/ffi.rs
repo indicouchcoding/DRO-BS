@@ -1,0 +1,83 @@
+//! The C ABI the frontend calls (frontend/utility/obs-chat.h).
+
+use std::ffi::{CStr, CString, c_char};
+
+use obs_chat::ffi::{
+    OBS_CHAT_EVENT_MESSAGE, OBS_CHAT_EVENT_RAID, OBS_CHAT_FIELD_COLOR, OBS_CHAT_FIELD_DISPLAY,
+    OBS_CHAT_FIELD_TEXT, OBS_CHAT_NUMBER_BITS, OBS_CHAT_NUMBER_COUNT,
+    OBS_CHAT_SEGMENT_EMOTE, OBS_CHAT_SEGMENT_TEXT, obs_chat_anonymous_login,
+    obs_chat_event_free, obs_chat_event_kind, obs_chat_event_number, obs_chat_event_segment,
+    obs_chat_event_segment_count, obs_chat_event_string, obs_chat_normalize_channel,
+    obs_chat_parse_twitch, obs_chat_string_free,
+};
+
+fn s(p: *const c_char) -> String {
+    assert!(!p.is_null());
+    // SAFETY: the crate returns NUL-terminated strings that live as long as
+    // the event or until freed.
+    unsafe { CStr::from_ptr(p) }.to_str().unwrap().to_owned()
+}
+
+#[test]
+fn parse_round_trip() {
+    let line = CString::new(
+        "@bits=50;color=#FF0000;display-name=Al;emotes=25:3-7 :al!al@al PRIVMSG #c :hi Kappa",
+    )
+    .unwrap();
+    // SAFETY: a live C string; the event is freed once.
+    unsafe {
+        let e = obs_chat_parse_twitch(line.as_ptr());
+        assert_eq!(obs_chat_event_kind(e), OBS_CHAT_EVENT_MESSAGE);
+        assert_eq!(s(obs_chat_event_string(e, OBS_CHAT_FIELD_DISPLAY)), "Al");
+        assert_eq!(s(obs_chat_event_string(e, OBS_CHAT_FIELD_COLOR)), "#FF0000");
+        assert_eq!(s(obs_chat_event_string(e, OBS_CHAT_FIELD_TEXT)), "hi Kappa");
+        assert_eq!(s(obs_chat_event_string(e, 999)), "");
+        assert_eq!(obs_chat_event_number(e, OBS_CHAT_NUMBER_BITS), 50);
+        assert_eq!(obs_chat_event_number(e, 999), 0);
+        assert_eq!(obs_chat_event_segment_count(e), 2);
+        let mut kind = -1;
+        let t = obs_chat_event_segment(e, 0, &mut kind);
+        assert_eq!((kind, s(t)), (OBS_CHAT_SEGMENT_TEXT, "hi ".to_owned()));
+        let t = obs_chat_event_segment(e, 1, &mut kind);
+        assert_eq!((kind, s(t)), (OBS_CHAT_SEGMENT_EMOTE, "25".to_owned()));
+        assert!(obs_chat_event_segment(e, 2, &mut kind).is_null());
+        obs_chat_event_free(e);
+
+        assert_eq!(obs_chat_event_kind(std::ptr::null()), 0);
+        assert!(obs_chat_parse_twitch(std::ptr::null()).is_null());
+        obs_chat_event_free(std::ptr::null_mut());
+    }
+}
+
+#[test]
+fn raid_round_trip() {
+    let line = CString::new(
+        "@display-name=R;login=r;msg-id=raid;msg-param-viewerCount=7 :tmi.twitch.tv USERNOTICE #c",
+    )
+    .unwrap();
+    // SAFETY: as above.
+    unsafe {
+        let e = obs_chat_parse_twitch(line.as_ptr());
+        assert_eq!(obs_chat_event_kind(e), OBS_CHAT_EVENT_RAID);
+        assert_eq!(obs_chat_event_number(e, OBS_CHAT_NUMBER_COUNT), 7);
+        obs_chat_event_free(e);
+    }
+}
+
+#[test]
+fn channel_and_login_round_trip() {
+    let typed = CString::new("https://twitch.tv/IndiCouch").unwrap();
+    let bad = CString::new("no way").unwrap();
+    // SAFETY: live C strings; returned strings are freed once.
+    unsafe {
+        let c = obs_chat_normalize_channel(typed.as_ptr());
+        assert_eq!(s(c), "indicouch");
+        let login = obs_chat_anonymous_login(c, 7);
+        assert!(s(login).ends_with("NICK justinfan7\r\nJOIN #indicouch\r\n"));
+        obs_chat_string_free(login);
+        obs_chat_string_free(c);
+        assert!(obs_chat_normalize_channel(bad.as_ptr()).is_null());
+        assert!(obs_chat_anonymous_login(bad.as_ptr(), 7).is_null());
+        obs_chat_string_free(std::ptr::null_mut());
+    }
+}
