@@ -1,6 +1,15 @@
 #include "frontend/build/frontend-components.pch.hpp"
 
 VolumeMeterTicker *VolumeMeter::ticker = nullptr;
+int VolumeMeter::tickerIntervalMs = 16;
+
+void VolumeMeter::SetLowSpec(bool lowSpec)
+{
+	tickerIntervalMs = lowSpec ? 50 : 16;
+	if (ticker) {
+		ticker->setInterval(tickerIntervalMs);
+	}
+}
 
 namespace {
 constexpr int INDICATOR_THICKNESS = 3;
@@ -323,7 +332,7 @@ VolumeMeter::VolumeMeter(QWidget *parent, obs_source_t *source)
 	// One timer for all meters; it runs only while a visible meter still
 	// has something new to draw (#1281). The ticker lives as long as the app.
 	if (!ticker) {
-		ticker = new VolumeMeterTicker(qApp);
+		ticker = new VolumeMeterTicker(qApp, tickerIntervalMs);
 	}
 	tickerId = ticker->add({[this]() { return wantsRepaint(); },
 				[this]() {

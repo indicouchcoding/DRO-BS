@@ -97,6 +97,14 @@ public:
 
 	bool active() const { return timer->isActive(); }
 
+	/* A new repaint interval; a running timer keeps running at it. */
+	void setInterval(int intervalMs)
+	{
+		if (timer) {
+			timer->setInterval(intervalMs);
+		}
+	}
+
 private:
 	void tick()
 	{
