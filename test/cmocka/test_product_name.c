@@ -19,7 +19,7 @@ static void rust_build_names_itself_and_its_base(void **state)
 {
 	(void)state;
 	char buf[96];
-	const char *want = "DROBS 0.3.0 (based on OBS 32.1.2)";
+	const char *want = "DRO-BS 0.3.0 (based on OBS 32.1.2)";
 
 	assert_int_equal(obs_product_string(buf, sizeof(buf), "32.1.2", "0.3.0"), (int)strlen(want));
 	assert_string_equal(buf, want);
@@ -31,8 +31,8 @@ static void truncates_and_terminates(void **state)
 	char buf[8];
 
 	assert_int_equal(obs_product_string(buf, sizeof(buf), "32.1.2", "0.3.0"),
-			 (int)strlen("DROBS 0.3.0 (based on OBS 32.1.2)"));
-	assert_string_equal(buf, "DROBS 0");
+			 (int)strlen("DRO-BS 0.3.0 (based on OBS 32.1.2)"));
+	assert_string_equal(buf, "DRO-BS ");
 }
 
 int main(void)

@@ -36,7 +36,28 @@ def text(path: str) -> str:
     return (ROOT / path).read_text(encoding="utf-8")
 
 
+# The owner's spelling of the app's name everywhere a user reads it.
+NAME = "DRO-BS"
+BARE_DROBS = re.compile(r"(?<![A-Za-z0-9_.-])DROBS(?![A-Za-z0-9_])")
+
+
 class DrobsBranding(unittest.TestCase):
+    def test_user_facing_name_is_dro_bs(self) -> None:
+        values = [
+            m.group(2)
+            for m in re.finditer(r'^([A-Za-z0-9_.]+)="(.*)"$', text("frontend/data/locale/en-US.ini"), re.M)
+        ]
+        self.assertEqual([v for v in values if BARE_DROBS.search(v)], [], "UI text spells the name DROBS")
+        self.assertIn(f'"{NAME} %s (based on OBS %s)"', text("frontend/utility/product-name.c.h"))
+        self.assertIn(f'set(OBS_RC_PRODUCT_NAME "{NAME}")', text("frontend/cmake/os-windows.cmake"))
+        self.assertIn(f'VALUE "CompanyName", "{NAME}"', text("frontend/cmake/windows/obs.rc.in"))
+        cpack = text("cmake/windows/cpackconfig.cmake")
+        self.assertIn(f'set(CPACK_WIX_PROGRAM_MENU_FOLDER "{NAME}")', cpack)
+        self.assertIn(f'set(CPACK_PACKAGE_EXECUTABLES obs64 "{NAME}")', cpack)
+        self.assertIn(f'set(CPACK_PACKAGE_NAME "{NAME}")', text("cmake/windows/cpack-wix-generator.cmake"))
+        self.assertIn(f"name: '{NAME}';", text("frontend/data/themes/Yami_DROBS.ovt"))
+        self.assertIn(f'--title "{NAME} $VERSION"', text(".github/workflows/drobs-windows.yaml"))
+
     def test_drobs_theme_is_the_default(self) -> None:
         theme = text("frontend/data/themes/Yami_DROBS.ovt")
         self.assertIn(f"id: '{DROBS_THEME_ID}';", theme)
@@ -65,7 +86,7 @@ class DrobsBranding(unittest.TestCase):
         self.assertEqual(leftovers, [], "these strings still call the app OBS")
 
     def test_windows_exe_details_say_drobs(self) -> None:
-        self.assertIn('VALUE "CompanyName", "DROBS"', text("frontend/cmake/windows/obs.rc.in"))
+        self.assertIn('VALUE "CompanyName", "DRO-BS"', text("frontend/cmake/windows/obs.rc.in"))
 
     def test_installer_uses_drobs_art(self) -> None:
         cpack = text("cmake/windows/cpackconfig.cmake")
