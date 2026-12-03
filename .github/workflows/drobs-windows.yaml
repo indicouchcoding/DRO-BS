@@ -66,6 +66,12 @@ jobs:
           save-cache-remote: ${{ github.ref == 'refs/heads/master' }}
           shims: true
 
+      # The build action installs uv later; the version check runs first.
+      - uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
+        if: inputs.release_version != ''
+        with:
+          save-cache: ${{ github.ref == 'refs/heads/master' }}
+
       - name: Check the release version 🏷️
         if: inputs.release_version != ''
         env:

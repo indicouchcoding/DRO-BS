@@ -141,6 +141,12 @@ class BuildWiringTest(unittest.TestCase):
         self.assertIn("ci/drobs_release.py feed", workflow)
         self.assertIn("DROBS_UPDATE_RSA_PRIVATE_KEY", workflow)
 
+    def test_uv_is_installed_before_the_version_check(self):
+        workflow = (ROOT / ".github" / "workflows" / "drobs-windows.yaml").read_text()
+        build = workflow[workflow.index("  windows-x64:") : workflow.index("  release:")]
+        check = build.index("ci/drobs_release.py check-version")
+        self.assertIn("astral-sh/setup-uv@", build[:check])
+
 
 if __name__ == "__main__":
     sys.exit(unittest.main())
