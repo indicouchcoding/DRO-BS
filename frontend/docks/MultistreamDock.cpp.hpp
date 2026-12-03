@@ -596,7 +596,7 @@ QString MultistreamDock::CheckEditor(const QString &server, const QString &key, 
 	const QByteArray s = server.trimmed().toUtf8();
 	const QByteArray k = key.trimmed().toUtf8();
 
-	const QString problem = ProblemText(obs_multistream_check(s.constData(), k.constData()));
+	QString problem = ProblemText(obs_multistream_check(s.constData(), k.constData()));
 	if (!problem.isEmpty()) {
 		return problem;
 	}
