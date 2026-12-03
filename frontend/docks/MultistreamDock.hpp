@@ -72,10 +72,10 @@ private:
 	bool filling = false;
 
 	static void FrontendEvent(enum obs_frontend_event event, void *param);
-	static void OutputStarted(void *param, calldata_t *data);
-	static void OutputStopped(void *param, calldata_t *data);
-	static void OutputReconnecting(void *param, calldata_t *data);
-	static void OutputReconnected(void *param, calldata_t *data);
+	static void OutputStarted(void *param, calldata_t *cd);
+	static void OutputStopped(void *param, calldata_t *cd);
+	static void OutputReconnecting(void *param, calldata_t *cd);
+	static void OutputReconnected(void *param, calldata_t *cd);
 
 	Destination *Find(uint64_t id);
 	Destination *Selected();
