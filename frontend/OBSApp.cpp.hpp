@@ -1352,12 +1352,16 @@ bool OBSApp::IsPortableMode()
 	return portable_mode;
 }
 
-/* DROBS: the built-in updater installs signed obs-rust releases, which would
- * replace DROBS with upstream obs-rust, so it stays off until DROBS publishes
- * its own signed update feed. */
+/* DROBS: the updater reads DROBS's own signed feed (frontend/cmake/
+ * os-windows.cmake). Only release builds check; test and PR builds never offer
+ * to replace themselves with the last release. */
 bool OBSApp::IsUpdaterDisabled()
 {
+#ifdef DROBS_UPDATES
+	return opt_disable_updater;
+#else
 	return true;
+#endif
 }
 
 bool OBSApp::IsMissingFilesCheckDisabled()

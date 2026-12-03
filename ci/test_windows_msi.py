@@ -92,6 +92,7 @@ class GeneratorConfig(unittest.TestCase):
             "CPACK_WIX_UPGRADE_GUID",
             "CPACK_WIX_UI_REF WixUI_InstallDir",
             "CPACK_PACKAGE_EXECUTABLES obs64",
+            "CPACK_CREATE_DESKTOP_LINKS obs64",
             "CPACK_WIX_ARCHITECTURE arm64",
             "set(CPACK_GENERATOR ZIP)",
         ):

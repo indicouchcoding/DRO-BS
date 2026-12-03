@@ -8,6 +8,10 @@
 - **A lighter install:** plugins most streamers never use are left out.
 - **Its own identity:** settings live in `%APPDATA%\drobs` and are imported from OBS on first start, alongside DRO-BS's own virtual camera.
 
+## Download
+
+Get the newest release from [Releases](https://github.com/indicouchcoding/DRO-BS/releases/latest): run `DROBS-<version>-windows-x64-setup.msi` to install, or unzip the portable `DROBS-<version>-windows-x64.zip`. DRO-BS updates itself: it checks for a new release when it starts and installs it with one click. It is not code-signed yet, so if Windows says "Windows protected your PC", click **More info → Run anyway**. Maintainers: see [docs/drobs/releasing.md](docs/drobs/releasing.md).
+
 DRO-BS is licensed under the GPL-2.0, like OBS Studio. See [docs/features.md](docs/features.md) for the full list of changes.
 
 ---

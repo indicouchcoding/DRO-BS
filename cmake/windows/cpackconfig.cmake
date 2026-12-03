@@ -26,6 +26,10 @@ set(CPACK_WIX_PRODUCT_ICON "${CMAKE_SOURCE_DIR}/frontend/cmake/windows/obs-studi
 set(CPACK_WIX_PROGRAM_MENU_FOLDER "DROBS")
 set(CPACK_PACKAGE_INSTALL_DIRECTORY "DROBS")
 set(CPACK_PACKAGE_EXECUTABLES obs64 "DROBS")
+# DROBS: a desktop shortcut too, so a new user finds the app after installing.
+set(CPACK_CREATE_DESKTOP_LINKS obs64)
+set(CPACK_WIX_PROPERTY_ARPHELPLINK "https://github.com/indicouchcoding/DRO-BS/issues")
+set(CPACK_WIX_PROPERTY_ARPURLUPDATEINFO "https://github.com/indicouchcoding/DRO-BS/releases/latest")
 set(CPACK_WIX_PROPERTY_ARPURLINFOABOUT "https://github.com/indicouchcoding/DRO-BS")
 if(CMAKE_VS_PLATFORM_NAME MATCHES "^[Aa][Rr][Mm]64$")
   set(CPACK_WIX_ARCHITECTURE arm64)
