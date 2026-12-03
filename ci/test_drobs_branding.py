@@ -28,7 +28,10 @@ OBS_MEANS_UPSTREAM = {
     "OBSClassic",
     "Wine.Text",
 }
-LINUX_HOTKEY_PREFIXES = ("Basic.Settings.Hotkeys.Background.", "Basic.StatusBar.Hotkeys")
+LINUX_HOTKEY_PREFIXES = (
+    "Basic.Settings.Hotkeys.Background.",
+    "Basic.StatusBar.Hotkeys",
+)
 OBS_WORD = re.compile(r"(?<![A-Za-z0-9_])OBS(?![A-Za-z0-9_])")
 
 
@@ -45,24 +48,47 @@ class DrobsBranding(unittest.TestCase):
     def test_user_facing_name_is_dro_bs(self) -> None:
         values = [
             m.group(2)
-            for m in re.finditer(r'^([A-Za-z0-9_.]+)="(.*)"$', text("frontend/data/locale/en-US.ini"), re.M)
+            for m in re.finditer(
+                r'^([A-Za-z0-9_.]+)="(.*)"$',
+                text("frontend/data/locale/en-US.ini"),
+                re.M,
+            )
         ]
-        self.assertEqual([v for v in values if BARE_DROBS.search(v)], [], "UI text spells the name DROBS")
-        self.assertIn(f'"{NAME} %s (based on OBS %s)"', text("frontend/utility/product-name.c.h"))
-        self.assertIn(f'set(OBS_RC_PRODUCT_NAME "{NAME}")', text("frontend/cmake/os-windows.cmake"))
-        self.assertIn(f'VALUE "CompanyName", "{NAME}"', text("frontend/cmake/windows/obs.rc.in"))
+        self.assertEqual(
+            [v for v in values if BARE_DROBS.search(v)],
+            [],
+            "UI text spells the name DROBS",
+        )
+        self.assertIn(
+            f'"{NAME} %s (based on OBS %s)"', text("frontend/utility/product-name.c.h")
+        )
+        self.assertIn(
+            f'set(OBS_RC_PRODUCT_NAME "{NAME}")',
+            text("frontend/cmake/os-windows.cmake"),
+        )
+        self.assertIn(
+            f'VALUE "CompanyName", "{NAME}"', text("frontend/cmake/windows/obs.rc.in")
+        )
         cpack = text("cmake/windows/cpackconfig.cmake")
         self.assertIn(f'set(CPACK_WIX_PROGRAM_MENU_FOLDER "{NAME}")', cpack)
         self.assertIn(f'set(CPACK_PACKAGE_EXECUTABLES obs64 "{NAME}")', cpack)
-        self.assertIn(f'set(CPACK_PACKAGE_NAME "{NAME}")', text("cmake/windows/cpack-wix-generator.cmake"))
+        self.assertIn(
+            f'set(CPACK_PACKAGE_NAME "{NAME}")',
+            text("cmake/windows/cpack-wix-generator.cmake"),
+        )
         self.assertIn(f"name: '{NAME}';", text("frontend/data/themes/Yami_DROBS.ovt"))
-        self.assertIn(f'--title "{NAME} $VERSION"', text(".github/workflows/drobs-windows.yaml"))
+        self.assertIn(
+            f'--title "{NAME} $VERSION"', text(".github/workflows/drobs-windows.yaml")
+        )
 
     def test_drobs_theme_is_the_default(self) -> None:
         theme = text("frontend/data/themes/Yami_DROBS.ovt")
         self.assertIn(f"id: '{DROBS_THEME_ID}';", theme)
         self.assertIn("extends: 'com.obsproject.Yami';", theme)
-        self.assertIn(f'#define DEFAULT_THEME "{DROBS_THEME_ID}"', text("frontend/cmake/templates/ui-config.h.in"))
+        self.assertIn(
+            f'#define DEFAULT_THEME "{DROBS_THEME_ID}"',
+            text("frontend/cmake/templates/ui-config.h.in"),
+        )
 
     def test_drobs_theme_only_sets_colors(self) -> None:
         # Extra style rules cost draw time on old PCs; colors cost nothing.
@@ -70,7 +96,9 @@ class DrobsBranding(unittest.TestCase):
         body = re.sub(r"/\*.*?\*/", "", theme, flags=re.S)
         body = re.sub(r"@OBSThemeMeta\s*\{.*?\}", "", body, flags=re.S)
         body = re.sub(r"@OBSThemeVars\s*\{.*?\}", "", body, flags=re.S)
-        self.assertEqual(body.strip(), "", "the DROBS theme should only set Yami's variables")
+        self.assertEqual(
+            body.strip(), "", "the DROBS theme should only set Yami's variables"
+        )
 
     def test_english_ui_says_drobs(self) -> None:
         leftovers = []
@@ -86,7 +114,9 @@ class DrobsBranding(unittest.TestCase):
         self.assertEqual(leftovers, [], "these strings still call the app OBS")
 
     def test_windows_exe_details_say_drobs(self) -> None:
-        self.assertIn('VALUE "CompanyName", "DRO-BS"', text("frontend/cmake/windows/obs.rc.in"))
+        self.assertIn(
+            'VALUE "CompanyName", "DRO-BS"', text("frontend/cmake/windows/obs.rc.in")
+        )
 
     def test_installer_uses_drobs_art(self) -> None:
         cpack = text("cmake/windows/cpackconfig.cmake")
@@ -109,48 +139,54 @@ class DrobsBranding(unittest.TestCase):
             self.assertEqual(top_half_pixels(name), top_half_pixels("obs.png"), name)
 
 
-def top_half_pixels(name: str) -> bytes:
-    import zlib
-
-    data = (ROOT / "frontend/forms/images" / name).read_bytes()
-    pos, idat, width, height = 8, b"", 0, 0
-    color_type = bit_depth = 0
+def png_chunks(data: bytes):
+    pos = 8
     while pos < len(data):
         length = int.from_bytes(data[pos : pos + 4], "big")
-        kind = data[pos + 4 : pos + 8]
-        chunk = data[pos + 8 : pos + 8 + length]
-        if kind == b"IHDR":
-            width = int.from_bytes(chunk[0:4], "big")
-            height = int.from_bytes(chunk[4:8], "big")
-            bit_depth, color_type = chunk[8], chunk[9]
-        elif kind == b"IDAT":
-            idat += chunk
+        yield data[pos + 4 : pos + 8], data[pos + 8 : pos + 8 + length]
         pos += 12 + length
-    if (bit_depth, color_type) != (8, 6):
+
+
+def paeth(a: int, b: int, c: int) -> int:
+    p = a + b - c
+    pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+    if pa <= pb and pa <= pc:
+        return a
+    return b if pb <= pc else c
+
+
+def unfilter(kind: int, line: bytearray, prev: bytearray) -> bytearray:
+    for i in range(len(line)):
+        a = line[i - 4] if i >= 4 else 0
+        b = prev[i]
+        c = prev[i - 4] if i >= 4 else 0
+        pred = {0: 0, 1: a, 2: b, 3: (a + b) // 2, 4: paeth(a, b, c)}[kind]
+        line[i] = (line[i] + pred) & 0xFF
+    return line
+
+
+def top_half_pixels(name: str) -> bytes:
+    """The top third of an 8-bit RGBA PNG's rows, decoded."""
+    import zlib
+
+    chunks = list(png_chunks((ROOT / "frontend/forms/images" / name).read_bytes()))
+    header = next(body for kind, body in chunks if kind == b"IHDR")
+    width, height = (
+        int.from_bytes(header[0:4], "big"),
+        int.from_bytes(header[4:8], "big"),
+    )
+    if (header[8], header[9]) != (8, 6):
         raise AssertionError(f"{name}: expected 8-bit RGBA PNG")
-    raw = zlib.decompress(idat)
+    raw = zlib.decompress(b"".join(body for kind, body in chunks if kind == b"IDAT"))
     stride = width * 4
     rows, prev = [], bytearray(stride)
-    for y in range(height):
-        f = raw[y * (stride + 1)]
-        line = bytearray(raw[y * (stride + 1) + 1 : (y + 1) * (stride + 1)])
-        for i in range(stride):
-            a = line[i - 4] if i >= 4 else 0
-            b = prev[i]
-            c = prev[i - 4] if i >= 4 else 0
-            if f == 1:
-                line[i] = (line[i] + a) & 0xFF
-            elif f == 2:
-                line[i] = (line[i] + b) & 0xFF
-            elif f == 3:
-                line[i] = (line[i] + (a + b) // 2) & 0xFF
-            elif f == 4:
-                p = a + b - c
-                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
-                line[i] = (line[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 0xFF
-        rows.append(bytes(line))
-        prev = line
-    return b"".join(rows[: height // 3])
+    for y in range(height // 3):
+        start = y * (stride + 1)
+        prev = unfilter(
+            raw[start], bytearray(raw[start + 1 : start + 1 + stride]), prev
+        )
+        rows.append(bytes(prev))
+    return b"".join(rows)
 
 
 if __name__ == "__main__":
