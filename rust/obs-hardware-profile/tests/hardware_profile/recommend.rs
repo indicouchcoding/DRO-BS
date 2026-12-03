@@ -39,25 +39,52 @@ fn encoder_order() {
         ..pc(8, 16, 32_000)
     };
     assert_eq!(recommend(&all).encoder, Encoder::Nvenc);
-    let no_nv = Hardware { nvenc: false, ..all };
+    let no_nv = Hardware {
+        nvenc: false,
+        ..all
+    };
     assert_eq!(recommend(&no_nv).encoder, Encoder::Qsv);
-    let amd = Hardware { qsv: false, ..no_nv };
+    let amd = Hardware {
+        qsv: false,
+        ..no_nv
+    };
     assert_eq!(recommend(&amd).encoder, Encoder::Amf);
     let mac = Hardware { amf: false, ..amd };
     assert_eq!(recommend(&mac).encoder, Encoder::Apple);
-    let none = Hardware { apple: false, ..mac };
+    let none = Hardware {
+        apple: false,
+        ..mac
+    };
     assert_eq!(recommend(&none).encoder, Encoder::X264);
 }
 
 /// Without a hardware encoder x264 runs, and fewer cores get a faster preset.
 #[test]
 fn x264_preset_follows_cores() {
-    assert_eq!(recommend(&pc(2, 2, 4096)).x264_preset, X264Preset::Ultrafast);
-    assert_eq!(recommend(&pc(2, 4, 8192)).x264_preset, X264Preset::Ultrafast);
-    assert_eq!(recommend(&pc(4, 4, 8192)).x264_preset, X264Preset::Superfast);
-    assert_eq!(recommend(&pc(4, 8, 16_384)).x264_preset, X264Preset::Superfast);
-    assert_eq!(recommend(&pc(6, 12, 16_384)).x264_preset, X264Preset::Veryfast);
-    assert_eq!(recommend(&pc(16, 32, 65_536)).x264_preset, X264Preset::Veryfast);
+    assert_eq!(
+        recommend(&pc(2, 2, 4096)).x264_preset,
+        X264Preset::Ultrafast
+    );
+    assert_eq!(
+        recommend(&pc(2, 4, 8192)).x264_preset,
+        X264Preset::Ultrafast
+    );
+    assert_eq!(
+        recommend(&pc(4, 4, 8192)).x264_preset,
+        X264Preset::Superfast
+    );
+    assert_eq!(
+        recommend(&pc(4, 8, 16_384)).x264_preset,
+        X264Preset::Superfast
+    );
+    assert_eq!(
+        recommend(&pc(6, 12, 16_384)).x264_preset,
+        X264Preset::Veryfast
+    );
+    assert_eq!(
+        recommend(&pc(16, 32, 65_536)).x264_preset,
+        X264Preset::Veryfast
+    );
 }
 
 /// Few threads or little memory is the low tier: low-spec mode, 720p30.

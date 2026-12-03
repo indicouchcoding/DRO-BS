@@ -3,7 +3,9 @@
 
 use std::ffi::c_int;
 
-use crate::{DropCause, DropCounters, DropMonitor, Encoder, Hardware, Recommendation, Tier, X264Preset};
+use crate::{
+    DropCause, DropCounters, DropMonitor, Encoder, Hardware, Recommendation, Tier, X264Preset,
+};
 
 pub const OBS_HARDWARE_TIER_LOW: c_int = 0;
 pub const OBS_HARDWARE_TIER_MID: c_int = 1;
@@ -160,7 +162,9 @@ pub unsafe extern "C" fn obs_drop_monitor_sample(
     counters: *const ObsDropCounters,
 ) -> c_int {
     // SAFETY: null or valid, as the caller promises.
-    let (Some(monitor), Some(counters)) = (unsafe { monitor.as_mut() }, unsafe { counters.as_ref() }) else {
+    let (Some(monitor), Some(counters)) =
+        (unsafe { monitor.as_mut() }, unsafe { counters.as_ref() })
+    else {
         return OBS_DROP_CAUSE_NONE;
     };
     match monitor.sample(&DropCounters::from(counters)) {
