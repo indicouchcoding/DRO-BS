@@ -1,0 +1,48 @@
+/* ------------------------------------------------------------------------- *
+ * DROBS: the default look of DROBS. Orange from the DRO-BS emblem on the
+ * emblem's near-black. It only changes Yami's color variables and adds no
+ * style rules, so it costs no more to draw than Yami itself, which matters
+ * on the older PCs DROBS is built for.
+ * ------------------------------------------------------------------------- */
+
+@OBSThemeMeta {
+    name: 'DROBS';
+    id: 'io.github.indicouchcoding.DROBS';
+    extends: 'com.obsproject.Yami';
+    author: 'DRO-BS';
+    dark: 'true';
+}
+
+@OBSThemeVars {
+    /* Neutral greys, from the emblem's black tile. */
+    --grey1: #5E5E5E;
+    --grey2: #4D4D4D;
+    --grey3: #3D3D3D;
+    --grey4: #303030;
+    --grey5: #262626;
+    --grey6: #1E1E1E;
+    --grey7: #161616;
+    --grey8: #0E0E0E;
+
+    /* The emblem's orange. White text stays readable on --primary. */
+    --orange1: #FF9A52;
+    --orange2: #F2741F;
+    --orange3: #C9520C;
+    --orange4: #A2420A;
+    --orange5: #7A3108;
+
+    /* Yami draws links and progress bars in blue directly. */
+    --blue1: var(--orange1);
+    --blue2: var(--orange2);
+    --blue3: var(--orange3);
+    --blue4: var(--orange4);
+    --blue5: var(--orange5);
+
+    --primary: var(--orange3);
+    --primary_light: var(--orange2);
+    --primary_lighter: var(--orange1);
+    --primary_dark: var(--orange4);
+    --primary_darker: var(--orange5);
+
+    --bg_preview: #0A0A0A;
+}

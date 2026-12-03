@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DRO-BS: streaming and recording for older PCs</title>
+<meta name="description" content="DRO-BS is a free, lightweight streaming and recording app for Windows, built to run well on older PCs. Based on OBS Studio.">
+<meta property="og:title" content="DRO-BS">
+<meta property="og:description" content="Free, lightweight streaming and recording for Windows, built for older PCs first.">
+<meta property="og:image" content="drobs-social.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" type="image/png" href="favicon.png">
+<style>
+  :root {
+    --bg: #0b0b0d;
+    --panel: #151518;
+    --line: #26262b;
+    --text: #f2f2f2;
+    --muted: #a6a6ad;
+    --orange: #f2741f;
+    --orange-deep: #c9520c;
+  }
+  * { box-sizing: border-box; }
+  html { background: var(--bg); }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 17px/1.55 "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+  }
+  a { color: var(--orange); }
+  .wrap { max-width: 960px; margin: 0 auto; padding: 0 16px; }
+  header { text-align: center; padding: 40px 0 24px; }
+  header img {
+    width: min(380px, 86vw);
+    height: auto;
+    display: block;
+    margin: 0 auto;
+    /* Fade the picture's own black into the page's. */
+    -webkit-mask-image: linear-gradient(to right, transparent, #000 6%, #000 94%, transparent), linear-gradient(to bottom, transparent, #000 6%, #000 94%, transparent);
+    -webkit-mask-composite: source-in;
+    mask-image: linear-gradient(to right, transparent, #000 6%, #000 94%, transparent), linear-gradient(to bottom, transparent, #000 6%, #000 94%, transparent);
+    mask-composite: intersect;
+  }
+  h1 {
+    font-size: clamp(26px, 4.5vw, 38px);
+    line-height: 1.2;
+    margin: 8px auto 12px;
+    max-width: 18em;
+  }
+  .lead { color: var(--muted); max-width: 36em; margin: 0 auto 28px; }
+  .cta { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
+  .btn {
+    display: inline-block;
+    padding: 13px 22px;
+    border-radius: 8px;
+    font-weight: 600;
+    text-decoration: none;
+    border: 2px solid var(--orange);
+  }
+  .btn-main { background: var(--orange-deep); border-color: var(--orange-deep); color: #fff; }
+  .btn-main:hover, .btn-main:focus-visible { background: var(--orange); border-color: var(--orange); }
+  .btn-alt { color: var(--text); border-color: var(--line); }
+  .btn-alt:hover, .btn-alt:focus-visible { border-color: var(--orange); }
+  .small { color: var(--muted); font-size: 14px; margin-top: 14px; }
+  section.wrap { padding-top: 40px; padding-bottom: 40px; border-top: 1px solid var(--line); }
+  h2 { font-size: 24px; margin: 0 0 20px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; }
+  .card h3 { font-size: 17px; margin: 0 0 6px; }
+  .card h3::before {
+    content: "";
+    display: inline-block;
+    width: 8px; height: 8px;
+    border-radius: 50%;
+    background: var(--orange);
+    margin-right: 10px;
+    vertical-align: middle;
+  }
+  .card p { margin: 0; color: var(--muted); font-size: 15px; }
+  ol { padding-left: 22px; margin: 0; }
+  ol li { margin-bottom: 10px; }
+  code { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 1px 5px; font-size: 0.9em; }
+  footer.wrap { padding-top: 28px; padding-bottom: 40px; }
+  footer { border-top: 1px solid var(--line); padding: 28px 0 40px; color: var(--muted); font-size: 14px; }
+  footer p { margin: 0 0 8px; }
+</style>
+</head>
+<body>
+<header class="wrap">
+  <img src="drobs-logo.jpg" width="464" height="400" alt="DRO-BS: Live, Capture, Stream, Build">
+  <h1>Stream and record on the PC you already have.</h1>
+  <p class="lead">DRO-BS is a free streaming and recording app for Windows, built to run well on older PCs first. It keeps everything you know from OBS Studio (scenes, sources, plugins) and trims what slows a modest machine down.</p>
+  <div class="cta">
+    <a class="btn btn-main" href="https://github.com/indicouchcoding/DRO-BS/releases/latest">Download for Windows</a>
+    <a class="btn btn-alt" href="https://github.com/indicouchcoding/DRO-BS">Source code</a>
+  </div>
+  <p class="small">Windows 10 and 11, 64-bit. Free and open source (GPL-2.0).</p>
+</header>
+
+<main>
+  <section class="wrap" aria-labelledby="why">
+    <h2 id="why">Built for older hardware</h2>
+    <div class="grid">
+      <div class="card"><h3>Set up for your PC</h3><p>On first start DRO-BS looks at your processor, memory and graphics card and suggests a resolution, frame rate, encoder and bitrate your PC can hold. One click applies them.</p></div>
+      <div class="card"><h3>Low-Spec Mode</h3><p>Turns off the preview, slows the volume meters and drops UI animations, so more of your PC goes to the stream.</p></div>
+      <div class="card"><h3>Games don't starve it</h3><p>DRO-BS asks Windows for high GPU priority, so clicking into a game doesn't overload the encoder.</p></div>
+      <div class="card"><h3>Starts faster</h3><p>Image sources load in the background and the theme builds the window in a fraction of the time, so DRO-BS opens sooner.</p></div>
+      <div class="card"><h3>Tells you why frames drop</h3><p>If the stream starts dropping frames, the status bar says whether it's your PC, the encoder or the network, and how to fix it.</p></div>
+      <div class="card"><h3>Brings your OBS setup</h3><p>Your OBS scenes and settings are imported on first start. Your OBS install isn't touched, and both can live side by side.</p></div>
+    </div>
+  </section>
+
+  <section class="wrap" aria-labelledby="install">
+    <h2 id="install">Install</h2>
+    <ol>
+      <li>Download <code>DROBS-&lt;version&gt;-windows-x64-setup.msi</code> from the <a href="https://github.com/indicouchcoding/DRO-BS/releases/latest">latest release</a> and run it. Prefer no installer? Take the portable <code>.zip</code> instead.</li>
+      <li>If Windows says "Windows protected your PC", click <strong>More info</strong>, then <strong>Run anyway</strong>. DRO-BS isn't code-signed yet.</li>
+      <li>Start DRO-BS from the Start menu or desktop. It keeps itself up to date with signed updates.</li>
+    </ol>
+  </section>
+</main>
+
+<footer class="wrap">
+  <p>DRO-BS is built on <a href="https://github.com/obs-rust/obs-studio">obs-studio-rust</a>, the Rust rewrite of <a href="https://obsproject.com">OBS Studio</a>. It is not made or endorsed by the OBS Project.</p>
+  <p><a href="https://github.com/indicouchcoding/DRO-BS/issues">Report a problem</a> · <a href="https://github.com/indicouchcoding/DRO-BS/blob/master/COPYING">License (GPL-2.0)</a></p>
+</footer>
+</body>
+</html>

@@ -7,7 +7,7 @@ BEGIN
   BEGIN
     BLOCK "040904B0"
     BEGIN
-      VALUE "CompanyName", "OBS"
+      VALUE "CompanyName", "DROBS"
       VALUE "FileDescription", "${OBS_RC_PRODUCT_NAME}"
       VALUE "FileVersion", "${OBS_RC_PRODUCT_VERSION}"
       VALUE "InternalName", "obs"
