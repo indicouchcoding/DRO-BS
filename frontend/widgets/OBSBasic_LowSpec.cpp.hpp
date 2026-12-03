@@ -103,9 +103,9 @@ void OBSBasic::ShowOptimizeForThisPC()
 	const RecommendedSettings settings = RecommendSettings(pc);
 	const bool active = Active();
 
-	QString text = QTStr("DROBS.Optimize.Text")
-			       .arg(DescribeHardware(pc).toHtmlEscaped(),
-				    DescribeRecommendation(settings).toHtmlEscaped());
+	QString text =
+		QTStr("DROBS.Optimize.Text")
+			.arg(DescribeHardware(pc).toHtmlEscaped(), DescribeRecommendation(settings).toHtmlEscaped());
 	if (active) {
 		text += "<p><b>" + QTStr("DROBS.Optimize.Active").toHtmlEscaped() + "</b></p>";
 	}
