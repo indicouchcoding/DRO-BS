@@ -12,6 +12,12 @@
 #define LINUX_WHATSNEW_URL "https://github.com/obs-rust/obs-studio/releases/latest/download/whatsnew.json"
 #endif
 
+/* The key that signs the update and What's New metadata (DROBS sets its own in
+ * frontend/cmake/os-windows.cmake). */
+#ifndef UPDATE_PUBLIC_KEY_FILE
+#define UPDATE_PUBLIC_KEY_FILE "OBSPublicRSAKey.pem"
+#endif
+
 /* macOS and Windows set WHATSNEW_URL to their macro above in
  * obs_frontend_platform_whatsnew() (frontend/cmake/os-<os>.cmake). */
 #ifndef WHATSNEW_URL
@@ -148,7 +154,7 @@ static void LoadPublicKey(std::string &pubkey)
 {
 	std::string pemFilePath;
 
-	if (!GetDataFilePath("OBSPublicRSAKey.pem", pemFilePath)) {
+	if (!GetDataFilePath(UPDATE_PUBLIC_KEY_FILE, pemFilePath)) {
 		throw std::string("Could not find OBS public key file!");
 	}
 	if (!QuickReadFile(pemFilePath.c_str(), pubkey)) {
@@ -306,5 +312,6 @@ try {
 #undef WIN_WHATSNEW_URL
 #undef LINUX_WHATSNEW_URL
 #undef WHATSNEW_URL
+#undef UPDATE_PUBLIC_KEY_FILE
 #undef HASH_READ_BUF_SIZE
 #undef BLAKE2_HASH_LENGTH

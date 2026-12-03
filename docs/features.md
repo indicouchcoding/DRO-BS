@@ -510,6 +510,18 @@ not get a line.
   is hidden); clicking it explains the fix and offers Low-Spec Mode or
   Optimize for This PC. *All*, DROBS. PR
   [indicouchcoding/DRO-BS#14](https://github.com/indicouchcoding/DRO-BS/pull/14).
+- **Installer, releases and updates.** DROBS is published as GitHub
+  releases with an MSI installer (Start menu and desktop shortcuts) and a
+  portable ZIP. Release builds check DROBS's own signed update feed when
+  they start and install a newer release with one click; they never offer
+  obs-rust or OBS Studio. Test builds never update. *Windows*, DROBS. PR
+  [indicouchcoding/DRO-BS#13](https://github.com/indicouchcoding/DRO-BS/pull/13).
+- **First-run setup for your PC.** On a PC with no OBS settings to import,
+  the first launch shows what DROBS detected (processor, memory, graphics)
+  and the settings it suggests (resolution, FPS, encoder, bitrate, low-spec
+  mode). One click applies them; the full Auto-Configuration Wizard and
+  "Not now" are the other choices. *All*, DROBS. PR
+  [indicouchcoding/DRO-BS#13](https://github.com/indicouchcoding/DRO-BS/pull/13).
 - **DRO-BS logo.** The app icon, window icon, installer icon and README
   carry the DRO-BS logo. *All*, DROBS. PR
   [indicouchcoding/DRO-BS#12](https://github.com/indicouchcoding/DRO-BS/pull/12).

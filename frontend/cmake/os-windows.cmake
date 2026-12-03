@@ -54,6 +54,25 @@ macro(obs_frontend_platform_sources)
   # The updater installs certified obs-rust releases (AutoUpdateThread.cpp.hpp);
   # upstream's updater.exe in updater/ only speaks obsproject.com's CDN, so it
   # is not built (#1736).
+  #
+  # DROBS points it at its own GitHub releases (drobs-v<version> tags) and its
+  # own RSA key (frontend/data/DROBSPublicRSAKey.pem), so it never offers
+  # obs-rust. Only release builds (DROBS_UPDATES=1 at configure time, set by
+  # drobs-windows.yaml's release run) check for updates; test builds never do.
+  target_compile_definitions(
+    obs-studio
+    PRIVATE
+      WIN_UPDATE_FEED_URL="https://github.com/indicouchcoding/dro-bs/releases/latest/download/"
+      WIN_RELEASE_DOWNLOAD_URL="https://github.com/indicouchcoding/dro-bs/releases/download/"
+      WIN_RELEASE_TAG_PREFIX="drobs-v"
+      WIN_UPDATE_PRODUCT="DROBS"
+      WIN_WHATSNEW_URL="https://github.com/indicouchcoding/dro-bs/releases/latest/download/whatsnew.json"
+      UPDATE_PUBLIC_KEY_FILE="DROBSPublicRSAKey.pem"
+  )
+  if("$ENV{DROBS_UPDATES}" STREQUAL "1")
+    message(STATUS "DROBS: release build, update checks on")
+    target_compile_definitions(obs-studio PRIVATE DROBS_UPDATES=1)
+  endif()
 
   set_property(TARGET obs-studio APPEND PROPERTY AUTORCC_OPTIONS --format-version 1)
 

@@ -20,6 +20,14 @@
 #define WIN_RELEASE_DOWNLOAD_URL "https://github.com/obs-rust/obs-studio/releases/download/"
 #endif
 
+#ifndef WIN_RELEASE_TAG_PREFIX
+#define WIN_RELEASE_TAG_PREFIX "obs-studio-rust-v"
+#endif
+
+#ifndef WIN_UPDATE_PRODUCT
+#define WIN_UPDATE_PRODUCT "OBS-Studio-Rust"
+#endif
+
 #ifndef WIN_DEFAULT_BRANCH
 #define WIN_DEFAULT_BRANCH "stable"
 #endif
@@ -81,7 +89,7 @@ static void ParseObsRustManifest(const string &text, ObsRustRelease &out)
 	out.sha256 = zip.at("sha256").get<string>();
 	out.size = zip.at("size").get<uint64_t>();
 
-	if (!ObsRustVersionIsValid(out.version) || out.tag != "obs-studio-rust-v" + out.version) {
+	if (!ObsRustVersionIsValid(out.version) || out.tag != WIN_RELEASE_TAG_PREFIX + out.version) {
 		throw strprintf("Invalid version in update manifest: %s (%s)", out.version.c_str(), out.tag.c_str());
 	}
 	string prefix = WIN_RELEASE_DOWNLOAD_URL + out.tag + "/";
@@ -177,7 +185,7 @@ try {
 
 	const string current = CurrentObsRustVersion();
 	if (!ObsRustVersionIsValid(current)) {
-		throw string("Not an OBS-Studio-Rust build; no update feed");
+		throw string("Not a " WIN_UPDATE_PRODUCT " release build; no update feed");
 	}
 
 	/* ----------------------------------- *
@@ -366,7 +374,8 @@ try {
 		"  Remove-Item -LiteralPath $zip -Force\n"
 		"} catch {\n"
 		"  Add-Type -AssemblyName PresentationFramework\n"
-		"  [System.Windows.MessageBox]::Show(\"OBS-Studio-Rust update failed: $_\", 'OBS-Studio-Rust') | Out-Null\n"
+		"  [System.Windows.MessageBox]::Show(\"" WIN_UPDATE_PRODUCT " update failed: $_\", '" WIN_UPDATE_PRODUCT
+		"') | Out-Null\n"
 		"}\n"
 		"$start = @{ FilePath = $exe; WorkingDirectory = (Split-Path -LiteralPath $exe) }\n"
 		"if ($restartArgs) { $start.ArgumentList = $restartArgs }\n"
@@ -407,3 +416,5 @@ try {
 #undef WIN_UPDATE_FEED_URL
 #undef WIN_RELEASE_DOWNLOAD_URL
 #undef WIN_DEFAULT_BRANCH
+#undef WIN_RELEASE_TAG_PREFIX
+#undef WIN_UPDATE_PRODUCT
