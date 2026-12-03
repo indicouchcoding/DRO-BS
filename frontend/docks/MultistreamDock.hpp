@@ -91,6 +91,8 @@ private:
 	void EditDestination(Destination *d);
 	void RemoveDestination();
 	bool ShowEditor(Destination &d, bool adding);
+	QString CheckEditor(const QString &server, const QString &key, uint64_t id) const;
+	void OnItemChanged(QTreeWidgetItem *item, int column);
 
 	void StartAll();
 	void StopAll(bool force);

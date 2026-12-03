@@ -45,6 +45,27 @@ QString ProblemText(int problem)
 	}
 }
 
+/* The line under the key: where to find it, and Kick's own Stream URL. */
+QString KeyHint(int platform)
+{
+	QString text;
+	if (const char *link = KeyLink(platform)) {
+		text = QTStr("DROBS.Multistream.KeyHint")
+			       .arg(QString("<a href=\"%1\">%2</a>")
+					    .arg(QString::fromUtf8(link),
+						 QString::fromUtf8(obs_multistream_platform_name(platform))));
+	}
+	if (platform == OBS_MULTISTREAM_KICK) {
+		text += " " + QTStr("DROBS.Multistream.KickHint");
+	}
+	return text;
+}
+
+QString DisplayName(const MultistreamDock::Destination &d)
+{
+	return d.name.isEmpty() ? QString::fromUtf8(obs_multistream_platform_name(d.platform)) : d.name;
+}
+
 std::string ProfileFile(OBSBasic *main)
 {
 	return (main->GetCurrentProfile().path / kFileName).u8string();
@@ -166,30 +187,7 @@ MultistreamDock::MultistreamDock(OBSBasic *main_) : QDockWidget(main_), main(mai
 		editButton->setEnabled(selected);
 		removeButton->setEnabled(selected);
 	});
-	connect(list, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem *item, int column) {
-		if (filling || column != 0) {
-			return;
-		}
-		Destination *d = Find(item->data(0, Qt::UserRole).toULongLong());
-		if (!d) {
-			return;
-		}
-		const bool enabled = item->checkState(0) == Qt::Checked;
-		if (enabled == d->enabled) {
-			return;
-		}
-		d->enabled = enabled;
-		Save();
-		if (!mainLive) {
-			d->state = enabled ? Destination::State::Waiting : Destination::State::Off;
-		} else if (enabled) {
-			Start(*d);
-		} else {
-			Stop(*d, false);
-		}
-		UpdateRow(*d);
-		UpdateFooter();
-	});
+	connect(list, &QTreeWidget::itemChanged, this, &MultistreamDock::OnItemChanged);
 
 	obs_frontend_add_event_callback(FrontendEvent, this);
 
@@ -200,6 +198,32 @@ MultistreamDock::MultistreamDock(OBSBasic *main_) : QDockWidget(main_), main(mai
 	if (mainLive) {
 		StartAll();
 	}
+}
+
+void MultistreamDock::OnItemChanged(QTreeWidgetItem *item, int column)
+{
+	if (filling || column != 0) {
+		return;
+	}
+	Destination *d = Find(item->data(0, Qt::UserRole).toULongLong());
+	if (!d) {
+		return;
+	}
+	const bool enabled = item->checkState(0) == Qt::Checked;
+	if (enabled == d->enabled) {
+		return;
+	}
+	d->enabled = enabled;
+	Save();
+	if (!mainLive) {
+		d->state = enabled ? Destination::State::Waiting : Destination::State::Off;
+	} else if (enabled) {
+		Start(*d);
+	} else {
+		Stop(*d, false);
+	}
+	UpdateRow(*d);
+	UpdateFooter();
 }
 
 MultistreamDock::~MultistreamDock()
@@ -218,9 +242,6 @@ void MultistreamDock::FrontendEvent(enum obs_frontend_event event, void *param)
 		dock->StartAll();
 		break;
 	case OBS_FRONTEND_EVENT_STREAMING_STOPPING:
-		dock->mainLive = false;
-		dock->StopAll(false);
-		break;
 	case OBS_FRONTEND_EVENT_STREAMING_STOPPED:
 		dock->mainLive = false;
 		dock->StopAll(false);
@@ -555,8 +576,7 @@ void MultistreamDock::RemoveDestination()
 	if (!d) {
 		return;
 	}
-	const QString name = d->name.isEmpty() ? QString::fromUtf8(obs_multistream_platform_name(d->platform))
-					       : d->name;
+	const QString name = DisplayName(*d);
 	if (QMessageBox::question(this, QTStr("DROBS.Multistream.Remove.Title"),
 				  QTStr("DROBS.Multistream.Remove.Text").arg(name)) != QMessageBox::Yes) {
 		return;
@@ -569,6 +589,33 @@ void MultistreamDock::RemoveDestination()
 			   destinations.end());
 	Save();
 	Fill();
+}
+
+QString MultistreamDock::CheckEditor(const QString &server, const QString &key, uint64_t id) const
+{
+	const QByteArray s = server.trimmed().toUtf8();
+	const QByteArray k = key.trimmed().toUtf8();
+
+	const QString problem = ProblemText(obs_multistream_check(s.constData(), k.constData()));
+	if (!problem.isEmpty()) {
+		return problem;
+	}
+
+	std::string mainServer;
+	std::string mainKey;
+	MainDestination(main, mainServer, mainKey);
+	if (obs_multistream_same(s.constData(), k.constData(), mainServer.c_str(), mainKey.c_str())) {
+		return QTStr("DROBS.Multistream.Problem.SameAsMain");
+	}
+
+	for (const auto &other : destinations) {
+		if (other->id != id &&
+		    obs_multistream_same(s.constData(), k.constData(), other->server.toUtf8().constData(),
+					 other->key.toUtf8().constData())) {
+			return QTStr("DROBS.Multistream.Problem.Duplicate").arg(DisplayName(*other));
+		}
+	}
+	return QString();
 }
 
 bool MultistreamDock::ShowEditor(Destination &d, bool adding)
@@ -619,18 +666,8 @@ bool MultistreamDock::ShowEditor(Destination &d, bool adding)
 	layout->addLayout(form);
 	layout->addWidget(box);
 
-	auto updateHint = [&]() {
-		const int p = platform->currentData().toInt();
-		QString text;
-		if (const char *link = KeyLink(p)) {
-			text = QTStr("DROBS.Multistream.KeyHint")
-				       .arg(QString("<a href=\"%1\">%2</a>")
-						    .arg(QString::fromUtf8(link),
-							 QString::fromUtf8(obs_multistream_platform_name(p))));
-		}
-		if (p == OBS_MULTISTREAM_KICK) {
-			text += " " + QTStr("DROBS.Multistream.KickHint");
-		}
+	auto updateHint = [platform, hint]() {
+		const QString text = KeyHint(platform->currentData().toInt());
 		hint->setText(text);
 		hint->setVisible(!text.isEmpty());
 	};
@@ -648,36 +685,7 @@ bool MultistreamDock::ShowEditor(Destination &d, bool adding)
 		[key](bool on) { key->setEchoMode(on ? QLineEdit::Normal : QLineEdit::Password); });
 	connect(box, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
 	connect(box, &QDialogButtonBox::accepted, &dialog, [&]() {
-		const QByteArray s = server->text().trimmed().toUtf8();
-		const QByteArray k = key->text().trimmed().toUtf8();
-
-		QString problem = ProblemText(obs_multistream_check(s.constData(), k.constData()));
-
-		if (problem.isEmpty()) {
-			std::string mainServer;
-			std::string mainKey;
-			MainDestination(main, mainServer, mainKey);
-			if (obs_multistream_same(s.constData(), k.constData(), mainServer.c_str(), mainKey.c_str())) {
-				problem = QTStr("DROBS.Multistream.Problem.SameAsMain");
-			}
-		}
-		for (const auto &other : destinations) {
-			if (!problem.isEmpty()) {
-				break;
-			}
-			if (other->id == d.id) {
-				continue;
-			}
-			if (obs_multistream_same(s.constData(), k.constData(), other->server.toUtf8().constData(),
-						 other->key.toUtf8().constData())) {
-				problem = QTStr("DROBS.Multistream.Problem.Duplicate")
-						  .arg(other->name.isEmpty()
-							       ? QString::fromUtf8(
-									 obs_multistream_platform_name(other->platform))
-							       : other->name);
-			}
-		}
-
+		const QString problem = CheckEditor(server->text(), key->text(), d.id);
 		if (!problem.isEmpty()) {
 			error->setText(problem);
 			error->setVisible(true);
