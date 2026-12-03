@@ -99,28 +99,28 @@ void OBSBasic::SetLowSpecMode(bool enable)
 
 void OBSBasic::ShowOptimizeForThisPC()
 {
-	const HardwareProfile profile = DetectHardwareProfile();
-	const RecommendedSettings settings = RecommendSettings(profile);
+	const HardwareProfile pc = DetectHardwareProfile();
+	const RecommendedSettings settings = RecommendSettings(pc);
 	const bool active = Active();
 
 	QString text = QTStr("DROBS.Optimize.Text")
-			       .arg(DescribeHardware(profile).toHtmlEscaped(),
+			       .arg(DescribeHardware(pc).toHtmlEscaped(),
 				    DescribeRecommendation(settings).toHtmlEscaped());
 	if (active) {
 		text += "<p><b>" + QTStr("DROBS.Optimize.Active").toHtmlEscaped() + "</b></p>";
 	}
 
-	QMessageBox box(this);
-	box.setWindowTitle(QTStr("DROBS.Optimize.Title"));
-	box.setTextFormat(Qt::RichText);
-	box.setText(text);
-	QPushButton *apply = box.addButton(QTStr("DROBS.Optimize.Apply"), QMessageBox::AcceptRole);
-	QPushButton *cancel = box.addButton(QMessageBox::Cancel);
+	QMessageBox optimizeBox(this);
+	optimizeBox.setWindowTitle(QTStr("DROBS.Optimize.Title"));
+	optimizeBox.setTextFormat(Qt::RichText);
+	optimizeBox.setText(text);
+	QPushButton *apply = optimizeBox.addButton(QTStr("DROBS.Optimize.Apply"), QMessageBox::AcceptRole);
+	QPushButton *cancel = optimizeBox.addButton(QMessageBox::Cancel);
 	apply->setEnabled(!active);
-	box.setDefaultButton(active ? cancel : apply);
-	box.exec();
+	optimizeBox.setDefaultButton(active ? cancel : apply);
+	optimizeBox.exec();
 
-	if (box.clickedButton() == apply && ApplyRecommendedSettings(settings)) {
+	if (optimizeBox.clickedButton() == apply && ApplyRecommendedSettings(settings)) {
 		ui->statusbar->showMessage(QTStr("DROBS.Optimize.Applied"), 5000);
 	}
 }
