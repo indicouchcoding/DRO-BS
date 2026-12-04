@@ -229,7 +229,7 @@ void ChatDock::OpenSocket()
 
 	auto login = [this]() {
 		/* A random reader number, as Twitch's own anonymous viewers use. */
-		const uint32_t number = 10000 + QRandomGenerator::global()->bounded(80000);
+		const uint32_t number = 10000u + QRandomGenerator::global()->bounded(80000u);
 		char *text = obs_chat_anonymous_login(channel.toUtf8().constData(), number);
 		if (text) {
 			socket->write(text);
