@@ -32,7 +32,7 @@ macro(obs_frontend_platform_sources)
 
   # The Rust build says so in its VERSIONINFO, with the full release version (#631).
   if(OBS_BRAND_RUST)
-    set(OBS_RC_PRODUCT_NAME "DROBS")
+    set(OBS_RC_PRODUCT_NAME "DRO-BS")
     set(OBS_RC_PRODUCT_VERSION "${OBS_RUST_VERSION}")
   else()
     set(OBS_RC_PRODUCT_NAME "OBS Studio")

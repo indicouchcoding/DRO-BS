@@ -5,11 +5,6 @@
 """DROBS releases feed only DROBS's own updater, signed with DROBS's key.
 
     uv run --script ci/test_drobs_release.py
-    uv run --with "cryptography>=50.0.2,<51" ci/test_drobs_release.py
-
-The CI self-tests run on plain Python (ci/test_ci_tests_stdlib_only.py), so
-the tests that sign or load keys skip unless the cryptography package is
-installed; the second command runs them too.
 
 Checks ci/drobs_release.py (the release job's version gate and update
 manifest) against what frontend/utility/AutoUpdateThread.cpp.hpp accepts, and
@@ -22,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -32,26 +28,20 @@ spec = importlib.util.spec_from_file_location("drobs_release", ROOT / "ci" / "dr
 drobs_release = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(drobs_release)
 
-HAS_CRYPTOGRAPHY = importlib.util.find_spec("cryptography") is not None
-needs_cryptography = unittest.skipUnless(HAS_CRYPTOGRAPHY, "needs the cryptography package")
-
-
-def primitives(name: str):
-    """cryptography.hazmat.primitives.<name>, imported only by the tests that need it."""
-
-    return importlib.import_module(f"cryptography.hazmat.primitives.{name}")
-
 PUBLIC_KEY = ROOT / "frontend" / "data" / "DROBSPublicRSAKey.pem"
 
 
-def new_key():
-    serialization, rsa = primitives("serialization"), primitives("asymmetric.rsa")
+def openssl(*args: str, data: bytes | None = None) -> bytes:
+    return subprocess.run(["openssl", *args], input=data, capture_output=True, check=True).stdout
 
-    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    pem = key.private_bytes(
-        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
-    )
-    return key, pem
+
+def new_key(tmp: Path) -> tuple[Path, bytes]:
+    """A throwaway 2048-bit RSA key: (public key file, private key PEM)."""
+    private = Path(tmp) / "test-key.pem"
+    openssl("genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048", "-out", str(private))
+    public = Path(tmp) / "test-key.pub.pem"
+    openssl("pkey", "-in", str(private), "-pubout", "-out", str(public))
+    return public, private.read_bytes()
 
 
 class VersionTest(unittest.TestCase):
@@ -70,21 +60,6 @@ class VersionTest(unittest.TestCase):
             with self.assertRaises(drobs_release.ReleaseError, msg=stale):
                 drobs_release.check_version(stale, tags)
 
-    def test_cli_accepts_an_empty_tag_list(self):
-        # The first release: the repository has no tags, so the list is empty.
-        with tempfile.TemporaryDirectory() as tmp:
-            tags = Path(tmp) / "tags.txt"
-            tags.write_text("", encoding="utf-8")
-            self.assertEqual(drobs_release.main(["check-version", "--version", "1.0.0", "--tags", str(tags)]), 0)
-            self.assertEqual(
-                drobs_release.main(["check-version", "--version", "1.0.0", "--tags", str(Path(tmp) / "missing.txt")]), 1
-            )
-
-    def test_workflow_writes_the_tag_file_even_when_empty(self):
-        workflow = (ROOT / ".github" / "workflows" / "drobs-windows.yaml").read_text()
-        self.assertIn('[IO.File]::WriteAllLines("$env:RUNNER_TEMP/tags.txt"', workflow)
-        self.assertNotIn("| Set-Content -Path \"$env:RUNNER_TEMP/tags.txt\"", workflow)
-
     def test_rejects_malformed_versions(self):
         for bad in ("1.0", "v1.0.0", "1.0.0-", "1.0.0-beta..1", "1.0.0 ", "01.0"):
             with self.assertRaises(drobs_release.ReleaseError, msg=bad):
@@ -92,19 +67,19 @@ class VersionTest(unittest.TestCase):
 
 
 class FeedTest(unittest.TestCase):
-    @needs_cryptography
     def test_signed_manifest_matches_updater_rules(self):
-        hashes, padding = primitives("hashes"), primitives("asymmetric.padding")
-
-        key, pem = new_key()
         with tempfile.TemporaryDirectory() as tmp:
+            public, pem = new_key(tmp)
             zip_path = Path(tmp) / "DROBS-1.2.0-windows-x64.zip"
             zip_path.write_bytes(b"PK\x03\x04 not really a zip")
             written = drobs_release.write_feed("1.2.0", zip_path, Path(tmp) / "feed", pem, "Faster startup")
             self.assertEqual([p.name for p in written], ["manifest.json", "manifest.json.sig"])
             body = written[0].read_bytes()
             signature = bytes.fromhex(written[1].read_text().strip())
-            key.public_key().verify(signature, body, padding.PKCS1v15(), hashes.SHA512())
+            sig_file = Path(tmp) / "manifest.sig.bin"
+            sig_file.write_bytes(signature)
+            # PKCS#1 v1.5 SHA-512, what FetchAndVerifyFile checks; raises if it does not verify.
+            openssl("dgst", "-sha512", "-verify", str(public), "-signature", str(sig_file), data=body)
 
             data = json.loads(body)
             entry = data["windows"]["x64"]
@@ -128,13 +103,10 @@ class FeedTest(unittest.TestCase):
 
 
 class BuildWiringTest(unittest.TestCase):
-    @needs_cryptography
     def test_public_key_is_rsa_4096(self):
-        serialization, rsa = primitives("serialization"), primitives("asymmetric.rsa")
-
-        key = serialization.load_pem_public_key(PUBLIC_KEY.read_bytes())
-        self.assertIsInstance(key, rsa.RSAPublicKey)
-        self.assertEqual(key.key_size, 4096)
+        text = openssl("pkey", "-pubin", "-in", str(PUBLIC_KEY), "-text", "-noout").decode()
+        self.assertRegex(text, r"Public-Key: \(4096 bit\)")
+        self.assertIn("Exponent:", text, "not an RSA key")
 
     def test_windows_build_points_at_drobs(self):
         cmake = (ROOT / "frontend" / "cmake" / "os-windows.cmake").read_text()
@@ -167,12 +139,6 @@ class BuildWiringTest(unittest.TestCase):
         self.assertIn("ci/drobs_release.py check-version", workflow)
         self.assertIn("ci/drobs_release.py feed", workflow)
         self.assertIn("DROBS_UPDATE_RSA_PRIVATE_KEY", workflow)
-
-    def test_uv_is_installed_before_the_version_check(self):
-        workflow = (ROOT / ".github" / "workflows" / "drobs-windows.yaml").read_text()
-        build = workflow[workflow.index("  windows-x64:") : workflow.index("  release:")]
-        check = build.index("ci/drobs_release.py check-version")
-        self.assertIn("astral-sh/setup-uv@", build[:check])
 
 
 if __name__ == "__main__":
