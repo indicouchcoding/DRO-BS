@@ -159,6 +159,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.command == "check-version":
+            if args.tags and not args.tags.is_file():
+                raise ReleaseError(f"{args.tags} does not exist; list the tags first (an empty file means none)")
             tags = args.tags.read_text(encoding="utf-8").splitlines() if args.tags else []
             check_version(args.version, tags)
             print(f"DROBS {args.version} is a new version")

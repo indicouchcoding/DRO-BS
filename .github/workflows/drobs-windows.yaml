@@ -66,13 +66,23 @@ jobs:
           save-cache-remote: ${{ github.ref == 'refs/heads/master' }}
           shims: true
 
+      # The build action installs uv later; the version check runs first.
+      - uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
+        if: inputs.release_version != ''
+        with:
+          save-cache: ${{ github.ref == 'refs/heads/master' }}
+
       - name: Check the release version 🏷️
         if: inputs.release_version != ''
         env:
           VERSION: ${{ inputs.release_version }}
         run: |
           if ( '${{ github.ref }}' -ne 'refs/heads/master' ) { throw 'Release from master only.' }
-          git ls-remote --tags origin | Set-Content -Path "$env:RUNNER_TEMP/tags.txt"
+          # A repository without tags prints nothing, so write the file
+          # explicitly rather than through a pipeline that may carry no lines.
+          $tags = @(git ls-remote --tags origin)
+          if ( $LASTEXITCODE -ne 0 ) { throw 'Could not list the existing tags.' }
+          [IO.File]::WriteAllLines("$env:RUNNER_TEMP/tags.txt", [string[]]$tags)
           uv run --script ci/drobs_release.py check-version --version "$env:VERSION" --tags "$env:RUNNER_TEMP/tags.txt"
           if ( $LASTEXITCODE -ne 0 ) { exit $LASTEXITCODE }
 
