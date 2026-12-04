@@ -11,6 +11,8 @@ constexpr quint16 kPlainPort = 6667;
 constexpr size_t kMaxLines = 250;
 constexpr int kMaxRetrySeconds = 60;
 constexpr int kEmoteSize = 22;
+/* No IRC line is this long; anything longer is not IRC. */
+constexpr qsizetype kMaxBufferBytes = qsizetype{64} * 1024;
 
 QString EmoteUrl(const QString &id)
 {
@@ -292,7 +294,7 @@ void ChatDock::OnReadyRead()
 		}
 	}
 	/* A runaway line is not IRC. */
-	if (buffer.size() > 64 * 1024) {
+	if (buffer.size() > kMaxBufferBytes) {
 		buffer.clear();
 	}
 }
