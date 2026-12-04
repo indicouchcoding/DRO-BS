@@ -1,7 +1,6 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["cryptography>=50.0.2,<51"]
 # ///
 """DROBS releases feed only DROBS's own updater, signed with DROBS's key.
 
@@ -18,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -31,15 +31,17 @@ spec.loader.exec_module(drobs_release)
 PUBLIC_KEY = ROOT / "frontend" / "data" / "DROBSPublicRSAKey.pem"
 
 
-def new_key():
-    from cryptography.hazmat.primitives import serialization
-    from cryptography.hazmat.primitives.asymmetric import rsa
+def openssl(*args: str, data: bytes | None = None) -> bytes:
+    return subprocess.run(["openssl", *args], input=data, capture_output=True, check=True).stdout
 
-    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    pem = key.private_bytes(
-        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
-    )
-    return key, pem
+
+def new_key(tmp: Path) -> tuple[Path, bytes]:
+    """A throwaway 2048-bit RSA key: (public key file, private key PEM)."""
+    private = Path(tmp) / "test-key.pem"
+    openssl("genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048", "-out", str(private))
+    public = Path(tmp) / "test-key.pub.pem"
+    openssl("pkey", "-in", str(private), "-pubout", "-out", str(public))
+    return public, private.read_bytes()
 
 
 class VersionTest(unittest.TestCase):
@@ -66,18 +68,18 @@ class VersionTest(unittest.TestCase):
 
 class FeedTest(unittest.TestCase):
     def test_signed_manifest_matches_updater_rules(self):
-        from cryptography.hazmat.primitives import hashes
-        from cryptography.hazmat.primitives.asymmetric import padding
-
-        key, pem = new_key()
         with tempfile.TemporaryDirectory() as tmp:
+            public, pem = new_key(tmp)
             zip_path = Path(tmp) / "DROBS-1.2.0-windows-x64.zip"
             zip_path.write_bytes(b"PK\x03\x04 not really a zip")
             written = drobs_release.write_feed("1.2.0", zip_path, Path(tmp) / "feed", pem, "Faster startup")
             self.assertEqual([p.name for p in written], ["manifest.json", "manifest.json.sig"])
             body = written[0].read_bytes()
             signature = bytes.fromhex(written[1].read_text().strip())
-            key.public_key().verify(signature, body, padding.PKCS1v15(), hashes.SHA512())
+            sig_file = Path(tmp) / "manifest.sig.bin"
+            sig_file.write_bytes(signature)
+            # PKCS#1 v1.5 SHA-512, what FetchAndVerifyFile checks; raises if it does not verify.
+            openssl("dgst", "-sha512", "-verify", str(public), "-signature", str(sig_file), data=body)
 
             data = json.loads(body)
             entry = data["windows"]["x64"]
@@ -102,12 +104,9 @@ class FeedTest(unittest.TestCase):
 
 class BuildWiringTest(unittest.TestCase):
     def test_public_key_is_rsa_4096(self):
-        from cryptography.hazmat.primitives import serialization
-        from cryptography.hazmat.primitives.asymmetric import rsa
-
-        key = serialization.load_pem_public_key(PUBLIC_KEY.read_bytes())
-        self.assertIsInstance(key, rsa.RSAPublicKey)
-        self.assertEqual(key.key_size, 4096)
+        text = openssl("pkey", "-pubin", "-in", str(PUBLIC_KEY), "-text", "-noout").decode()
+        self.assertRegex(text, r"Public-Key: \(4096 bit\)")
+        self.assertIn("Exponent:", text, "not an RSA key")
 
     def test_windows_build_points_at_drobs(self):
         cmake = (ROOT / "frontend" / "cmake" / "os-windows.cmake").read_text()

@@ -7,7 +7,7 @@
 # publishes as a separate -symbols.zip like the ZIP does (#627).
 
 if(CPACK_GENERATOR STREQUAL "WIX")
-  set(CPACK_PACKAGE_NAME "DROBS")
+  set(CPACK_PACKAGE_NAME "DRO-BS")
   # An MSI ProductVersion is numeric (major.minor.build); keep the leading
   # numeric part of the canonical OBS version.
   string(REGEX MATCH "^[0-9]+(\\.[0-9]+(\\.[0-9]+)?)?" _obs_msi_version "${CPACK_PACKAGE_VERSION}")

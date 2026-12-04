@@ -1,7 +1,6 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["cryptography>=50.0.2,<51"]
 # ///
 """Publish-side helpers for a DROBS release (drobs-windows.yaml's release job).
 
@@ -31,7 +30,9 @@ import argparse
 import hashlib
 import json
 import re
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 REPO = "https://github.com/indicouchcoding/dro-bs"
@@ -93,11 +94,19 @@ def check_version(version: str, tags: list[str]) -> None:
 
 
 def sign(key_pem: bytes, data: bytes) -> str:
-    from cryptography.hazmat.primitives import hashes, serialization
-    from cryptography.hazmat.primitives.asymmetric import padding
-
-    key = serialization.load_pem_private_key(key_pem, password=None)
-    return key.sign(data, padding.PKCS1v15(), hashes.SHA512()).hex()
+    """Hex RSA PKCS#1 v1.5 SHA-512 signature of data, made with the openssl CLI
+    (on every runner) so neither this script nor its tests need a Python
+    crypto package."""
+    with tempfile.TemporaryDirectory() as tmp:
+        key = Path(tmp) / "key.pem"
+        key.touch(mode=0o600)
+        key.write_bytes(key_pem)
+        result = subprocess.run(
+            ["openssl", "dgst", "-sha512", "-sign", str(key)], input=data, capture_output=True, check=False
+        )
+    if result.returncode != 0:
+        raise ReleaseError("openssl could not sign the manifest: " + result.stderr.decode(errors="replace").strip())
+    return result.stdout.hex()
 
 
 def manifest(version: str, zip_path: Path, notes: str) -> dict:
@@ -150,6 +159,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.command == "check-version":
+            if args.tags and not args.tags.is_file():
+                raise ReleaseError(f"{args.tags} does not exist; list the tags first (an empty file means none)")
             tags = args.tags.read_text(encoding="utf-8").splitlines() if args.tags else []
             check_version(args.version, tags)
             print(f"DROBS {args.version} is a new version")

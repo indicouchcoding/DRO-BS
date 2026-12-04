@@ -492,6 +492,14 @@ not get a line.
   before the log started (`Startup timing:`). *All* (process age: Windows),
   DROBS. PRs [indicouchcoding/DRO-BS#5](https://github.com/indicouchcoding/DRO-BS/pull/5),
   [indicouchcoding/DRO-BS#7](https://github.com/indicouchcoding/DRO-BS/pull/7).
+- **DRO-BS look and name.** New installs open in the DRO-BS theme (the
+  emblem's orange on near-black; colors only, so it draws as fast as Yami).
+  The window title, About box, English UI text, MSI installer, Start menu
+  shortcut, .exe details and release title spell the name DRO-BS; the
+  installer pages and the recording and paused tray icons carry the emblem;
+  `site/` holds the landing page, published to GitHub Pages. *Windows*
+  (theme and text: *All*), DROBS. PR
+  [indicouchcoding/DRO-BS#15](https://github.com/indicouchcoding/DRO-BS/pull/15).
 - **Low-spec mode.** View > Low-Spec Mode turns off the preview, repaints
   the volume meters at 20 fps instead of 60 and turns off UI animations, so
   more of an older PC goes to the stream. It is a per-PC setting and is
