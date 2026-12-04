@@ -525,7 +525,7 @@ not get a line.
   anonymously (no sign-in), keeps the last 250 lines, follows moderators'
   deletes, timeouts and clears, reconnects on its own and remembers the
   channel. *All*, DROBS. PR
-  [indicouchcoding/DRO-BS#18](https://github.com/indicouchcoding/DRO-BS/pull/18).
+  [indicouchcoding/DRO-BS#17](https://github.com/indicouchcoding/DRO-BS/pull/17).
 - **Installer, releases and updates.** DROBS is published as GitHub
   releases with an MSI installer (Start menu and desktop shortcuts) and a
   portable ZIP. Release builds check DROBS's own signed update feed when
