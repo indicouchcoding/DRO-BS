@@ -9,6 +9,8 @@
 
 /// The camera-busy warning (#3724): `frontend/utility/obs-camera-busy.h`.
 pub use obs_camera_busy::ffi as camera_busy;
+/// DROBS native chat: `frontend/utility/obs-chat.h`.
+pub use obs_chat::ffi as chat;
 /// The dock layout model (#5230); its header comes with the frontend adapter.
 pub use obs_dock_layout::ffi as dock_layout;
 /// The exit watchdog (#4065): `frontend/utility/obs-exit-watchdog.h`.
@@ -19,7 +21,5 @@ pub use obs_fallback_warning::ffi as fallback_warning;
 pub use obs_gpu_status::ffi as gpu_status;
 /// DROBS hardware tiers, encoder pick and drop warning: `frontend/utility/obs-hardware-profile.h`.
 pub use obs_hardware_profile::ffi as hardware_profile;
-/// DROBS native chat: `frontend/utility/obs-chat.h`.
-pub use obs_chat::ffi as chat;
 /// DROBS multi-streaming destinations: `frontend/utility/obs-multistream.h`.
 pub use obs_multistream::ffi as multistream;

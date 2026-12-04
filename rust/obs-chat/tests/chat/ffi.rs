@@ -4,11 +4,10 @@ use std::ffi::{CStr, CString, c_char};
 
 use obs_chat::ffi::{
     OBS_CHAT_EVENT_MESSAGE, OBS_CHAT_EVENT_RAID, OBS_CHAT_FIELD_COLOR, OBS_CHAT_FIELD_DISPLAY,
-    OBS_CHAT_FIELD_TEXT, OBS_CHAT_NUMBER_BITS, OBS_CHAT_NUMBER_COUNT,
-    OBS_CHAT_SEGMENT_EMOTE, OBS_CHAT_SEGMENT_TEXT, obs_chat_anonymous_login,
-    obs_chat_event_free, obs_chat_event_kind, obs_chat_event_number, obs_chat_event_segment,
-    obs_chat_event_segment_count, obs_chat_event_string, obs_chat_normalize_channel,
-    obs_chat_parse_twitch, obs_chat_string_free,
+    OBS_CHAT_FIELD_TEXT, OBS_CHAT_NUMBER_BITS, OBS_CHAT_NUMBER_COUNT, OBS_CHAT_SEGMENT_EMOTE,
+    OBS_CHAT_SEGMENT_TEXT, obs_chat_anonymous_login, obs_chat_event_free, obs_chat_event_kind,
+    obs_chat_event_number, obs_chat_event_segment, obs_chat_event_segment_count,
+    obs_chat_event_string, obs_chat_normalize_channel, obs_chat_parse_twitch, obs_chat_string_free,
 };
 
 fn s(p: *const c_char) -> String {

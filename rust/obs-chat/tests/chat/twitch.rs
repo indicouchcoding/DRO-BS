@@ -21,7 +21,11 @@ fn a_chat_message() {
     assert_eq!(e.badges, vec!["moderator", "subscriber"]);
     assert_eq!(e.bits, 100);
     assert!(!e.action);
-    let emotes: Vec<_> = e.emotes.iter().map(|m| (m.id.as_str(), m.start, m.end)).collect();
+    let emotes: Vec<_> = e
+        .emotes
+        .iter()
+        .map(|m| (m.id.as_str(), m.start, m.end))
+        .collect();
     assert_eq!(emotes, vec![("25", 0, 4), ("1902", 6, 10), ("25", 12, 16)]);
 }
 
@@ -43,9 +47,7 @@ fn me_actions() {
 
 #[test]
 fn splits_text_and_emotes_by_code_point() {
-    let e = parse_twitch(
-        "@emotes=25:2-6 :a!a@a PRIVMSG #c :\u{1F600} Kappa \u{e9}!",
-    );
+    let e = parse_twitch("@emotes=25:2-6 :a!a@a PRIVMSG #c :\u{1F600} Kappa \u{e9}!");
     assert_eq!(
         segments(&e.text, &e.emotes),
         vec![
@@ -158,9 +160,8 @@ fn moderation() {
     let e = parse_twitch(":tmi.twitch.tv CLEARCHAT #c");
     assert_eq!(e.kind, EventKind::ClearAll);
 
-    let e = parse_twitch(
-        "@login=ronni;target-msg-id=abc-123 :tmi.twitch.tv CLEARMSG #c :bad words",
-    );
+    let e =
+        parse_twitch("@login=ronni;target-msg-id=abc-123 :tmi.twitch.tv CLEARMSG #c :bad words");
     assert_eq!(e.kind, EventKind::Delete);
     assert_eq!(e.id, "abc-123");
 }
@@ -171,14 +172,22 @@ fn keep_alive_and_connection() {
     assert_eq!(e.kind, EventKind::Ping);
     assert_eq!(e.text, "tmi.twitch.tv");
 
-    assert_eq!(parse_twitch(":tmi.twitch.tv RECONNECT").kind, EventKind::Reconnect);
+    assert_eq!(
+        parse_twitch(":tmi.twitch.tv RECONNECT").kind,
+        EventKind::Reconnect
+    );
     assert_eq!(
         parse_twitch(":justinfan1!justinfan1@justinfan1.tmi.twitch.tv JOIN #c").kind,
         EventKind::Joined
     );
-    let e = parse_twitch("@msg-id=msg_channel_suspended :tmi.twitch.tv NOTICE #c :This channel does not exist or has been suspended.");
+    let e = parse_twitch(
+        "@msg-id=msg_channel_suspended :tmi.twitch.tv NOTICE #c :This channel does not exist or has been suspended.",
+    );
     assert_eq!(e.kind, EventKind::Notice);
     assert_eq!(e.text, "This channel does not exist or has been suspended.");
-    assert_eq!(parse_twitch(":tmi.twitch.tv 372 x :-").kind, EventKind::Other);
+    assert_eq!(
+        parse_twitch(":tmi.twitch.tv 372 x :-").kind,
+        EventKind::Other
+    );
     assert_eq!(parse_twitch("").kind, EventKind::Other);
 }

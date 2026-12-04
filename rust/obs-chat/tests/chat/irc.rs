@@ -42,7 +42,10 @@ fn rejects_empty_and_tag_only_lines() {
 
 #[test]
 fn unescapes_tag_values() {
-    assert_eq!(unescape_tag(r"ronni\shas\ssubscribed!"), "ronni has subscribed!");
+    assert_eq!(
+        unescape_tag(r"ronni\shas\ssubscribed!"),
+        "ronni has subscribed!"
+    );
     assert_eq!(unescape_tag(r"a\:b\\c\rd\ne"), "a;b\\c\rd\ne");
     assert_eq!(unescape_tag(r"trailing\"), "trailing");
     assert_eq!(unescape_tag(r"\x"), "x");
