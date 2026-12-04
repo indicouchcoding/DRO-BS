@@ -39,12 +39,12 @@ const SOFTWARE_CAUSE_KEYS: [&str; 3] = [
 ];
 
 const SOFTWARE_CAUSES: [&str; 3] = [
-    "OBS runs in a sandbox or container (Flatpak, AppImage, a Nix FHS wrapper) \
+    "DRO-BS runs in a sandbox or container (Flatpak, AppImage, a Nix FHS wrapper) \
      that is missing the vendor's EGL/GLX libraries or the egl-wayland \
      external platform config (__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS).",
     "The GPU driver is missing, or its user-space libraries do not match the \
      loaded kernel driver.",
-    "The /dev/dri render node is missing or not accessible to OBS \
+    "The /dev/dri render node is missing or not accessible to DRO-BS \
      (log: \"Unable to open DRM render node.\").",
 ];
 
@@ -58,7 +58,7 @@ impl Report {
             None => {
                 (summary_key, summary_args) =
                     ("Basic.StatusBar.GpuStatus.Summary.InitFailed", vec![]);
-                "Graphics initialization failed, so OBS cannot render video. \
+                "Graphics initialization failed, so DRO-BS cannot render video. \
                  Check the log for the graphics error."
                     .to_owned()
             }
@@ -101,7 +101,7 @@ impl Report {
                         vec![gpu.clone(), a.to_owned()],
                     );
                     format!(
-                        "Your GPU ({gpu}) was detected, but OBS is not using its driver. \
+                        "Your GPU ({gpu}) was detected, but DRO-BS is not using its driver. \
                          Rendering on the CPU ({a}); expect choppy video."
                     )
                 }
@@ -116,7 +116,7 @@ impl Report {
                         vec![a.to_owned()],
                     );
                     format!(
-                        "No GPU was detected and OBS is rendering on the CPU ({a}); \
+                        "No GPU was detected and DRO-BS is rendering on the CPU ({a}); \
                          expect choppy video."
                     )
                 }

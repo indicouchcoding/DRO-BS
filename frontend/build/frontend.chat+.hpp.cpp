@@ -1,0 +1,5 @@
+/* Unity group (BUILD.md): DROBS native chat (cpp). */
+
+#include "frontend/build/frontend-chat.pch.hpp"
+
+#include "frontend/docks/ChatDock.cpp.hpp"

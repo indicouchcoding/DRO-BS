@@ -536,7 +536,10 @@ function(_bundle_dependencies target)
 
     list(APPEND plugin_stems ${plugin_stem})
 
-    if(plugin MATCHES "(.+d)\\.dll$" AND CMAKE_MATCH_COUNT EQUAL 1 AND NOT CMAKE_MATCH_1 IN_LIST debug_dll_exceptions)
+    # Compare the file name, not the path: a release plugin whose name ends
+    # in "d" (qschannelbackend.dll) must not be taken for a debug build.
+    cmake_path(GET plugin STEM plugin_file_stem)
+    if(plugin_file_stem MATCHES "d$" AND NOT plugin_file_stem IN_LIST debug_dll_exceptions)
       list(APPEND plugin_${plugin_stem}_debug ${plugin})
     else()
       list(APPEND plugin_${plugin_stem} ${plugin})
