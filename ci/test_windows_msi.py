@@ -142,6 +142,25 @@ class BrowserSourceFeature(unittest.TestCase):
         self.assertLess(config.index("include(CPack)"), config.index("cpack_add_component"))
         self.assertIn("set(CPACK_WIX_UI_REF WixUI_FeatureTree)", wix)
 
+    def test_msi_packs_every_feature(self):
+        # CPack records the component list when include(CPack) runs, in
+        # defaults.cmake, before any plugin installs: the MSI got only
+        # Runtime and no browser source at all. The WIX config names both.
+        if not shutil.which("cmake"):
+            self.skipTest("cmake is unavailable")
+        wix = ROOT / "cmake/windows/cpack-wix-generator.cmake"
+        with tempfile.TemporaryDirectory() as directory:
+            probe = Path(directory) / "probe.cmake"
+            probe.write_text(
+                'set(CPACK_GENERATOR WIX)\nset(CPACK_PACKAGE_VERSION "33.0.0")\n'
+                f'set(CPACK_COMPONENTS_ALL Runtime)\ninclude("{wix.as_posix()}")\n'
+                'message(NOTICE "${CPACK_COMPONENTS_ALL}")\n'
+            )
+            done = subprocess.run(
+                ["cmake", "-P", str(probe)], check=True, capture_output=True, text=True
+            )
+        self.assertEqual(done.stderr.strip().split(";"), ["Runtime", "BrowserSource"])
+
 
 class Signature(unittest.TestCase):
     def test_probe_returns_signature_status(self):

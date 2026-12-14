@@ -14,5 +14,8 @@ if(CPACK_GENERATOR STREQUAL "WIX")
   set(CPACK_PACKAGE_VERSION "${_obs_msi_version}")
   # The feature tree lets the browser source be left out (cpackconfig.cmake).
   set(CPACK_WIX_UI_REF WixUI_FeatureTree)
+  # CPack lists the components when include(CPack) runs, in defaults.cmake,
+  # before any plugin is installed: name every feature the MSI must carry.
+  set(CPACK_COMPONENTS_ALL Runtime BrowserSource)
   set(CPACK_PRE_BUILD_SCRIPTS "${CMAKE_CURRENT_LIST_DIR}/cpack-wix-strip-pdb.cmake")
 endif()
