@@ -661,6 +661,12 @@ not get a line.
   DRO-BS's own interface keep every language. Builds can ship more packs
   with `-DOBS_CEF_LOCALES=de;fr` or all of them with `ALL`. *Windows*,
   DROBS.
+- **Browser source is optional in the installer.** The MSI's feature list
+  lets "Browser Source and browser docks" (about 310 MB) be left out on a
+  PC that never uses web overlays, alerts or chat docks. DRO-BS starts and
+  streams without it; scenes keep their browser sources, and updates do not
+  put it back. Running the installer again (Change) adds it. *Windows*,
+  DROBS.
 - **Low-spec mode.** View > Low-Spec Mode turns off the preview, repaints
   the volume meters at 20 fps instead of 60 and turns off UI animations, so
   more of an older PC goes to the stream. It is a per-PC setting and is

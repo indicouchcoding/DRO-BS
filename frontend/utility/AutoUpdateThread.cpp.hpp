@@ -368,6 +368,9 @@ try {
 		"  Expand-Archive -LiteralPath $zip -DestinationPath $tmp\n"
 		"  if (-not (Test-Path -LiteralPath (Join-Path $tmp 'bin\\64bit\\obs64.exe'))) {\n"
 		"    throw 'The update has no bin\\64bit\\obs64.exe.' }\n"
+		/* DROBS: the installer can leave the browser source out; keep it out. */
+		"  if (-not (Test-Path -LiteralPath (Join-Path $dest 'core\\obs-browser'))) {\n"
+		"    Remove-Item -LiteralPath (Join-Path $tmp 'core\\obs-browser') -Recurse -Force -ErrorAction SilentlyContinue }\n"
 		"  robocopy $tmp $dest /E /R:5 /W:2 /NFL /NDL /NJH /NJS | Out-Null\n"
 		"  if ($LASTEXITCODE -ge 8) { throw \"Copying the update failed (robocopy $LASTEXITCODE).\" }\n"
 		"  Remove-Item -LiteralPath $tmp -Recurse -Force\n"
