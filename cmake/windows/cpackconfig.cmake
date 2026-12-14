@@ -47,3 +47,17 @@ set(CMAKE_INSTALL_SYSTEM_RUNTIME_COMPONENT Runtime)
 include(InstallRequiredSystemLibraries)
 
 include(CPack)
+
+# DROBS: the MSI's feature list. The portable ZIP still holds every component.
+cpack_add_component(
+  Runtime
+  DISPLAY_NAME "DRO-BS"
+  DESCRIPTION "The app, its encoders, capture sources and filters."
+  REQUIRED
+)
+cpack_add_component(
+  BrowserSource
+  DISPLAY_NAME "Browser Source and browser docks"
+  DESCRIPTION
+    "Web overlays and alerts (Browser Source) and browser docks such as stream chat. About 310 MB. DRO-BS works without it, and scenes keep their browser sources for when it is installed."
+)

@@ -132,6 +132,18 @@ class BuildWiringTest(unittest.TestCase):
         self.assertIn("out.tag != WIN_RELEASE_TAG_PREFIX + out.version", source)
         self.assertNotIn('"obs-studio-rust-v" + out.version', source)
 
+    def test_update_keeps_a_left_out_browser_source_out(self):
+        # The installer lets a user leave the browser source out; the update
+        # copies the whole release ZIP, so it must drop the browser source
+        # when the install has none, before copying.
+        source = (ROOT / "frontend" / "utility" / "AutoUpdateThread.cpp.hpp").read_text()
+        guard = source.index("core\\\\obs-browser")
+        self.assertLess(source.index("Expand-Archive"), guard)
+        self.assertLess(guard, source.index("robocopy $tmp $dest"))
+        line = source[source.rfind("\n", 0, guard) : source.index("\n", guard)]
+        self.assertIn("Test-Path", line)
+        self.assertIn("$dest", line)
+
     def test_release_job_builds_with_updates_on(self):
         workflow = (ROOT / ".github" / "workflows" / "drobs-windows.yaml").read_text()
         self.assertIn("DROBS_UPDATES:", workflow)
