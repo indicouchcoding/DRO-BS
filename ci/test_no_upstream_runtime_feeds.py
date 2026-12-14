@@ -102,7 +102,9 @@ class NoUpstreamRuntimeFeedsTest(unittest.TestCase):
         about_cpp = (ROOT / "frontend/dialogs/OBSAbout.cpp.hpp").read_text()
         about_ui = (ROOT / "frontend/forms/OBSAbout.ui").read_text()
         en_us = (ROOT / "frontend/data/locale/en-US.ini").read_text()
-        self.assertIn("OBS-Studio-Rust", about_ui)
+        # DROBS: the About heading names DRO-BS; the text names its upstreams.
+        self.assertIn("DRO-BS", about_ui)
+        self.assertIn("OBS-Studio-Rust", about_cpp)
         self.assertNotIn("https://obsproject.com/contribute", about_cpp)
         self.assertNotIn("https://obsproject.com/developer-contributing", about_cpp)
         self.assertIn("protest fork", about_cpp.lower())

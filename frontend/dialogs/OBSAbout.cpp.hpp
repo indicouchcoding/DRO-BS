@@ -67,8 +67,14 @@ void OBSAbout::ShowAbout()
 	OBSBasic *main = OBSBasic::Get();
 
 	if (main->patronJson.empty()) {
-		ui->textBrowser->setHtml("<p><a href=\"https://github.com/indicouchcoding/DRO-BS\">"
-					 "https://github.com/indicouchcoding/DRO-BS</a></p>");
+		ui->textBrowser->setHtml(
+			"<p><strong>DRO-BS is an independent fork of OBS-Studio-Rust</strong>, itself an independent "
+			"protest fork of OBS Studio. It is not affiliated with, endorsed by, or maintained by upstream "
+			"OBS Studio or the OBS Project.</p>"
+			"<p>Source &amp; Issues: <a href=\"https://github.com/indicouchcoding/DRO-BS\">"
+			"https://github.com/indicouchcoding/DRO-BS</a><br/>"
+			"Based on: <a href=\"https://github.com/obs-rust/obs-studio\">"
+			"https://github.com/obs-rust/obs-studio</a></p>");
 		return;
 	}
 

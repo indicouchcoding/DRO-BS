@@ -76,7 +76,7 @@
        <item>
         <widget class="QLabel" name="name">
          <property name="text">
-          <string notr="true">OBS-Studio-Rust</string>
+          <string notr="true">DRO-BS</string>
          </property>
         </widget>
        </item>

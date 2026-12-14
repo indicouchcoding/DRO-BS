@@ -57,10 +57,10 @@ jobs:
         run: git fetch --no-recurse-submodules --tags https://github.com/obs-rust/obs-studio
 
       - name: Set Up soldr 🦀
-        uses: zackees/setup-soldr@4e3a44497eb88880af87296957204db23452c2fe
+        uses: zackees/setup-soldr@301830f80e2e1868eb6e70f5dcdffdce861c9144
         with:
           job-status: ${{ job.status }}
-          version: 0.9.61
+          version: 0.9.65
           build-cache: false
           prebuild-deps-flags: --release
           save-cache-remote: ${{ github.ref == 'refs/heads/master' }}
