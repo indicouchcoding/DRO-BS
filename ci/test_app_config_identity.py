@@ -269,6 +269,23 @@ class AppConfigIdentityTest(unittest.TestCase):
                     )
 
 
+class VirtualCameraIdentityTest(unittest.TestCase):
+    def test_virtual_camera_names_are_drobs_own(self):
+        # OBS Studio and DROBS can be installed side by side: each virtual
+        # camera has its own device, frame queue and resolution file, which
+        # the plugin writes and the camera DLL inside other apps reads.
+        presets = (ROOT / "CMakePresets.json").read_text()
+        self.assertNotIn("A3FCE0F5-3493-419F-958A-ABA1250EC20B", presets)
+        queue = (ROOT / "plugins/win-dshow/shared-memory-queue.c").read_text()
+        self.assertIn('L"DROBSVirtualCamVideo"', queue)
+        writer = (ROOT / "plugins/win-dshow/virtualcam.c.h").read_text()
+        reader = (ROOT / "plugins/win-dshow/virtualcam-module/virtualcam-filter.cpp.hpp").read_text()
+        self.assertIn('os_get_config_path_ptr("drobs-virtualcam.txt")', writer)
+        self.assertIn('L"\\\\drobs-virtualcam.txt"', reader)
+        self.assertNotIn("obs-virtualcam.txt", writer.replace("drobs-virtualcam.txt", ""))
+        self.assertNotIn("obs-virtualcam.txt", reader.replace("drobs-virtualcam.txt", ""))
+
+
 class ConfigMigrationTest(unittest.TestCase):
     def test_first_run_migration_contract(self):
         with tempfile.TemporaryDirectory(prefix="obs-config-migration-") as scratch:
