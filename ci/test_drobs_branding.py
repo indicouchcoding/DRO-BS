@@ -19,6 +19,7 @@ DROBS_THEME_ID = "io.github.indicouchcoding.DROBS"
 # fixed device name, or Linux-only desktop hotkey help.
 OBS_MEANS_UPSTREAM = {
     "About.Contribute",
+    "About.Info",
     "Basic.DeviceBusy.OtherOBS",
     "Basic.VCam.Audio",
     "Basic.VCam.AudioUnavailable",
