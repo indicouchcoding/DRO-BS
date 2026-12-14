@@ -654,6 +654,13 @@ not get a line.
   `site/` holds the landing page, published to GitHub Pages. *Windows*
   (theme and text: *All*), DROBS. PR
   [indicouchcoding/DRO-BS#15](https://github.com/indicouchcoding/DRO-BS/pull/15).
+- **Smaller browser source.** The browser source ships Chromium's English
+  locale pack only, not all 55 (about 48 MB less to download and install).
+  Chromium uses English for its own strings in any language, which only
+  show in a browser dock's context menus and error pages; web pages and
+  DRO-BS's own interface keep every language. Builds can ship more packs
+  with `-DOBS_CEF_LOCALES=de;fr` or all of them with `ALL`. *Windows*,
+  DROBS.
 - **Low-spec mode.** View > Low-Spec Mode turns off the preview, repaints
   the volume meters at 20 fps instead of 60 and turns off UI animations, so
   more of an older PC goes to the stream. It is a per-PC setting and is
