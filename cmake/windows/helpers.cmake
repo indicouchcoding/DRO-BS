@@ -67,10 +67,11 @@ endfunction()
 # Chromium locale packs the browser source ships. Chromium uses en-US for any
 # language whose pack is missing; its own strings only show in a browser
 # dock's context menus and error pages. "ALL" ships every pack (~49 MB).
-set(OBS_CEF_LOCALES
-    "en-US"
-    CACHE STRING
-    "Chromium locale packs to ship with the browser source (list of names such as en-US;de, or ALL)"
+set(
+  OBS_CEF_LOCALES
+  "en-US"
+  CACHE STRING
+  "Chromium locale packs to ship with the browser source (list of names such as en-US;de, or ALL)"
 )
 
 # cef_locale_files: the locale .pak files in locales_dir that OBS_CEF_LOCALES selects.
