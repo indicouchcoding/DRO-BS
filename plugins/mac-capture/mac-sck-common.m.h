@@ -9,6 +9,25 @@ bool is_screen_capture_available(void)
     }
 }
 
+OSType sck_get_preferred_pixel_format(void)
+{
+    int64_t isAarch64 = 0;
+    size_t size = sizeof(isAarch64);
+    sysctlbyname("hw.optional.arm64", &isAarch64, &size, NULL, 0);
+
+    // Use 64RGBAHalf where available, for superior 16-bit float color and alpha depth. On prior macOS versions, or
+    // x86_64 machines where 64RGBAHalf is unavailable, fall back to 32BGRA (8-bit UInt color and alpha).
+    if (@available(macOS 15.0, *)) {
+        if (isAarch64 == 1) {
+            return kCVPixelFormatType_64RGBAHalf;
+        } else {
+            return kCVPixelFormatType_32BGRA;
+        }
+    } else {
+        return kCVPixelFormatType_32BGRA;
+    }
+}
+
 #pragma mark - ScreenCaptureDelegate
 
 @implementation ScreenCaptureDelegate
@@ -278,9 +297,10 @@ API_AVAILABLE(macos(12.5)) void screen_stream_video_update(struct screen_capture
 
     CVImageBufferRef image_buffer = CMSampleBufferGetImageBuffer(sample_buffer);
 
-    CVPixelBufferLockBaseAddress(image_buffer, 0);
-    IOSurfaceRef frame_surface = CVPixelBufferGetIOSurface(image_buffer);
-    CVPixelBufferUnlockBaseAddress(image_buffer, 0);
+    /* CVPixelBufferGetIOSurface reads only the pixel buffer's backing handle;
+     * locking the CPU base address (0 = read/write) forces a full GPU->CPU
+     * transfer and cache flush on every captured frame (#6568). */
+    IOSurfaceRef frame_surface = image_buffer ? CVPixelBufferGetIOSurface(image_buffer) : NULL;
 
     IOSurfaceRef prev_current = NULL;
 

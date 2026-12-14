@@ -100,6 +100,7 @@ test_display_reinit
 test_display_seam
 test_display_size
 test_display_state
+test_dshow_audio_rate
 test_dshow_rotation
 test_dstr
 test_dstr_libc
@@ -119,6 +120,7 @@ test_effect_parser_compile
 test_effect_parser_compile_rust
 test_effect_parser_entry
 test_effect_parser_funcs
+test_effect_parser_funcs_rust
 test_effect_parser_lifecycle
 test_effect_parser_lifecycle_rust
 test_effect_parser_params
@@ -206,6 +208,7 @@ test_graphics_active_shader_queries
 test_graphics_alias_ordinary
 test_graphics_alias_rest
 test_graphics_blend_entrypoints
+test_graphics_device_dispatch
 test_graphics_device_identity
 test_graphics_device_load
 test_graphics_device_queries
@@ -217,6 +220,8 @@ test_graphics_ffmpeg_route_steps
 test_graphics_ffmpeg_route_steps_rust
 test_graphics_ffmpeg_wic_checks
 test_graphics_ffmpeg_wic_checks_rust
+test_graphics_ffmpeg_wic_sizes
+test_graphics_ffmpeg_wic_sizes_rust
 test_graphics_gpu_metadata
 test_graphics_immediate_render
 test_graphics_immediate_steps
@@ -352,6 +357,7 @@ test_nix_x11_keys_steps
 test_no_core_getters
 test_nsgif_decode
 test_nsgif_decode_rust
+test_nvenc_output_delay
 test_nvenc_override
 test_object_id
 test_object_queries
@@ -382,6 +388,7 @@ test_obs_scripting_python_import_host_macos
 test_obs_scripting_python_import_host_windows
 test_os_path
 test_output_begin_steps
+test_output_bframe_stop
 test_output_can_pause
 test_output_caption_append
 test_output_caption_queue
@@ -576,6 +583,7 @@ test_shader_number_defaults
 test_shader_param_introspection
 test_shader_param_names
 test_shader_param_values_steps
+test_shader_parse
 test_shader_parser_blocks
 test_shader_sampler_convert
 test_shutdown_detach
@@ -790,6 +798,7 @@ test_weak_encoder_identity
 test_weak_object_expired
 test_weak_object_identity
 test_weak_object_refs
+test_whip_link_header
 test_whip_rtp_timestamp
 test_win_crash_report_steps
 test_window_match_steps

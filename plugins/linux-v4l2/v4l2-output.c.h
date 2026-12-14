@@ -15,20 +15,31 @@ struct vmic_tail {
  * the microphone on, frames wait here until the audio with the same timestamp
  * has gone to the microphone. Bounded, so the picture never stops. */
 #define VCAM_SYNC_FRAMES 128
+#define VCAM_SYNC_LOW_LATENCY_FRAMES 4
 struct vcam_sync {
 	pthread_mutex_t mutex;
 	uint8_t *frame[VCAM_SYNC_FRAMES];
 	uint64_t ts[VCAM_SYNC_FRAMES];
+	uint64_t enqueued[VCAM_SYNC_FRAMES];
 	size_t head;
 	size_t len;
 	/* End timestamp of the audio last handed to the microphone. */
 	uint64_t audio_end;
 };
 
+/* The OBS Audio node when PipeWire runs (#4119); defined below. */
+struct vmic_pw;
+
 struct virtualcam_data {
 	obs_output_t *output;
 	int device;
 	uint32_t frame_size;
+	/* NV12 output (#6565): the device size, and a buffer to pack planes into
+	 * when the frame OBS hands over is not one contiguous NV12 image. */
+	bool nv12;
+	uint32_t width;
+	uint32_t height;
+	uint8_t *pack;
 	bool use_caps_workaround;
 
 	/* OBS Virtual Microphone (#3011): the FIFO of a module-pipe-source. */
@@ -38,14 +49,18 @@ struct virtualcam_data {
 	uint32_t mic_rate;
 	/* How much longer than the video the audio takes past the FIFO. */
 	uint64_t mic_lead_ns;
+	struct vmic_pw *mic_pw;
 	struct vcam_sync sync;
 	size_t mic_pipe_size;
 	struct vmic_tail mic_tail;
 	uint32_t mic_module;
 	bool mic_loaded;
-	/* Settings from the Virtual Camera dialog (#3182). */
+	/* Settings from the Virtual Camera dialog (#3182, #6436, #4119). */
 	bool audio_enabled;
+	bool low_latency_sync;
 	size_t audio_mixer;
+	char *audio_backend;
+	const char *active_backend;
 	char mic_path[256];
 	char mic_lock_path[256];
 	int mic_lock;
@@ -53,6 +68,9 @@ struct virtualcam_data {
 	uint64_t stats_generation;
 	uint64_t stats_video_frames, stats_video_dropped, stats_video_measured;
 	uint64_t stats_video_min_ns, stats_video_max_ns;
+	uint64_t stats_sync_hold_measured, stats_sync_hold_min_ns, stats_sync_hold_max_ns;
+	uint64_t stats_write_measured, stats_write_min_ns, stats_write_max_ns;
+	uint64_t stats_sync_trimmed;
 	uint64_t stats_audio_frames, stats_audio_dropped, stats_audio_measured;
 	uint64_t stats_audio_min_ns, stats_audio_max_ns;
 };
@@ -179,6 +197,10 @@ static void vmic_read_settings(struct virtualcam_data *vcam, obs_data_t *setting
 			      obs_data_get_bool(settings, "audio_enabled");
 	long long track = obs_data_get_int(settings, "audio_track");
 	vcam->audio_mixer = track >= 1 && track <= MAX_AUDIO_MIXES ? (size_t)(track - 1) : 0;
+	bfree(vcam->audio_backend);
+	const char *backend = obs_data_get_string(settings, "audio_backend");
+	vcam->audio_backend = bstrdup((backend && *backend) ? backend : "auto");
+	vcam->low_latency_sync = obs_data_get_bool(settings, "low_latency_sync");
 }
 
 /* Picks the source name and number for a new virtual microphone from
@@ -307,6 +329,35 @@ static uint64_t vmic_tunnel_lead_ns(const char *sources, uint32_t rate)
 	return 0;
 }
 
+/* The PipeWire node's reader is a jitter buffer (#4119). libobs hands over
+ * 1024-frame packets on its audio thread, not evenly enough to read the ring
+ * down to empty, so the reader starts (and, after running dry, restarts) only
+ * once VMIC_PW_KEEP_FRAMES beyond a cycle's request are waiting, and drops
+ * older audio only past VMIC_PW_HIGH_FRAMES, back down to the keep level. */
+#define VMIC_PW_KEEP_FRAMES 2048
+#define VMIC_PW_HIGH_FRAMES 4096
+struct vmic_pw_read {
+	uint32_t skip; /* frames to drop first */
+	uint32_t take; /* frames to copy; the rest of the cycle is silence */
+};
+static struct vmic_pw_read vmic_pw_plan(uint32_t have, uint32_t want, bool *primed)
+{
+	struct vmic_pw_read r = {0, 0};
+	if (!*primed) {
+		if (have < want || have - want < VMIC_PW_KEEP_FRAMES)
+			return r;
+		*primed = true;
+	}
+	if (have > want && have - want > VMIC_PW_HIGH_FRAMES) {
+		r.skip = have - want - VMIC_PW_KEEP_FRAMES;
+		have -= r.skip;
+	}
+	r.take = have < want ? have : want;
+	if (have < want)
+		*primed = false;
+	return r;
+}
+
 /* Frees the frames waiting for their audio; under sync.mutex. */
 static void vcam_sync_free(struct vcam_sync *sync)
 {
@@ -334,6 +385,8 @@ static void virtualcam_destroy(void *data)
 		close(vcam->device);
 	vmic_stop(vcam);
 	pthread_mutex_destroy(&vcam->sync.mutex);
+	bfree(vcam->pack);
+	bfree(vcam->audio_backend);
 
 	bfree(data);
 }
@@ -581,6 +634,218 @@ static char *vmic_pa_list(bool modules)
 #endif
 
 /* Whether pactl itself can run at all, whatever the sound server would say (#3797). */
+#ifdef HAVE_PIPEWIRE
+/* OBS Audio as a native PipeWire Audio/Source node (#4119). The output thread
+ * writes libobs packets into the ring; PipeWire's process callback reads it.
+ * One writer, one reader: spa_ringbuffer needs no lock. */
+#define VMIC_PW_RING (1u << 18)
+#define VMIC_PW_STRIDE ((uint32_t)(VMIC_CHANNELS * sizeof(float)))
+struct vmic_pw {
+	struct pw_thread_loop *loop;
+	struct pw_stream *stream;
+	struct spa_hook listener;
+	struct spa_ringbuffer ring;
+	bool primed;
+	/* Counted on PipeWire's thread, logged from the output thread. */
+	volatile long underruns;
+	volatile long skipped;
+	uint64_t next_report;
+	uint8_t data[VMIC_PW_RING];
+};
+
+static void vmic_pw_process(void *arg)
+{
+	struct vmic_pw *pw = arg;
+	struct pw_buffer *b = pw_stream_dequeue_buffer(pw->stream);
+	if (!b)
+		return;
+	struct spa_data *d = &b->buffer->datas[0];
+	if (!d->data) {
+		pw_stream_queue_buffer(pw->stream, b);
+		return;
+	}
+	uint32_t want = d->maxsize / VMIC_PW_STRIDE;
+	if (b->requested && b->requested < want)
+		want = (uint32_t)b->requested;
+
+	uint32_t index;
+	int32_t avail = spa_ringbuffer_get_read_index(&pw->ring, &index);
+	uint32_t have = avail > 0 ? (uint32_t)avail / VMIC_PW_STRIDE : 0;
+	/* Audio nobody read (no app linked) or a backlog that grew: start
+	 * from the newest instead of staying behind. */
+	bool was_primed = pw->primed;
+	struct vmic_pw_read plan = vmic_pw_plan(have, want, &pw->primed);
+	if (was_primed && !pw->primed)
+		os_atomic_inc_long(&pw->underruns);
+	if (plan.skip)
+		os_atomic_store_long(&pw->skipped, os_atomic_load_long(&pw->skipped) + (long)plan.skip);
+	index += plan.skip * VMIC_PW_STRIDE;
+	uint32_t n = plan.take;
+	spa_ringbuffer_read_data(&pw->ring, pw->data, VMIC_PW_RING, index % VMIC_PW_RING, d->data, n * VMIC_PW_STRIDE);
+	spa_ringbuffer_read_update(&pw->ring, (int32_t)(index + n * VMIC_PW_STRIDE));
+	if (n < want)
+		memset((uint8_t *)d->data + n * VMIC_PW_STRIDE, 0, (want - n) * VMIC_PW_STRIDE);
+	d->chunk->offset = 0;
+	d->chunk->stride = (int32_t)VMIC_PW_STRIDE;
+	d->chunk->size = want * VMIC_PW_STRIDE;
+	pw_stream_queue_buffer(pw->stream, b);
+}
+
+static void vmic_pw_state_changed(void *arg, enum pw_stream_state old, enum pw_stream_state state, const char *error)
+{
+	UNUSED_PARAMETER(old);
+	UNUSED_PARAMETER(state);
+	UNUSED_PARAMETER(error);
+	struct vmic_pw *pw = arg;
+	pw_thread_loop_signal(pw->loop, false);
+}
+
+static const struct pw_stream_events vmic_pw_events = {
+	PW_VERSION_STREAM_EVENTS,
+	.state_changed = vmic_pw_state_changed,
+	.process = vmic_pw_process,
+};
+
+/* Fails (and the pipe source is used instead) when no PipeWire daemon
+ * answers or the node cannot be made. */
+static bool vmic_pw_start(struct virtualcam_data *vcam, const char *name, const char *description, uint32_t rate)
+{
+	if (rate == 0)
+		return false;
+	pw_init(NULL, NULL);
+	struct vmic_pw *pw = bzalloc(sizeof(*pw));
+	spa_ringbuffer_init(&pw->ring);
+	pw->loop = pw_thread_loop_new("obs-virtual-microphone", NULL);
+	if (!pw->loop) {
+		bfree(pw);
+		return false;
+	}
+
+	char latency[32];
+	snprintf(latency, sizeof(latency), "256/%u", rate);
+	struct pw_properties *props = pw_properties_new(PW_KEY_MEDIA_CLASS, "Audio/Source", PW_KEY_NODE_NAME, name,
+							PW_KEY_NODE_DESCRIPTION, description, PW_KEY_NODE_LATENCY,
+							latency, PW_KEY_NODE_VIRTUAL, "true", PW_KEY_MEDIA_ROLE,
+							"Communication", NULL);
+
+	pw_thread_loop_lock(pw->loop);
+	if (pw_thread_loop_start(pw->loop) < 0) {
+		pw_thread_loop_unlock(pw->loop);
+		pw_properties_free(props);
+		pw_thread_loop_destroy(pw->loop);
+		bfree(pw);
+		return false;
+	}
+	pw->stream = pw_stream_new_simple(pw_thread_loop_get_loop(pw->loop), name, props, &vmic_pw_events, pw);
+	bool ok = pw->stream != NULL;
+	if (ok) {
+		uint8_t buf[512];
+		struct spa_pod_builder bld = SPA_POD_BUILDER_INIT(buf, sizeof(buf));
+		struct spa_audio_info_raw info = {.format = SPA_AUDIO_FORMAT_F32,
+						  .rate = rate,
+						  .channels = VMIC_CHANNELS};
+		info.position[0] = SPA_AUDIO_CHANNEL_FL;
+		info.position[1] = SPA_AUDIO_CHANNEL_FR;
+		const struct spa_pod *params[1] = {spa_format_audio_raw_build(&bld, SPA_PARAM_EnumFormat, &info)};
+		/* No AUTOCONNECT: it is a device apps link to, not a stream to
+		 * play on the speakers. */
+		ok = pw_stream_connect(pw->stream, PW_DIRECTION_OUTPUT, PW_ID_ANY,
+				       PW_STREAM_FLAG_MAP_BUFFERS | PW_STREAM_FLAG_RT_PROCESS, params, 1) == 0;
+	}
+	/* Wait until the daemon took the node, or gave up on it. */
+	uint64_t deadline = os_gettime_ns() + 3000000000ULL;
+	while (ok) {
+		const char *error = NULL;
+		enum pw_stream_state state = pw_stream_get_state(pw->stream, &error);
+		if (state == PW_STREAM_STATE_ERROR || state == PW_STREAM_STATE_UNCONNECTED) {
+			blog(LOG_INFO, "Virtual microphone: PipeWire node failed (%s)", error ? error : "unconnected");
+			ok = false;
+			break;
+		}
+		if (state == PW_STREAM_STATE_PAUSED || state == PW_STREAM_STATE_STREAMING)
+			break;
+		if (os_gettime_ns() > deadline) {
+			ok = false;
+			break;
+		}
+		pw_thread_loop_timed_wait(pw->loop, 1);
+	}
+	pw_thread_loop_unlock(pw->loop);
+	if (!ok) {
+		pw_thread_loop_stop(pw->loop);
+		if (pw->stream)
+			pw_stream_destroy(pw->stream);
+		pw_thread_loop_destroy(pw->loop);
+		bfree(pw);
+		return false;
+	}
+	vcam->mic_pw = pw;
+	vcam->mic_rate = rate;
+	/* The audio waits in the jitter buffer; so does the picture. */
+	vcam->mic_lead_ns = util_mul_div64(VMIC_PW_KEEP_FRAMES, 1000000000ULL, rate);
+	return true;
+}
+
+static void vmic_pw_stop(struct virtualcam_data *vcam)
+{
+	struct vmic_pw *pw = vcam->mic_pw;
+	if (!pw)
+		return;
+	pthread_mutex_lock(&vcam->sync.mutex);
+	vcam->mic_pw = NULL;
+	pthread_mutex_unlock(&vcam->sync.mutex);
+	pw_thread_loop_stop(pw->loop);
+	pw_stream_destroy(pw->stream);
+	pw_thread_loop_destroy(pw->loop);
+	bfree(pw);
+}
+
+/* Drops the packet and returns false when the ring is full, which only
+ * happens while no app reads the node; the reader then starts from the
+ * newest audio. */
+static bool vmic_pw_write(struct vmic_pw *pw, const uint8_t *data, size_t size)
+{
+	uint64_t now = os_gettime_ns();
+	if (now >= pw->next_report) {
+		long underruns = os_atomic_exchange_long(&pw->underruns, 0);
+		long skipped = os_atomic_exchange_long(&pw->skipped, 0);
+		if (pw->next_report && (underruns || skipped))
+			blog(LOG_INFO, "Virtual microphone: %ld underruns, %ld stale frames dropped in the last minute",
+			     underruns, skipped);
+		pw->next_report = now + 60000000000ULL;
+	}
+	uint32_t index;
+	int32_t filled = spa_ringbuffer_get_write_index(&pw->ring, &index);
+	if (filled < 0 || (size_t)filled + size > VMIC_PW_RING)
+		return false;
+	spa_ringbuffer_write_data(&pw->ring, pw->data, VMIC_PW_RING, index % VMIC_PW_RING, data, (uint32_t)size);
+	spa_ringbuffer_write_update(&pw->ring, (int32_t)(index + (uint32_t)size));
+	return true;
+}
+#else
+static bool vmic_pw_start(struct virtualcam_data *vcam, const char *name, const char *description, uint32_t rate)
+{
+	UNUSED_PARAMETER(vcam);
+	UNUSED_PARAMETER(name);
+	UNUSED_PARAMETER(description);
+	UNUSED_PARAMETER(rate);
+	return false;
+}
+
+static void vmic_pw_stop(struct virtualcam_data *vcam)
+{
+	UNUSED_PARAMETER(vcam);
+}
+
+static bool vmic_pw_write(struct vmic_pw *pw, const uint8_t *data, size_t size)
+{
+	UNUSED_PARAMETER(pw);
+	UNUSED_PARAMETER(data);
+	UNUSED_PARAMETER(size);
+	return false;
+}
+#endif
+
 static bool vmic_pactl_runs(void)
 {
 	char *version = run_pactl("--version");
@@ -591,6 +856,7 @@ static bool vmic_pactl_runs(void)
 
 static void vmic_stop(struct virtualcam_data *vcam)
 {
+	vmic_pw_stop(vcam);
 	pthread_mutex_lock(&vcam->sync.mutex);
 	if (vcam->mic_fifo >= 0) {
 		close(vcam->mic_fifo);
@@ -797,6 +1063,27 @@ static void vmic_start(struct virtualcam_data *vcam)
 		snprintf(description, sizeof(description), "OBS Audio (%d)", k);
 
 	uint32_t rate = audio_output_get_sample_rate(obs_get_audio());
+	const bool force_pulse = vcam->audio_backend && strcmp(vcam->audio_backend, "pulseaudio_legacy") == 0;
+	const bool force_pw = vcam->audio_backend && strcmp(vcam->audio_backend, "pipewire") == 0;
+	/* A native node first: no FIFO, no tunnel buffer (#4119, #6436). */
+	if (!force_pulse && vmic_pw_start(vcam, source, description, rate)) {
+		vcam->active_backend = "pipewire";
+		struct audio_convert_info pw_aci = {0};
+		pw_aci.format = AUDIO_FORMAT_FLOAT;
+		pw_aci.speakers = SPEAKERS_STEREO;
+		pw_aci.samples_per_sec = rate;
+		obs_output_set_audio_conversion(vcam->output, &pw_aci);
+		obs_output_set_mixer(vcam->output, vcam->audio_mixer);
+		blog(LOG_INFO, "Virtual microphone '%s' started (PipeWire node, %u Hz, track %zu)", source, rate,
+		     vcam->audio_mixer + 1);
+		return;
+	}
+	if (force_pw) {
+		blog(LOG_WARNING, "Virtual microphone: PipeWire Native override requested but PipeWire is unavailable");
+		vmic_stop(vcam);
+		return;
+	}
+	vcam->active_backend = "pulseaudio_legacy";
 	struct dstr args;
 	dstr_init(&args);
 	dstr_printf(&args,
@@ -888,8 +1175,38 @@ static bool loopback_module_loaded(void)
 bool loopback_module_available(void);
 bool loopback_module_available(void)
 {
-	if (loopback_module_loaded()) {
+	/* Fast path: loaded module appears directly under sysfs (#6577). */
+	if (access("/sys/module/v4l2loopback", F_OK) == 0 || loopback_module_loaded()) {
 		return true;
+	}
+
+	/* Check the kernel's modules.dep without spawning a shell + modinfo. */
+	FILE *rel_fp = fopen("/proc/sys/kernel/osrelease", "r");
+	if (rel_fp) {
+		char release[128] = {0};
+		bool got_rel = fgets(release, sizeof(release), rel_fp) != NULL;
+		fclose(rel_fp);
+		if (got_rel) {
+			release[strcspn(release, "\r\n")] = '\0';
+			char dep_path[256];
+			snprintf(dep_path, sizeof(dep_path), "/lib/modules/%s/modules.dep", release);
+			FILE *dep_fp = fopen(dep_path, "r");
+			if (dep_fp) {
+				char line[512];
+				bool found = false;
+				while (fgets(line, sizeof(line), dep_fp)) {
+					if (strstr(line, "/v4l2loopback.ko") ||
+					    strncmp(line, "v4l2loopback.ko", 15) == 0) {
+						found = true;
+						break;
+					}
+				}
+				fclose(dep_fp);
+				if (found) {
+					return true;
+				}
+			}
+		}
 	}
 
 	if (run_command("modinfo v4l2loopback >/dev/null 2>&1") == 0) {
@@ -939,12 +1256,25 @@ static void vmic_stop(struct virtualcam_data *vcam)
 {
 	UNUSED_PARAMETER(vcam);
 }
+
+static bool vmic_pw_write(struct vmic_pw *pw, const uint8_t *data, size_t size)
+{
+	UNUSED_PARAMETER(pw);
+	UNUSED_PARAMETER(data);
+	UNUSED_PARAMETER(size);
+	return false;
+}
 #endif
 
 static void virtualcam_audio_proc(void *data, calldata_t *cd)
 {
 	struct virtualcam_data *vcam = (struct virtualcam_data *)data;
-	calldata_set_bool(cd, "active", vcam->mic_fifo >= 0);
+	pthread_mutex_lock(&vcam->sync.mutex);
+	bool active = vcam->mic_fifo >= 0 || vcam->mic_pw != NULL;
+	const char *backend = vcam->mic_pw ? "pipewire" : (vcam->mic_fifo >= 0 ? "pulseaudio_legacy" : "none");
+	pthread_mutex_unlock(&vcam->sync.mutex);
+	calldata_set_bool(cd, "active", active);
+	calldata_set_string(cd, "backend", backend);
 }
 
 /* Private Control API: bounds measure libobs timestamps to completed writes,
@@ -967,6 +1297,25 @@ static void virtualcam_stats_proc(void *data, calldata_t *cd)
 		calldata_set_int(cd, "vmic_min_ns", (long long)vcam->stats_audio_min_ns);
 		calldata_set_int(cd, "vmic_max_ns", (long long)vcam->stats_audio_max_ns);
 	}
+	if (vcam->stats_sync_hold_measured) {
+		calldata_set_int(cd, "vcam_sync_hold_min_ns", (long long)vcam->stats_sync_hold_min_ns);
+		calldata_set_int(cd, "vcam_sync_hold_max_ns", (long long)vcam->stats_sync_hold_max_ns);
+	}
+	if (vcam->stats_write_measured) {
+		calldata_set_int(cd, "vcam_write_min_ns", (long long)vcam->stats_write_min_ns);
+		calldata_set_int(cd, "vcam_write_max_ns", (long long)vcam->stats_write_max_ns);
+	}
+	calldata_set_int(cd, "vcam_lead_ns", (long long)vcam->mic_lead_ns);
+	calldata_set_int(cd, "vcam_sync_queue_len", (long long)vcam->sync.len);
+	calldata_set_int(cd, "vcam_sync_trimmed", (long long)vcam->stats_sync_trimmed);
+	long long audio_buf_ms = 0;
+	if (obs_initialized()) {
+		struct obs_audio_info2 oai2 = {0};
+		if (obs_get_audio_info2(&oai2)) {
+			audio_buf_ms = (long long)oai2.max_buffering_ms;
+		}
+	}
+	calldata_set_int(cd, "audio_max_buffering_ms", audio_buf_ms);
 	pthread_mutex_unlock(&vcam->sync.mutex);
 }
 
@@ -977,6 +1326,9 @@ static void virtualcam_stats_reset_proc(void *data, calldata_t *cd)
 	vcam->stats_generation = os_gettime_ns();
 	vcam->stats_video_frames = vcam->stats_video_dropped = vcam->stats_video_measured = 0;
 	vcam->stats_video_min_ns = vcam->stats_video_max_ns = 0;
+	vcam->stats_sync_hold_measured = vcam->stats_sync_hold_min_ns = vcam->stats_sync_hold_max_ns = 0;
+	vcam->stats_write_measured = vcam->stats_write_min_ns = vcam->stats_write_max_ns = 0;
+	vcam->stats_sync_trimmed = 0;
 	vcam->stats_audio_frames = vcam->stats_audio_dropped = vcam->stats_audio_measured = 0;
 	vcam->stats_audio_min_ns = vcam->stats_audio_max_ns = 0;
 	pthread_mutex_unlock(&vcam->sync.mutex);
@@ -998,12 +1350,13 @@ static void *virtualcam_create(obs_data_t *settings, obs_output_t *output)
 	/* The frontend asks after start whether the microphone runs, to tell
 	 * the user when the camera fell back to video only (#3182). */
 	if (output)
-		proc_handler_add(obs_output_get_proc_handler(output), "void virtualcam_audio(out bool active)",
-				 virtualcam_audio_proc, vcam);
+		proc_handler_add(obs_output_get_proc_handler(output),
+				 "void virtualcam_audio(out bool active, out string backend)", virtualcam_audio_proc,
+				 vcam);
 	if (output)
 		proc_handler_add(
 			obs_output_get_proc_handler(output),
-			"void virtualcam_stats(out int generation, out int vcam_frames, out int vcam_dropped, out int vmic_frames, out int vmic_dropped, out int vcam_min_ns, out int vcam_max_ns, out int vmic_min_ns, out int vmic_max_ns)",
+			"void virtualcam_stats(out int generation, out int vcam_frames, out int vcam_dropped, out int vmic_frames, out int vmic_dropped, out int vcam_min_ns, out int vcam_max_ns, out int vmic_min_ns, out int vmic_max_ns, out int vcam_sync_hold_min_ns, out int vcam_sync_hold_max_ns, out int vcam_write_min_ns, out int vcam_write_max_ns, out int vcam_lead_ns, out int vcam_sync_queue_len, out int vcam_sync_trimmed, out int audio_max_buffering_ms)",
 			virtualcam_stats_proc, vcam);
 	if (output)
 		proc_handler_add(obs_output_get_proc_handler(output), "void virtualcam_stats_reset()",
@@ -1058,18 +1411,32 @@ static bool try_connect(void *data, const char *device)
 	if (ioctl(vcam->device, VIDIOC_S_PARM, &parm) < 0)
 		goto fail_close_device;
 
-	format.fmt.pix.width = width;
-	format.fmt.pix.height = height;
-	format.fmt.pix.pixelformat = V4L2_PIX_FMT_YUYV;
-	format.fmt.pix.sizeimage = vcam->frame_size;
-
-	if (ioctl(vcam->device, VIDIOC_S_FMT, &format) < 0)
-		goto fail_close_device;
-
+	/* NV12 first: it is the canvas format, so libobs skips its CPU swscale
+	 * and frames are 25% smaller than YUYV (#6565). Fall back to YUYV for
+	 * devices that refuse it. */
+	struct v4l2_format requested = format;
 	struct vcam_format vf;
-	if (!vcam_format_negotiate(width, height, &format.fmt.pix, &vf))
+	const uint32_t fourccs[] = {V4L2_PIX_FMT_NV12, V4L2_PIX_FMT_YUYV};
+	bool negotiated = false;
+	for (size_t i = 0; i < sizeof(fourccs) / sizeof(fourccs[0]) && !negotiated; i++) {
+		format = requested;
+		format.fmt.pix.width = width;
+		format.fmt.pix.height = height;
+		format.fmt.pix.pixelformat = fourccs[i];
+		format.fmt.pix.bytesperline = fourccs[i] == V4L2_PIX_FMT_NV12 ? width : width * 2;
+		format.fmt.pix.sizeimage = fourccs[i] == V4L2_PIX_FMT_NV12 ? width * height * 3 / 2
+									   : width * height * 2;
+		negotiated = ioctl(vcam->device, VIDIOC_S_FMT, &format) == 0 &&
+			     vcam_format_negotiate(width, height, &format.fmt.pix, &vf) && vf.pixelformat == fourccs[i];
+	}
+	if (!negotiated)
 		goto fail_close_device;
 	vcam->frame_size = vf.frame_size;
+	vcam->nv12 = vf.pixelformat == V4L2_PIX_FMT_NV12;
+	bfree(vcam->pack);
+	vcam->pack = NULL;
+	vcam->width = vf.width;
+	vcam->height = vf.height;
 
 	if (vf.width != width || vf.height != height)
 		blog(LOG_INFO, "Virtual camera device %s has a fixed size of %ux%u, scaling the %ux%u output to it",
@@ -1082,7 +1449,7 @@ static bool try_connect(void *data, const char *device)
 	vcam->use_caps_workaround = use_caps_workaround;
 
 	struct video_scale_info vsi = {0};
-	vsi.format = VIDEO_FORMAT_YUY2;
+	vsi.format = vcam->nv12 ? VIDEO_FORMAT_NV12 : VIDEO_FORMAT_YUY2;
 	vsi.width = vf.width;
 	vsi.height = vf.height;
 	obs_output_set_video_conversion(vcam->output, &vsi);
@@ -1187,8 +1554,19 @@ static void virtualcam_stop(void *data, uint64_t ts)
 	UNUSED_PARAMETER(ts);
 }
 
-static void vcam_write_frame(struct virtualcam_data *vcam, const uint8_t *frame_data, uint64_t timestamp)
+static void vcam_record_sync_hold(struct virtualcam_data *vcam, uint64_t hold_ns)
 {
+	if (!vcam->stats_sync_hold_measured || hold_ns < vcam->stats_sync_hold_min_ns)
+		vcam->stats_sync_hold_min_ns = hold_ns;
+	if (hold_ns > vcam->stats_sync_hold_max_ns)
+		vcam->stats_sync_hold_max_ns = hold_ns;
+	vcam->stats_sync_hold_measured++;
+}
+
+static void vcam_write_frame(struct virtualcam_data *vcam, const uint8_t *frame_data, uint64_t timestamp,
+			     uint64_t enqueued_ns)
+{
+	const uint64_t before_write = os_gettime_ns();
 	uint32_t frame_size = vcam->frame_size;
 	while (frame_size > 0) {
 		ssize_t written = write(vcam->device, frame_data, frame_size);
@@ -1202,8 +1580,21 @@ static void vcam_write_frame(struct virtualcam_data *vcam, const uint8_t *frame_
 	if (frame_size) {
 		vcam->stats_video_dropped++;
 	} else {
-		uint64_t now = os_gettime_ns();
+		const uint64_t now = os_gettime_ns();
 		vcam->stats_video_frames++;
+		if (enqueued_ns > 0 && before_write >= enqueued_ns) {
+			vcam_record_sync_hold(vcam, before_write - enqueued_ns);
+		} else if (enqueued_ns == 0) {
+			vcam_record_sync_hold(vcam, 0);
+		}
+		if (now >= before_write) {
+			const uint64_t write_ns = now - before_write;
+			if (!vcam->stats_write_measured || write_ns < vcam->stats_write_min_ns)
+				vcam->stats_write_min_ns = write_ns;
+			if (write_ns > vcam->stats_write_max_ns)
+				vcam->stats_write_max_ns = write_ns;
+			vcam->stats_write_measured++;
+		}
 		if (now < timestamp)
 			return;
 		uint64_t latency = now - timestamp;
@@ -1220,10 +1611,28 @@ static void vcam_sync_flush(struct virtualcam_data *vcam)
 {
 	struct vcam_sync *sync = &vcam->sync;
 	while (sync->len > 0 && sync->ts[sync->head] + vcam->mic_lead_ns <= sync->audio_end) {
-		vcam_write_frame(vcam, sync->frame[sync->head], sync->ts[sync->head]);
+		vcam_write_frame(vcam, sync->frame[sync->head], sync->ts[sync->head], sync->enqueued[sync->head]);
 		sync->head = (sync->head + 1) % VCAM_SYNC_FRAMES;
 		sync->len--;
 	}
+}
+
+/* The bytes of one frame as the device takes them. */
+static const uint8_t *vcam_frame_bytes(struct virtualcam_data *vcam, const struct video_data *frame)
+{
+	if (!vcam->nv12)
+		return frame->data[0];
+	const size_t w = vcam->width, h = vcam->height;
+	if (frame->linesize[0] == w && frame->linesize[1] == w && frame->data[1] == frame->data[0] + w * h)
+		return frame->data[0];
+	if (!vcam->pack)
+		vcam->pack = bmalloc(vcam->frame_size);
+	uint8_t *out = vcam->pack;
+	for (size_t row = 0; row < h; row++, out += w)
+		memcpy(out, frame->data[0] + row * frame->linesize[0], w);
+	for (size_t row = 0; row < h / 2; row++, out += w)
+		memcpy(out, frame->data[1] + row * frame->linesize[1], w);
+	return vcam->pack;
 }
 
 static void virtual_video(void *param, struct video_data *frame)
@@ -1233,23 +1642,27 @@ static void virtual_video(void *param, struct video_data *frame)
 
 	pthread_mutex_lock(&sync->mutex);
 	/* No running microphone (mic_rate is set only by vmic_start): nothing to wait for. */
-	if (vcam->mic_fifo < 0 || vcam->mic_rate == 0 ||
+	if ((vcam->mic_fifo < 0 && !vcam->mic_pw) || vcam->mic_rate == 0 ||
 	    (sync->len == 0 && frame->timestamp + vcam->mic_lead_ns <= sync->audio_end)) {
-		vcam_write_frame(vcam, frame->data[0], frame->timestamp);
+		vcam_write_frame(vcam, vcam_frame_bytes(vcam, frame), frame->timestamp, 0);
 		pthread_mutex_unlock(&sync->mutex);
 		return;
 	}
-	if (sync->len == VCAM_SYNC_FRAMES) {
-		/* The audio stopped: the picture goes on without it. */
-		vcam_write_frame(vcam, sync->frame[sync->head], sync->ts[sync->head]);
+	const size_t max_hold = vcam->low_latency_sync ? VCAM_SYNC_LOW_LATENCY_FRAMES : VCAM_SYNC_FRAMES;
+	if (sync->len >= max_hold) {
+		/* The audio stopped or buffered past the hold cap: push the oldest frame out (#4119). */
+		vcam_write_frame(vcam, sync->frame[sync->head], sync->ts[sync->head], sync->enqueued[sync->head]);
 		sync->head = (sync->head + 1) % VCAM_SYNC_FRAMES;
 		sync->len--;
+		if (vcam->low_latency_sync)
+			vcam->stats_sync_trimmed++;
 	}
 	size_t slot = (sync->head + sync->len) % VCAM_SYNC_FRAMES;
 	if (!sync->frame[slot])
 		sync->frame[slot] = bmalloc(vcam->frame_size);
-	memcpy(sync->frame[slot], frame->data[0], vcam->frame_size);
+	memcpy(sync->frame[slot], vcam_frame_bytes(vcam, frame), vcam->frame_size);
 	sync->ts[slot] = frame->timestamp;
+	sync->enqueued[slot] = os_gettime_ns();
 	sync->len++;
 	pthread_mutex_unlock(&sync->mutex);
 }
@@ -1257,15 +1670,27 @@ static void virtual_video(void *param, struct video_data *frame)
 static void virtual_audio(void *param, struct audio_data *frames)
 {
 	struct virtualcam_data *vcam = (struct virtualcam_data *)param;
-	if (vcam->mic_fifo < 0 || vcam->mic_rate == 0)
+	if ((vcam->mic_fifo < 0 && !vcam->mic_pw) || vcam->mic_rate == 0)
 		return;
 	size_t size = (size_t)frames->frames * VMIC_CHANNELS * sizeof(float);
-	/* Keep at most one packet unread, so a reader hears the newest audio. */
-	size_t discarded = vmic_drop_stale(vcam->mic_drain, vcam->mic_fifo, size);
-	bool accepted = vmic_write_packet(vcam->mic_fifo, vcam->mic_pipe_size, &vcam->mic_tail, frames->data[0], size);
+	size_t discarded = 0;
+	bool accepted = false;
+	if (vcam->mic_fifo >= 0) {
+		/* Keep at most one packet unread, so a reader hears the newest audio. */
+		discarded = vmic_drop_stale(vcam->mic_drain, vcam->mic_fifo, size);
+		accepted =
+			vmic_write_packet(vcam->mic_fifo, vcam->mic_pipe_size, &vcam->mic_tail, frames->data[0], size);
+	}
 
 	uint64_t end = frames->timestamp + util_mul_div64(frames->frames, 1000000000ULL, vcam->mic_rate);
 	pthread_mutex_lock(&vcam->sync.mutex);
+	/* Under the mutex: vmic_pw_stop clears mic_pw under it before freeing. */
+	if (vcam->mic_pw) {
+		bool written = vmic_pw_write(vcam->mic_pw, frames->data[0], size);
+		/* Without a FIFO the node is the only reader: its ring decides. */
+		if (vcam->mic_fifo < 0)
+			accepted = written;
+	}
 	vcam->stats_audio_frames += frames->frames;
 	vcam->stats_audio_dropped += discarded / (VMIC_CHANNELS * sizeof(float));
 	if (!accepted)
@@ -1285,12 +1710,43 @@ static void virtual_audio(void *param, struct audio_data *frames)
 	pthread_mutex_unlock(&vcam->sync.mutex);
 }
 
+static bool vmic_pw_socket_present(void)
+{
+	const char *remote = getenv("PIPEWIRE_REMOTE");
+	const char *sock = (remote && *remote) ? remote : "pipewire-0";
+	const char *pw_dir = getenv("PIPEWIRE_RUNTIME_DIR");
+	char path[512];
+	if (pw_dir && *pw_dir && snprintf(path, sizeof(path), "%s/%s", pw_dir, sock) < (int)sizeof(path) &&
+	    access(path, F_OK) == 0)
+		return true;
+	const char *xdg = getenv("XDG_RUNTIME_DIR");
+	if (xdg && *xdg && snprintf(path, sizeof(path), "%s/%s", xdg, sock) < (int)sizeof(path) &&
+	    access(path, F_OK) == 0)
+		return true;
+	return snprintf(path, sizeof(path), "/run/pipewire/%s", sock) < (int)sizeof(path) && access(path, F_OK) == 0;
+}
+
+static obs_properties_t *virtualcam_properties(void *data)
+{
+	UNUSED_PARAMETER(data);
+	obs_properties_t *props = obs_properties_create();
+	obs_property_t *b = obs_properties_add_list(props, "audio_backend", "Audio Backend", OBS_COMBO_TYPE_LIST,
+						    OBS_COMBO_FORMAT_STRING);
+	obs_property_list_add_string(
+		b, vmic_pw_socket_present() ? "Auto (PipeWire Native)" : "Auto (PulseAudio Legacy)", "auto");
+	obs_property_list_add_string(b, "PipeWire Native (RT Zero-Copy)", "pipewire");
+	obs_property_list_add_string(b, "PulseAudio (Legacy pipe-source)", "pulseaudio_legacy");
+	obs_properties_add_bool(props, "low_latency_sync", "Low-Latency Sync (Bound Video Hold)");
+	return props;
+}
+
 struct obs_output_info virtualcam_info = {
 	.id = "virtualcam_output",
 	.flags = OBS_OUTPUT_AV,
 	.get_name = virtualcam_name,
 	.create = virtualcam_create,
 	.update = virtualcam_update,
+	.get_properties = virtualcam_properties,
 	.destroy = virtualcam_destroy,
 	.start = virtualcam_start,
 	.stop = virtualcam_stop,
@@ -1306,4 +1762,9 @@ struct obs_output_info virtualcam_info = {
 #undef VMIC_DIR_NAME
 #undef VMIC_PA_TIMEOUT_NS
 #undef VCAM_SYNC_FRAMES
+#undef VCAM_SYNC_LOW_LATENCY_FRAMES
 #undef VMIC_PIPEWIRE_TUNNEL_FRAMES
+#undef VMIC_PW_KEEP_FRAMES
+#undef VMIC_PW_HIGH_FRAMES
+#undef VMIC_PW_RING
+#undef VMIC_PW_STRIDE

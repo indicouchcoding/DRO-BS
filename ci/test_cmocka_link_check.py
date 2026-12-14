@@ -93,6 +93,26 @@ class BuildTest(unittest.TestCase):
                 self.assertEqual(args[args.index("--target") + 1:args.index("--")], expected)
                 self.assertEqual(json.loads((work / "link-targets.json").read_text()), expected)
 
+    def test_windows_link_compiles_the_plugin_object_targets(self):
+        objects = [
+            {"name": "win-capture-cross", "type": "OBJECT_LIBRARY"},
+            {"name": "win-dshow-cross", "type": "OBJECT_LIBRARY"},
+            {"name": "libobs-cross-shared", "type": "SHARED_LIBRARY"},
+            {"name": "test_existing_rust", "type": "EXECUTABLE"},
+        ]
+        with mock.patch.object(cmocka_link_check, "configured_targets", return_value=objects):
+            self.assertEqual(cmocka_link_check.windows_plugin_targets(Path("/unused")),
+                             ["win-capture-cross", "win-dshow-cross"])
+        with tempfile.TemporaryDirectory() as temporary, \
+             mock.patch.object(cmocka_link_check, "discover_targets", return_value=["libobs-cross-shared"]), \
+             mock.patch.object(cmocka_link_check, "configured_targets", return_value=objects), \
+             mock.patch.object(cmocka_link_check, "validate_msvc_providers"), \
+             mock.patch.object(cmocka_link_check.subprocess, "run") as run:
+            cmocka_link_check.build_targets("win-x64", Path(temporary), 2, {})
+        args = run.call_args.args[0]
+        self.assertEqual(args[args.index("--target") + 1:args.index("--")],
+                         ["libobs-cross-shared", "win-capture-cross", "win-dshow-cross"])
+
     def test_alias_link_failures_propagate(self):
         import subprocess
 
@@ -125,7 +145,8 @@ class BuildTest(unittest.TestCase):
             self.assertNotIn("CCACHE_SLOPPINESS", env)
             self.assertNotIn("CCACHE_REMOTE_STORAGE", env)
             self.assertNotIn("CCACHE_PREFIX", env)
-            self.assertEqual(Path(env["CCACHE_CONFIGPATH"]).read_text(), "")
+            self.assertEqual(Path(env["CCACHE_CONFIGPATH"]).read_text(), cmocka_link_check.tier2_front_cache.CCACHE_CONF)
+            self.assertNotIn("remote_storage", Path(env["CCACHE_CONFIGPATH"]).read_text())
             self.assertEqual(env["CCACHE_MAXSIZE"], "512M")
             self.assertEqual(env["CCACHE_COMPILERCHECK"], "content")
 
@@ -273,6 +294,15 @@ class DiscoveryTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             with self.assertRaises((ValueError, FileNotFoundError)):
                 cmocka_link_check.discover_targets(Path(temporary))
+
+    def test_cache_env_enables_pch_sloppiness_and_optional_persistent_dir(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            work = Path(temporary)
+            with mock.patch.object(cmocka_link_check.tier2_front_cache, "install", return_value=Path("/tools/ccache")):
+                env = cmocka_link_check.cache_env(work)
+            conf = Path(env["CCACHE_CONFIGPATH"]).read_text()
+            self.assertIn("pch_defines", conf)
+            self.assertIn("pch_external_checksum = true", conf)
 
 
 if __name__ == "__main__":

@@ -19,3 +19,6 @@ pub use obs_fallback_warning::ffi as fallback_warning;
 pub use obs_gpu_status::ffi as gpu_status;
 /// DROBS hardware tiers, encoder pick and drop warning: `frontend/utility/obs-hardware-profile.h`.
 pub use obs_hardware_profile::ffi as hardware_profile;
+/// The output file names (#6114): `frontend/utility/output-filename-format.h`
+/// and `frontend/utility/output-filename-reserve.h`.
+pub use obs_output_filename_ffi::ffi as output_filename;

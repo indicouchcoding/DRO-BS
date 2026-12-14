@@ -122,10 +122,20 @@ class HostedRunnerRoutingTest(unittest.TestCase):
         for step in steps[1:]:
             self.assertIn("if: github.event_name == 'pull_request' && !inputs.full\n", step)
 
+    def test_ci_gate_keeps_required_name_and_runs_for_forks(self):
+        job = self.job('ci.yml', 'ci-gate')
+        self.assertIn('    name: CI Gate \u2705\n', job)
+        # No fork-excluding job guard: forks still get the required check.
+        self.assertIn('    if: always()\n', job)
+
     def test_light_jobs_use_latest(self):
+        # The proof jobs upload artifacts with actions/upload-artifact, which is
+        # not on the forge-quick allowlist (RUN-004), so they stay hosted.
         for workflow, names in (
             ('build-project.yaml', ('rust-cross-proof',)),
+            ('ci-pre.yml', ('cache-janitor',)),
             ('ci.yml', ('update-documentation', 'native-cache-consumer', 'tier2-lane-proof')),
+            ('push.yaml', ('tier2-image', 'asan-cache-state', 'compatibility-validation', 'services-validation')),
         ):
             for name in names:
                 with self.subTest(workflow=workflow, job=name):
@@ -156,11 +166,65 @@ class HostedRunnerRoutingTest(unittest.TestCase):
                      'rust-tests-macos-build', 'rust-linux-tier2-build', 'rust-tier2-macos-build'):
             with self.subTest(job=name):
                 job = self.job(workflow, name)
-                self.assertIn('uses: zackees/setup-soldr@4e3a44497eb88880af87296957204db23452c2fe', job)
+                self.assertIn('uses: zackees/setup-soldr@301830f80e2e1868eb6e70f5dcdffdce861c9144', job)
                 self.assertIn(
                     "SETUP_SOLDR_PERSISTENT_CHECKPOINT: ${{ runner.environment == 'self-hosted' && 'boot' || '' }}",
                     job,
                 )
+
+    def test_master_push_routes_heavy_linux_jobs_through_pool_select(self):
+        job = self.job('push.yaml', 'select-push-runner')
+        self.assertIn(
+            "heavy-labels: ${{ steps.select.outputs.pool == 'true' && steps.select.outputs.runs-on || '' }}\n", job)
+        self.assert_runner('push.yaml', 'select-push-runner',
+            "${{ github.ref == 'refs/heads/master' && github.repository == 'obs-rust/obs-studio' "
+            "&& vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}")
+        self.assertIn('    timeout-minutes: 2\n', job)
+        self.assertIn('    permissions: {}\n', job)
+        self.assertNotIn('secrets.', job)
+        self.assertNotIn('token:', job)
+        self.assertNotIn('actions/checkout', job)
+        step = job.split('      - name: Select Pool or Hosted\n', 1)[1]
+        self.assertIn('        continue-on-error: true\n', step)
+        self.assertIn('          source: signal\n', step)
+        self.assertIn('          labels: ${{ vars.FORGE_POOL_LABELS }}\n', step)
+        uses = re.findall(r'^\s+(?:- )?uses: ([^@\s]+)@(\S+)', job, re.M)
+        self.assertEqual(uses, [(POOL_SELECT, POOL_SELECT_SHA)])
+        caller = self.job('push.yaml', 'build-project')
+        self.assertIn('    needs: select-push-runner\n', caller)
+        self.assertIn('    if: ${{ !cancelled() }}\n', caller)
+        self.assertIn('      mq-heavy-labels: ${{ needs.select-push-runner.outputs.heavy-labels }}\n', caller)
+
+    def test_queue_decision_jobs_use_forge_quick_with_hosted_fallback(self):
+        expected_runner = (
+            "${{ github.event_name == 'merge_group' && vars.FORGE_QUICK_LABELS != '' && "
+            "fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}"
+        )
+        allowlisted = {
+            'actions/checkout': '3d3c42e5aac5ba805825da76410c181273ba90b1',
+            'astral-sh/setup-uv': '1db35dd8eee11c5894872e0b383ae6c406cf738d',
+        }
+        # CI Gate also leaves the hosted queue on same-repo PRs; a fork PR's
+        # gate (still required) routes to ubuntu-latest, never self-hosted.
+        pr_gate_runner = (
+            "${{ (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && "
+            "github.event.pull_request.head.repo.full_name == github.repository)) && "
+            "vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}"
+        )
+        for name, runner in (('cancel-superseded', expected_runner), ('ci-gate', pr_gate_runner)):
+            with self.subTest(job=name):
+                self.assert_runner('ci.yml', name, runner)
+                job = self.job('ci.yml', name)
+                self.assertIn('    timeout-minutes: 2\n', job)
+                self.assertNotIn('container:', job)
+                self.assertNotIn('services:', job)
+                self.assertIn('filter: tree:0', job)
+                self.assertIn('version: "0.13.7"', job)
+                self.assertIn('enable-cache: false', job)
+                uses = re.findall(r'^\s+(?:- )?uses: ([^@\s]+)@(\S+)', job, re.M)
+                self.assertEqual(sorted(action for action, _ in uses), sorted(allowlisted))
+                for action, sha in uses:
+                    self.assertEqual(sha, allowlisted[action])
 
     def test_packaging_and_setup_probes_keep_2604(self):
         for workflow, names in (

@@ -8,8 +8,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 use obs_core::view::{
-    AUX_VIEW, Handle, Host, MAIN_VIEW, MAX_CHANNELS, add, add2, create, destroy, enum_video_info,
-    free, get_source, init, remove, render, set_source,
+    AUX_VIEW, Handle, Host, MAIN_VIEW, MAX_CHANNELS, State, add, add2, create, destroy,
+    enum_video_info, free, get_source, init, remove, render, set_source,
 };
 
 #[derive(Default)]
@@ -26,6 +26,8 @@ struct Fake {
     next_video: Cell<Handle>,
     mixes: RefCell<Vec<(Handle, Handle)>>,
     mixes_locked: Cell<bool>,
+    channel_reads: Cell<usize>,
+    fill_on_render: Cell<Option<(Handle, usize, Handle)>>,
 }
 
 impl Fake {
@@ -73,6 +75,8 @@ impl Host for Fake {
     fn mutex_destroy(&self, view: Handle) {
         self.push(format!("mutex_destroy {view:#x}"));
     }
+    fn state_init(&self, _view: Handle) {}
+    fn state_free(&self, _view: Handle) {}
     fn lock(&self, view: Handle) {
         assert!(!self.locked.borrow().get(&view).copied().unwrap_or(false));
         self.locked.borrow_mut().insert(view, true);
@@ -91,6 +95,7 @@ impl Host for Fake {
         self.push(format!("type {view_type}"));
     }
     fn channel(&self, view: Handle, channel: usize) -> Handle {
+        self.channel_reads.set(self.channel_reads.get() + 1);
         self.get(view, channel)
     }
     fn set_channel(&self, view: Handle, channel: usize, source: Handle) {
@@ -100,6 +105,9 @@ impl Host for Fake {
     fn clear_channels(&self, view: Handle) {
         self.channels.borrow_mut().retain(|k, _| k.0 != view);
         self.push("clear");
+    }
+    fn occupied_channels(&self, view: Handle) -> u64 {
+        obs_core::view::occupied_mask(|i| self.get(view, i))
     }
     fn log_mutex_failed(&self) {
         self.push("log mutex");
@@ -123,6 +131,9 @@ impl Host for Fake {
     }
     fn source_video_render(&self, source: Handle) {
         self.push(format!("render {source:#x}"));
+        if let Some((v, ch, s)) = self.fill_on_render.take() {
+            self.channels.borrow_mut().insert((v, ch), s);
+        }
     }
     fn source_removed(&self, source: Handle) -> bool {
         self.removed.borrow().contains(&source)
@@ -160,6 +171,89 @@ impl Host for Fake {
     fn mix_info(&self, index: usize) -> Handle {
         self.mixes.borrow()[index].1
     }
+}
+
+// Tier 1 of the Rust-owned state, 1:1 with test/cmocka/test_view.c's cases:
+// test_create_destroy (all channels empty), test_set_get_source,
+// test_replace_and_clear, test_out_of_range_and_null, and test_view_independence
+// (two views never share a channel or a type).
+
+#[test]
+fn state_create_destroy_is_empty() {
+    let state = State::default();
+    for channel in 0..MAX_CHANNELS {
+        assert_eq!(state.channel(channel), 0);
+    }
+    assert_eq!(state.view_type(), 0);
+}
+
+#[test]
+fn state_set_get_source() {
+    let mut state = State::default();
+    state.set_channel(3, 0xa0);
+    assert_eq!(state.channel(3), 0xa0);
+    assert_eq!(state.channel(2), 0);
+}
+
+#[test]
+fn state_replace_and_clear() {
+    let mut state = State::default();
+    state.set_channel(0, 0xa0);
+    state.set_channel(0, 0xb0);
+    assert_eq!(state.channel(0), 0xb0);
+
+    // The same source in two channels; clearing one keeps the other.
+    state.set_channel(1, 0xb0);
+    state.set_channel(0, 0);
+    assert_eq!(state.channel(1), 0xb0);
+    state.set_channel(1, 0);
+    assert_eq!(state.channel(0), 0);
+    assert_eq!(state.channel(1), 0);
+
+    // Setting the source a channel already has keeps it.
+    state.set_channel(5, 0xa0);
+    state.set_channel(5, 0xa0);
+    assert_eq!(state.channel(5), 0xa0);
+}
+
+#[test]
+fn state_out_of_range_and_null() {
+    let mut state = State::default();
+    state.set_channel(MAX_CHANNELS, 0xa0);
+    assert_eq!(state.channel(MAX_CHANNELS), 0);
+    state.set_channel(0, 0);
+    assert_eq!(state.channel(0), 0);
+    state.set_channel(MAX_CHANNELS - 1, 0xb0);
+    assert_eq!(state.channel(MAX_CHANNELS - 1), 0xb0);
+}
+
+#[test]
+fn state_clear_channels() {
+    let mut state = State::default();
+    state.set_channel(0, 0xa0);
+    state.set_channel(MAX_CHANNELS - 1, 0xb0);
+    state.clear_channels();
+    for channel in 0..MAX_CHANNELS {
+        assert_eq!(state.channel(channel), 0);
+    }
+}
+
+#[test]
+fn state_views_are_independent() {
+    let mut a = State::default();
+    let mut b = State::default();
+    a.set_channel(2, 0xa0);
+    a.set_view_type(MAIN_VIEW);
+    assert_eq!(b.channel(2), 0);
+    assert_eq!(b.view_type(), 0);
+
+    b.set_channel(2, 0xb0);
+    b.set_view_type(AUX_VIEW);
+    assert_eq!(a.channel(2), 0xa0);
+    assert_eq!(a.view_type(), MAIN_VIEW);
+
+    b.clear_channels();
+    assert_eq!(a.channel(2), 0xa0);
 }
 
 #[test]
@@ -407,4 +501,33 @@ fn view_remove_and_enum() {
         true
     });
     assert_eq!(seen, [0x1, 0x3]);
+}
+
+/// #6576: render reads the occupied channels from one snapshot, so the
+/// per-channel host read happens only for channels that hold a source, not
+/// all `MAX_CHANNELS`.
+#[test]
+fn view_render_reads_only_occupied_channels() {
+    let h = Fake::new();
+    let v = h.view();
+    set_source(&h, v, 0, 0xa0);
+    set_source(&h, v, 63, 0xb0);
+    h.take();
+    h.channel_reads.set(0);
+    render(&h, v);
+    assert_eq!(h.take(), ["lock", "render 0xa0", "render 0xb0", "unlock"]);
+    assert_eq!(h.channel_reads.get(), 2);
+}
+
+/// #6576: a channel a render callback fills above the current one is still
+/// rendered in the same pass, as the C's per-channel re-read would.
+#[test]
+fn view_render_sees_a_channel_filled_by_an_earlier_render() {
+    let h = Fake::new();
+    let v = h.view();
+    set_source(&h, v, 0, 0xa0);
+    h.take();
+    h.fill_on_render.set(Some((v, 63, 0xb0)));
+    render(&h, v);
+    assert_eq!(h.take(), ["lock", "render 0xa0", "render 0xb0", "unlock"]);
 }

@@ -89,6 +89,63 @@ pub struct ProfilerPlugin {
     /// The `filter_audio` calls of its filters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_filter_calls: Option<u64>,
+    /// Time in its encoders' encode calls per frame, in ns (#6046); the
+    /// encode fields are absent without an encoder call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encode_ns: Option<u64>,
+    /// The slowest encode call of its encoders, in ns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encode_max_ns: Option<u64>,
+    /// The encode calls of its encoders.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encode_calls: Option<u64>,
+    /// Time in its outputs' data calls per frame, in ns (#6057); the
+    /// output fields are absent without an output call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_ns: Option<u64>,
+    /// The slowest data call of its outputs, in ns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_max_ns: Option<u64>,
+    /// The data calls of its outputs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_calls: Option<u64>,
+    /// Time in its objects' `update` calls over the run, in ns (#6085);
+    /// the update fields are absent without an update call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_ns: Option<u64>,
+    /// The slowest `update` call of its objects, in ns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_max_ns: Option<u64>,
+    /// The `update` calls of its objects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_calls: Option<u64>,
+    /// Time in its objects' `get_properties` calls over the run, in ns
+    /// (#6085); the properties fields are absent without a call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub properties_ns: Option<u64>,
+    /// The slowest `get_properties` call of its objects, in ns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub properties_max_ns: Option<u64>,
+    /// The `get_properties` calls of its objects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub properties_calls: Option<u64>,
+    /// Bytes of the GPU resources its sources made through libobs, live at
+    /// the end of the run (#6087): the logical size, not the driver's;
+    /// the GPU memory fields are absent while it never had one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_mem_bytes: Option<u64>,
+    /// The highest live value during the run, in bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_mem_peak_bytes: Option<u64>,
+    /// Its sources' GPU resources live at the end of the run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_mem_resources: Option<u64>,
+    /// GPU resources its sources made in the run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_mem_creates: Option<u64>,
+    /// GPU resources of its sources freed in the run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_mem_destroys: Option<u64>,
 }
 
 /// One source's values over a run, times in nanoseconds.
@@ -163,6 +220,95 @@ pub struct ProfilerSource {
     pub removed: bool,
 }
 
+/// One encoder's values over a run (#6046), times in nanoseconds.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProfilerEncoder {
+    /// The encoder's name when the run first saw a call.
+    pub name: String,
+    /// The `mod_name` of the module that registered its type.
+    pub plugin: String,
+    /// `video` or `audio`.
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// Time in its encode calls per profiled frame.
+    pub encode_ns: u64,
+    /// The slowest encode call.
+    pub encode_max_ns: u64,
+    /// The encode calls.
+    pub encode_calls: u64,
+    /// The encoder was destroyed during the run.
+    pub removed: bool,
+}
+
+/// One output's values over a run (#6057), times in nanoseconds.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProfilerOutput {
+    /// The output's name when the run first saw a call.
+    pub name: String,
+    /// The `mod_name` of the module that registered its type.
+    pub plugin: String,
+    /// `raw` or `encoded`.
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// Time in its data calls (`raw_video`, `raw_audio`, `encoded_packet`)
+    /// per profiled frame.
+    pub output_ns: u64,
+    /// The slowest data call.
+    pub output_max_ns: u64,
+    /// The data calls.
+    pub output_calls: u64,
+    /// The output was destroyed during the run.
+    pub removed: bool,
+}
+
+/// One object's settings callbacks over a run (#6085), times in
+/// nanoseconds over the run, not per frame.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProfilerSettings {
+    /// The object's name when the run first saw a call.
+    pub name: String,
+    /// The `mod_name` of the module that registered its type.
+    pub plugin: String,
+    /// `source`, `encoder` or `output`.
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// Time in its `update` calls.
+    pub update_ns: u64,
+    /// The slowest `update` call.
+    pub update_max_ns: u64,
+    /// The `update` calls.
+    pub update_calls: u64,
+    /// Time in its `get_properties` calls.
+    pub properties_ns: u64,
+    /// The slowest `get_properties` call.
+    pub properties_max_ns: u64,
+    /// The `get_properties` calls.
+    pub properties_calls: u64,
+}
+
+/// One source's GPU resources over a run (#6087), made through libobs:
+/// textures, render targets, depth/stencil and stage surfaces, vertex and
+/// index buffers, at their logical size. `core` is libobs itself.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProfilerGpuMemory {
+    /// The source's name when it made its first resource.
+    pub name: String,
+    /// The `mod_name` of the module that registered its type, or `core`.
+    pub plugin: String,
+    /// Bytes live at the end of the run.
+    pub bytes: u64,
+    /// The highest live value during the run, in bytes.
+    pub peak_bytes: u64,
+    /// Resources live at the end of the run.
+    pub resources: u64,
+    /// Resources made in the run.
+    pub creates: u64,
+    /// Resources freed in the run.
+    pub destroys: u64,
+    /// The source was destroyed; what is live was never freed.
+    pub removed: bool,
+}
+
 /// The results of the active or the last run, highest render time first.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProfilerResults {
@@ -174,6 +320,22 @@ pub struct ProfilerResults {
     pub plugins: Vec<ProfilerPlugin>,
     /// Per source.
     pub sources: Vec<ProfilerSource>,
+    /// The encoders with calls in the run, highest encode time first
+    /// (#6046); absent without one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub encoders: Vec<ProfilerEncoder>,
+    /// The outputs with data calls in the run, highest output time first
+    /// (#6057); absent without one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outputs: Vec<ProfilerOutput>,
+    /// The objects with `update` or `get_properties` calls in the run,
+    /// highest time in both first (#6085); absent without one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub settings: Vec<ProfilerSettings>,
+    /// The sources with GPU resources in the run, highest peak first
+    /// (#6087); absent without one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gpu_memory: Vec<ProfilerGpuMemory>,
 }
 
 /// Backend seam over libobs's run procs.

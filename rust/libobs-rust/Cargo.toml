@@ -21,8 +21,16 @@ doctest = false
 # portal and session D-Bus inhibitors (#1500). On by default, so a plain
 # Cargo build matches a libobs built with GIO; libobs/cmake/os-linux.cmake
 # and os-freebsd.cmake drop the default and set it from find_package(Gio).
-default = ["gio"]
+#
+# ENABLE_PULSEAUDIO: the `pulse_context` shims call the C adapter of
+# audio-monitoring/pulse/pulseaudio-wrapper-fields.c.h, which only Linux and
+# FreeBSD with PulseAudio monitoring compile. On by default, so a plain Cargo
+# build matches the CMake default; os-linux.cmake and os-freebsd.cmake drop
+# the default and set it from ENABLE_PULSEAUDIO, and `ffi::pulse_context` is
+# empty on the other hosts either way.
+default = ["gio", "pulseaudio"]
 gio = ["obs-util/gio", "obs-media-io/gio"]
+pulseaudio = ["obs-audio-monitoring/pulseaudio"]
 # The tsan pass only: libobs/cmake/rust.cmake sets it from OBS_RUST_TSAN (#3507).
 tsan = ["obs-util/tsan"]
 
@@ -44,3 +52,7 @@ obs-source-seam = { path = "../obs-source-seam" }
 obs-audio-monitoring = { path = "../obs-audio-monitoring" }
 obs-data = { path = "../obs-data" }
 obs-properties = { path = "../obs-properties" }
+# The output-filename C ABI (#6114) is hidden from libobs: the frontend owns
+# the symbols, and the Tier 2 C tests link this archive to reach the shims.
+obs-output-filename = { path = "../obs-output-filename" }
+obs-output-filename-ffi = { path = "../obs-output-filename-ffi" }

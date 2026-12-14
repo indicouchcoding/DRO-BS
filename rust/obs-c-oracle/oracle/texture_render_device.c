@@ -1,14 +1,18 @@
-/* Test-only stand-in for the graphics.c functions texture-render.c.h calls.
+/* Test-only stand-in for the device dispatch texture-render.c.h calls.
  *
- * graphics.c stays C and libobs links the real functions. Cargo tests have
- * no graphics context, so this file defines the same public symbols as a
- * recording fake: every call, null destroys included, is appended to one
- * log in order, with its arguments. The Rust shim and the oracle build of
- * texture-render.c.h both call these, so Tier 3 compares their logs.
+ * The public gs_texture_destroy() and gs_zstencil_destroy() are Rust now;
+ * oracle_texrender_device_reset() points their device exports here, and the
+ * Rust shims reach them through the shared thread-local context. Every call,
+ * null destroys included, is appended to one log in order, with its
+ * arguments. The Rust shim and the oracle build of texture-render.c.h both
+ * call these, so Tier 3 compares their logs.
  *
  * Textures and zstencils are addresses in two static pools. Index 0 of each
  * is the "screen" target the device starts with; created handles count up
  * from 1 after every reset. */
+/* The shared context provider of texture_creators.c, renamed so the Rust
+ * gs_get_context() can share the test binary. */
+#define gs_get_context oracle_graphics_context_provider
 
 #include <stdarg.h>
 #include <stdbool.h>
@@ -17,7 +21,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "graphics/graphics.h"
+#include "graphics/graphics-internal.h"
 #include "util/base.h"
 #include "util/bmem.h"
 
@@ -58,8 +62,21 @@ void oracle_texrender_device_quiet(bool on);
 void oracle_texrender_device_fail_creates(uint32_t mask);
 void oracle_texrender_device_note(const char *text);
 void oracle_graphics_set_context_present(bool present);
+void oracle_graphics_clear_context_override(void);
+void oracle_viewport_entry_use_texture_device(void);
+void oracle_texrender_device_set_viewport(int x, int y, int width, int height);
+void oracle_texrender_device_projection_push(void);
+void oracle_texrender_device_projection_pop(void);
+void oracle_texrender_device_texture_destroy(gs_texture_t *texture);
+void oracle_texrender_device_zstencil_destroy(gs_zstencil_t *zstencil);
 gs_texture_t *oracle_texrender_texture_create(uint32_t width, uint32_t height, enum gs_color_format color_format,
 					      uint32_t levels, const uint8_t **data, uint32_t flags);
+
+static gs_texture_t *texrender_get_render_target(const gs_device_t *device);
+static gs_zstencil_t *texrender_get_zstencil_target(const gs_device_t *device);
+static enum gs_color_space texrender_get_color_space(gs_device_t *device);
+static void texrender_set_render_target_with_color_space(gs_device_t *device, gs_texture_t *tex,
+							 gs_zstencil_t *zstencil, enum gs_color_space space);
 
 RECORD_FORMAT static void record(const char *format, ...)
 {
@@ -109,7 +126,11 @@ int oracle_texrender_device_handle(const void *ptr)
 
 void oracle_texrender_device_reset(void)
 {
+	graphics_t *graphics;
+
+	oracle_graphics_clear_context_override();
 	oracle_graphics_set_context_present(true);
+	oracle_viewport_entry_use_texture_device();
 	next_texture = 0;
 	next_zstencil = 0;
 	fail_texture = false;
@@ -121,6 +142,16 @@ void oracle_texrender_device_reset(void)
 	device_zs = (gs_zstencil_t *)&zstencils[0];
 	device_space = GS_CS_709_EXTENDED;
 	oracle_texrender_device_clear_log();
+
+	/* The dispatch exports are now the Rust shims; they reach these
+	 * recording callbacks through the shared thread-local context. */
+	graphics = gs_get_context();
+	graphics->exports.device_get_render_target = texrender_get_render_target;
+	graphics->exports.device_get_zstencil_target = texrender_get_zstencil_target;
+	graphics->exports.device_get_color_space = texrender_get_color_space;
+	graphics->exports.device_set_render_target_with_color_space = texrender_set_render_target_with_color_space;
+	graphics->exports.gs_texture_destroy = oracle_texrender_device_texture_destroy;
+	graphics->exports.gs_zstencil_destroy = oracle_texrender_device_zstencil_destroy;
 }
 
 void oracle_texrender_device_fail(bool texture, bool zstencil)
@@ -198,12 +229,12 @@ gs_zstencil_t *gs_zstencil_create(uint32_t width, uint32_t height, enum gs_zsten
 	return (gs_zstencil_t *)&zstencils[next_zstencil];
 }
 
-void gs_texture_destroy(gs_texture_t *tex)
+void oracle_texrender_device_texture_destroy(gs_texture_t *texture)
 {
-	record("tex_destroy %d", oracle_texrender_device_handle(tex));
+	record("tex_destroy %d", oracle_texrender_device_handle(texture));
 }
 
-void gs_zstencil_destroy(gs_zstencil_t *zstencil)
+void oracle_texrender_device_zstencil_destroy(gs_zstencil_t *zstencil)
 {
 	record("zs_destroy %d", oracle_texrender_device_handle(zstencil));
 }
@@ -218,12 +249,23 @@ void gs_viewport_pop(void)
 	record("vp_pop");
 }
 
-void gs_projection_push(void)
+/* gs_projection_push(), gs_projection_pop() and gs_set_viewport() are the
+ * Rust viewport entrypoints now. They dispatch through
+ * obs_graphics_viewport_entry_context() from oracle/viewport_entrypoints.c;
+ * that fixture's texture-device mode, installed by
+ * oracle_texrender_device_reset(), points the three exports back here so the
+ * calls land in this one log for the C reference and the Rust shim alike. */
+void oracle_texrender_device_set_viewport(int x, int y, int width, int height)
+{
+	record("vp_set %d %d %d %d", x, y, width, height);
+}
+
+void oracle_texrender_device_projection_push(void)
 {
 	record("proj_push");
 }
 
-void gs_projection_pop(void)
+void oracle_texrender_device_projection_pop(void)
 {
 	record("proj_pop");
 }
@@ -232,36 +274,36 @@ void gs_projection_pop(void)
  * matrix calls now: without a context they reach this log as "mat_push",
  * "mat_pop" and "mat_identity" through oracle/matrix_entrypoints.c. */
 
-gs_texture_t *gs_get_render_target(void)
+static gs_texture_t *texrender_get_render_target(const gs_device_t *device)
 {
+	(void)device;
 	record("rt_get %d", oracle_texrender_device_handle(device_target));
 	return device_target;
 }
 
-gs_zstencil_t *gs_get_zstencil_target(void)
+static gs_zstencil_t *texrender_get_zstencil_target(const gs_device_t *device)
 {
+	(void)device;
 	record("zs_get %d", oracle_texrender_device_handle(device_zs));
 	return device_zs;
 }
 
-enum gs_color_space gs_get_color_space(void)
+static enum gs_color_space texrender_get_color_space(gs_device_t *device)
 {
+	(void)device;
 	record("cs_get %d", (int)device_space);
 	return device_space;
 }
 
-void gs_set_render_target_with_color_space(gs_texture_t *tex, gs_zstencil_t *zstencil, enum gs_color_space space)
+static void texrender_set_render_target_with_color_space(gs_device_t *device, gs_texture_t *tex,
+							 gs_zstencil_t *zstencil, enum gs_color_space space)
 {
+	(void)device;
 	record("rt_set %d %d cs%d", oracle_texrender_device_handle(tex), oracle_texrender_device_handle(zstencil),
 	       (int)space);
 	device_target = tex;
 	device_zs = zstencil;
 	device_space = space;
-}
-
-void gs_set_viewport(int x, int y, int width, int height)
-{
-	record("vp_set %d %d %d %d", x, y, width, height);
 }
 
 /* image-file.c.h's other graphics calls (obs-rust/obs-studio#1907). */

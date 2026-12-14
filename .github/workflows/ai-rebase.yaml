@@ -169,11 +169,11 @@ jobs:
         with:
           save-cache: ${{ github.ref == 'refs/heads/master' }}
       # rustfmt for resolved Rust files (the agent runs `soldr cargo fmt`).
-      - uses: zackees/setup-soldr@4e3a44497eb88880af87296957204db23452c2fe # merge of forge-ci/setup-soldr#729: reuse warm node-local Actions cache layers
+      - uses: zackees/setup-soldr@301830f80e2e1868eb6e70f5dcdffdce861c9144 # forge-ci/setup-soldr#770: job-env soldr override (Dell patched soldr); preserves cook-base-v4
         if: env.HAS_TOKEN == 'true'
         with:
           job-status: ${{ job.status }}
-          version: 0.9.61
+          version: 0.9.65
           build-cache: false
           save-cache-remote: ${{ github.ref == 'refs/heads/master' }}
       # The conflict resolver: the clud agent, unattended, on DeepSeek Flash

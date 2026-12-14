@@ -129,7 +129,29 @@ class GateJobs(unittest.TestCase):
         manifest = gate_jobs.expected_jobs(selected)
         self.assertIn("Build 🧱 / Windows Link Check 🔗 (x86_64-pc-windows-msvc)", manifest)
         self.assertNotIn("Build 🧱 / Rust Cross Test Link 🔗 (x86_64-pc-windows-msvc)", manifest)
-        self.assertIn("Build 🧱 / Rust Cross Test Link 🔗 (aarch64-apple-darwin)", manifest)
+        self.assertNotIn("Build 🧱 / Rust Cross Test Link 🔗 (aarch64-apple-darwin)", manifest)
+        self.assertIn("Build 🧱 / macOS Rust Artifacts 🐧", manifest)
+
+    def test_queue_requires_exactly_one_real_link_per_target(self):
+        from ci_scope import Scope
+        windows = ("Build 🧱 / Rust Cross Test Link 🔗 (x86_64-pc-windows-msvc)",
+                   "Build 🧱 / Windows Link Check 🔗 (x86_64-pc-windows-msvc)")
+        darwin = ("Build 🧱 / Rust Cross Test Link 🔗 (aarch64-apple-darwin)",
+                  "Build 🧱 / macOS Rust Artifacts 🐧")
+        for mac in (False, True):
+            for win in (False, True):
+                selected = Scope(core=True, macos=mac, windows=False, windows_link=win, cross_lint=True)
+                expected = gate_jobs.expected_jobs(selected)
+                links = {windows[win], darwin[mac]}
+                self.assertEqual(expected.intersection(windows + darwin), links)
+                for missing in links:
+                    rest = [dict(job(n, "success"), runner_name="linux") for n in expected - {missing}]
+                    self.assertEqual(blocking(rest, expected=expected), [missing])
+                    for record in (job(missing, "skipped"), job(missing, "cancelled"),
+                                   job(missing, "failure"), job(missing, None, "in_progress"),
+                                   dict(job(missing, "success"), runner_name="", runner_id=0, steps=[])):
+                        record.update(client_attested=True, proof_hit=True)
+                        self.assertEqual(blocking([*rest, record], expected=expected), [missing])
 
     def test_queue_manifest_requires_each_selected_leg_despite_proofs(self):
         from ci_scope import scope
@@ -142,7 +164,7 @@ class GateJobs(unittest.TestCase):
             "Build 🧱 / macOS Rust Artifacts 🐧",
             "Build 🧱 / Rust Tests 🦀 (windows, wine)",
             "Build 🧱 / Rust Tier 2 (windows, wine)",
-            "Build 🧱 / Rust Cross Test Link 🔗 (aarch64-apple-darwin)",
+            "Build 🧱 / Windows Link Check 🔗 (x86_64-pc-windows-msvc)",
             "Build 🧱 / Rust Tier 2 Linux 🐧 (tests OFF, all)",
             "Build 🧱 / Rust Tier 2 Linux 🐧 (tests ON, all)",
         }
@@ -470,6 +492,64 @@ class JobListCall(unittest.TestCase):
         printed = out.getvalue()
         self.assertIn("::error::", printed)
         self.assertIn("Server Error (502)", printed)
+
+    def test_settle_jobs_retries_eventual_consistency_none_conclusion(self):
+        expected = {"Build 🧱 / Rust Tier 2 Linux 🐧 (tests OFF, all)", "Build 🧱 / Rust Tier 2 Linux 🐧 (tests ON, all)"}
+        responses = [
+            [
+                job("Build 🧱 / Rust Tier 2 Linux 🐧 (tests OFF, all)", None, "in_progress"),
+                job("Build 🧱 / Rust Tier 2 Linux 🐧 (tests ON, all)", "success"),
+            ],
+            [
+                job("Build 🧱 / Rust Tier 2 Linux 🐧 (tests OFF, all)", "success"),
+                job("Build 🧱 / Rust Tier 2 Linux 🐧 (tests ON, all)", "success"),
+            ],
+        ]
+        slept = []
+        calls = 0
+
+        def fetch():
+            nonlocal calls
+            calls += 1
+            return responses.pop(0)
+
+        settled = gate_jobs.settle_jobs(expected, fetch=fetch, sleep=slept.append)
+        self.assertEqual(calls, 2)
+        self.assertEqual(len(slept), 1)
+        self.assertEqual(blocking(settled, expected=expected), [])
+
+    def test_settle_jobs_does_not_wait_when_a_job_already_failed(self):
+        expected = {"Build 🧱 / Fast Gate ⚡", "Build 🧱 / Rust Tier 2 Linux 🐧 (tests ON, all)"}
+        slept = []
+        calls = 0
+
+        def fetch():
+            nonlocal calls
+            calls += 1
+            return [
+                job("Build 🧱 / Fast Gate ⚡", "failure"),
+                job("Build 🧱 / Rust Tier 2 Linux 🐧 (tests ON, all)", None, "in_progress"),
+            ]
+
+        settled = gate_jobs.settle_jobs(expected, fetch=fetch, sleep=slept.append)
+        self.assertEqual(calls, 1)
+        self.assertEqual(slept, [])
+        self.assertIn("Build 🧱 / Fast Gate ⚡", blocking(settled, expected=expected))
+
+    def test_settle_jobs_stops_after_budget_if_job_never_settles(self):
+        expected = {"Build 🧱 / Rust Tier 2 Linux 🐧 (tests OFF, all)"}
+        slept = []
+        calls = 0
+
+        def fetch():
+            nonlocal calls
+            calls += 1
+            return [job("Build 🧱 / Rust Tier 2 Linux 🐧 (tests OFF, all)", None, "in_progress")]
+
+        settled = gate_jobs.settle_jobs(expected, fetch=fetch, sleep=slept.append, attempts=3, delay=1.0)
+        self.assertEqual(calls, 3)
+        self.assertEqual(slept, [1.0, 1.0])
+        self.assertEqual(blocking(settled, expected=expected), ["Build 🧱 / Rust Tier 2 Linux 🐧 (tests OFF, all)"])
 
 
 if __name__ == "__main__":

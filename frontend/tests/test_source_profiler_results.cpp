@@ -264,6 +264,250 @@ static void audio_filter_cases()
 	      "all audio filter fields or none");
 }
 
+static const char *encoder_json = R"({"active":false,"frames":3,
+ "plugins":[
+  {"plugin":"core","render_avg_ns":1,"render_max_ns":1,"tick_avg_ns":1,"late_frames":0},
+  {"plugin":"obs-x264","render_avg_ns":0,"render_max_ns":0,"tick_avg_ns":0,"late_frames":0,"encode_ns":833333,"encode_max_ns":300000,"encode_calls":20}],
+ "sources":[
+  {"name":"Scene","plugin":"core","render_avg_ns":1,"render_max_ns":1,"tick_avg_ns":1,"late_frames":0,"removed":false}],
+ "encoders":[
+  {"name":"Video","plugin":"obs-x264","type":"video","encode_ns":833333,"encode_max_ns":300000,"encode_calls":20,"removed":false},
+  {"name":"Audio","plugin":"obs-ffmpeg","type":"audio","encode_ns":500000,"encode_max_ns":400000,"encode_calls":10,"removed":true}]})";
+
+static void encoder_cases()
+{
+	std::map<std::string, std::string> names;
+	// The encoder time (#6046) on plugin rows and the encoders' rows.
+	SourceProfilerResults r = SourceProfilerParseResults(encoder_json, names);
+	check(r.valid, "results with encoders are valid");
+	check(r.hasEncode, "a row with encode time shows the encode column");
+	if (r.plugins.size() == 3 && r.plugins[1].sources.size() == 1 && r.plugins[2].sources.size() == 1) {
+		check(!r.plugins[0].times.encode, "a plugin without encoders has no encode time");
+		const auto &x264 = r.plugins[1];
+		check(x264.times.encode && x264.times.encode->ns == 833333 && x264.times.encode->maxNs == 300000 &&
+			      x264.times.encode->calls == 20,
+		      "the plugin's encode time is read");
+		const auto &video = x264.sources[0];
+		check(video.encoder && video.video && !video.removed && video.name == "Video",
+		      "a video encoder is a row under its plugin");
+		check(video.times.encode && video.times.encode->ns == 833333 && video.times.encode->calls == 20,
+		      "the encoder's encode time is read");
+		const auto &audio = r.plugins[2];
+		check(audio.plugin == "obs-ffmpeg" && audio.sources[0].encoder && !audio.sources[0].video &&
+			      audio.sources[0].removed,
+		      "an audio encoder of a plugin without a line gets the plugin's row, removed kept");
+	} else {
+		check(false, "three plugins, the encoders under theirs");
+	}
+
+	SourceProfilerResults none = SourceProfilerParseResults(results_json, names);
+	check(none.valid && !none.hasEncode, "results without encoders hide the encode column");
+
+	check(!SourceProfilerParseResults(
+		       R"({"active":false,"frames":1,"plugins":[{"plugin":"p","render_avg_ns":1,"render_max_ns":1,"tick_avg_ns":1,"late_frames":0,"encode_calls":2}],"sources":[]})",
+		       names)
+		       .valid,
+	      "all encode fields or none");
+	check(!SourceProfilerParseResults(R"({"active":false,"frames":1,"plugins":[],"sources":[],"encoders":{}})",
+					  names)
+		       .valid,
+	      "encoders is a list");
+	check(!SourceProfilerParseResults(
+		       R"({"active":false,"frames":1,"plugins":[],"sources":[],"encoders":[{"name":"V","plugin":"p","type":"video","encode_ns":1,"encode_max_ns":1,"removed":false}]})",
+		       names)
+		       .valid,
+	      "an encoder row has all its fields");
+	check(!SourceProfilerParseResults(
+		       R"({"active":false,"frames":1,"plugins":[],"sources":[],"encoders":[{"name":"V","plugin":"p","type":"subtitle","encode_ns":1,"encode_max_ns":1,"encode_calls":1,"removed":false}]})",
+		       names)
+		       .valid,
+	      "an encoder is video or audio");
+}
+
+static const char *output_json = R"({"active":false,"frames":3,
+ "plugins":[
+  {"plugin":"core","render_avg_ns":1,"render_max_ns":1,"tick_avg_ns":1,"late_frames":0},
+  {"plugin":"obs-avip","render_avg_ns":0,"render_max_ns":0,"tick_avg_ns":0,"late_frames":0,"output_ns":833333,"output_max_ns":300000,"output_calls":20}],
+ "sources":[
+  {"name":"Scene","plugin":"core","render_avg_ns":1,"render_max_ns":1,"tick_avg_ns":1,"late_frames":0,"removed":false}],
+ "outputs":[
+  {"name":"NDI","plugin":"obs-avip","type":"raw","output_ns":833333,"output_max_ns":300000,"output_calls":20,"removed":false},
+  {"name":"Recording","plugin":"obs-ffmpeg","type":"encoded","output_ns":500000,"output_max_ns":400000,"output_calls":10,"removed":true}]})";
+
+static void output_cases()
+{
+	std::map<std::string, std::string> names;
+	// The output time (#6057) on plugin rows and the outputs' rows.
+	SourceProfilerResults r = SourceProfilerParseResults(output_json, names);
+	check(r.valid, "results with outputs are valid");
+	check(r.hasOutput, "a row with output time shows the output column");
+	check(!r.hasEncode, "output time is not encode time");
+	if (r.plugins.size() == 3 && r.plugins[1].sources.size() == 1 && r.plugins[2].sources.size() == 1) {
+		check(!r.plugins[0].times.output, "a plugin without outputs has no output time");
+		const auto &avip = r.plugins[1];
+		check(avip.times.output && avip.times.output->ns == 833333 && avip.times.output->maxNs == 300000 &&
+			      avip.times.output->calls == 20,
+		      "the plugin's output time is read");
+		const auto &ndi = avip.sources[0];
+		check(ndi.output && !ndi.encoded && !ndi.encoder && !ndi.removed && ndi.name == "NDI",
+		      "a raw output is a row under its plugin");
+		check(ndi.times.output && ndi.times.output->ns == 833333 && ndi.times.output->calls == 20,
+		      "the output's output time is read");
+		const auto &rec = r.plugins[2];
+		check(rec.plugin == "obs-ffmpeg" && rec.sources[0].output && rec.sources[0].encoded &&
+			      rec.sources[0].removed,
+		      "an encoded output of a plugin without a line gets the plugin's row, removed kept");
+	} else {
+		check(false, "three plugins, the outputs under theirs");
+	}
+
+	SourceProfilerResults none = SourceProfilerParseResults(results_json, names);
+	check(none.valid && !none.hasOutput, "results without outputs hide the output column");
+
+	check(!SourceProfilerParseResults(
+		       R"({"active":false,"frames":1,"plugins":[{"plugin":"p","render_avg_ns":1,"render_max_ns":1,"tick_avg_ns":1,"late_frames":0,"output_calls":2}],"sources":[]})",
+		       names)
+		       .valid,
+	      "all output fields or none");
+	check(!SourceProfilerParseResults(R"({"active":false,"frames":1,"plugins":[],"sources":[],"outputs":{}})",
+					  names)
+		       .valid,
+	      "outputs is a list");
+	check(!SourceProfilerParseResults(
+		       R"({"active":false,"frames":1,"plugins":[],"sources":[],"outputs":[{"name":"O","plugin":"p","type":"video","output_ns":1,"output_max_ns":1,"output_calls":1,"removed":false}]})",
+		       names)
+		       .valid,
+	      "an output is raw or encoded");
+}
+
+static const char *settings_json = R"({"active":false,"frames":3,
+ "plugins":[
+  {"plugin":"core","render_avg_ns":1,"render_max_ns":1,"tick_avg_ns":1,"late_frames":0},
+  {"plugin":"obs-x264","render_avg_ns":0,"render_max_ns":0,"tick_avg_ns":0,"late_frames":0,"update_ns":3000000,"update_max_ns":2000000,"update_calls":2,"properties_ns":5000000,"properties_max_ns":5000000,"properties_calls":1}],
+ "sources":[
+  {"name":"Scene","plugin":"core","render_avg_ns":1,"render_max_ns":1,"tick_avg_ns":1,"late_frames":0,"removed":false}],
+ "settings":[
+  {"name":"x264","plugin":"obs-x264","type":"encoder","update_ns":3000000,"update_max_ns":2000000,"update_calls":2,"properties_ns":5000000,"properties_max_ns":5000000,"properties_calls":1},
+  {"name":"Mic","plugin":"linux-pulseaudio","type":"source","update_ns":1000000,"update_max_ns":1000000,"update_calls":1,"properties_ns":0,"properties_max_ns":0,"properties_calls":0}]})";
+
+static void settings_cases()
+{
+	std::map<std::string, std::string> names;
+	// The settings time (#6085) on plugin rows and the settings rows.
+	SourceProfilerResults r = SourceProfilerParseResults(settings_json, names);
+	check(r.valid, "results with settings are valid");
+	check(r.hasSettings, "a row with settings time shows the settings column");
+	check(!r.hasEncode && !r.hasOutput, "settings time is not encode or output time");
+	if (r.plugins.size() == 3 && r.plugins[1].sources.size() == 1 && r.plugins[2].sources.size() == 1) {
+		check(!r.plugins[0].times.update && !r.plugins[0].times.properties,
+		      "a plugin without settings calls has no settings time");
+		const auto &x264 = r.plugins[1];
+		check(x264.times.update && x264.times.update->ns == 3000000 && x264.times.update->maxNs == 2000000 &&
+			      x264.times.update->calls == 2,
+		      "the plugin's update time is read");
+		check(x264.times.properties && x264.times.properties->maxNs == 5000000 &&
+			      x264.times.properties->calls == 1,
+		      "the plugin's properties time is read");
+		const auto &encoder = x264.sources[0];
+		check(encoder.settings && encoder.kind == "encoder" && !encoder.encoder && !encoder.output &&
+			      encoder.name == "x264",
+		      "an encoder's settings row is under its plugin");
+		check(source_profiler_results_detail::SettingsMaxNs(encoder.times) == 5000000,
+		      "the column shows the slower callback");
+		const auto &mic = r.plugins[2];
+		check(mic.plugin == "linux-pulseaudio" && mic.sources[0].settings && mic.sources[0].kind == "source",
+		      "a settings row of a plugin without a line gets the plugin's row");
+		check(mic.sources[0].times.update && !mic.sources[0].times.properties,
+		      "a callback without calls has no time");
+		check(source_profiler_results_detail::SettingsMaxNs(mic.sources[0].times) == 1000000,
+		      "the column shows the only callback");
+	} else {
+		check(false, "three plugins, the settings rows under theirs");
+	}
+
+	SourceProfilerResults none = SourceProfilerParseResults(results_json, names);
+	check(none.valid && !none.hasSettings, "results without settings hide the settings column");
+
+	check(!SourceProfilerParseResults(
+		       R"({"active":false,"frames":1,"plugins":[{"plugin":"p","render_avg_ns":1,"render_max_ns":1,"tick_avg_ns":1,"late_frames":0,"update_calls":2}],"sources":[]})",
+		       names)
+		       .valid,
+	      "all update fields or none");
+	check(!SourceProfilerParseResults(R"({"active":false,"frames":1,"plugins":[],"sources":[],"settings":{}})",
+					  names)
+		       .valid,
+	      "settings is a list");
+	check(!SourceProfilerParseResults(
+		       R"({"active":false,"frames":1,"plugins":[],"sources":[],"settings":[{"name":"S","plugin":"p","type":"filter","update_ns":1,"update_max_ns":1,"update_calls":1,"properties_ns":0,"properties_max_ns":0,"properties_calls":0}]})",
+		       names)
+		       .valid,
+	      "a settings row is a source, encoder or output");
+	check(!SourceProfilerParseResults(
+		       R"({"active":false,"frames":1,"plugins":[],"sources":[],"settings":[{"name":"S","plugin":"p","type":"source","update_ns":1,"update_max_ns":1,"update_calls":1}]})",
+		       names)
+		       .valid,
+	      "a settings row has both callbacks");
+}
+
+static const char *gpu_memory_json = R"({"active":false,"frames":3,
+ "plugins":[
+  {"plugin":"core","render_avg_ns":1,"render_max_ns":1,"tick_avg_ns":1,"late_frames":0,"gpu_mem_bytes":16384,"gpu_mem_peak_bytes":32768,"gpu_mem_resources":1,"gpu_mem_creates":4,"gpu_mem_destroys":4},
+  {"plugin":"image-source","render_avg_ns":1,"render_max_ns":1,"tick_avg_ns":1,"late_frames":0,"gpu_mem_bytes":8294400,"gpu_mem_peak_bytes":8294400,"gpu_mem_resources":1,"gpu_mem_creates":1,"gpu_mem_destroys":0}],
+ "sources":[
+  {"name":"Scene","plugin":"core","render_avg_ns":1,"render_max_ns":1,"tick_avg_ns":1,"late_frames":0,"removed":false},
+  {"name":"Blur","plugin":"core","render_avg_ns":1,"render_max_ns":1,"tick_avg_ns":1,"late_frames":0,"removed":false}],
+ "gpu_memory":[
+  {"name":"Logo","plugin":"image-source","bytes":8294400,"peak_bytes":8294400,"resources":1,"creates":1,"destroys":0,"removed":true},
+  {"name":"Blur","plugin":"core","bytes":16384,"peak_bytes":32768,"resources":1,"creates":4,"destroys":4,"removed":false}]})";
+
+static void gpu_memory_cases()
+{
+	std::map<std::string, std::string> names;
+	// GPU memory (#6087) on plugin rows, on source rows and on own rows.
+	SourceProfilerResults r = SourceProfilerParseResults(gpu_memory_json, names);
+	check(r.valid, "results with GPU memory are valid");
+	check(r.hasGpuMemory, "a row with GPU memory shows the GPU memory column");
+	if (r.plugins.size() == 2 && r.plugins[0].sources.size() == 2 && r.plugins[1].sources.size() == 1) {
+		const auto &core = r.plugins[0];
+		check(core.times.gpuMemory && core.times.gpuMemory->bytes == 16384 &&
+			      core.times.gpuMemory->peakBytes == 32768 && core.times.gpuMemory->resources == 1 &&
+			      core.times.gpuMemory->creates == 4 && core.times.gpuMemory->destroys == 4,
+		      "the plugin's GPU memory is read");
+		check(!core.sources[0].times.gpuMemory, "a source without GPU resources has no GPU memory");
+		const auto &blur = core.sources[1];
+		check(blur.name == "Blur" && !blur.gpuMemoryOnly && blur.times.gpuMemory &&
+			      blur.times.gpuMemory->peakBytes == 32768,
+		      "GPU memory goes on the source's own row");
+		const auto &logo = r.plugins[1].sources[0];
+		check(logo.name == "Logo" && logo.gpuMemoryOnly && logo.removed && logo.times.gpuMemory &&
+			      logo.times.gpuMemory->bytes == 8294400 && logo.times.gpuMemory->destroys == 0,
+		      "a source with GPU memory only gets a row, removed");
+	} else {
+		check(false, "two plugins, the GPU memory on the sources' rows");
+	}
+
+	SourceProfilerResults none = SourceProfilerParseResults(results_json, names);
+	check(none.valid && !none.hasGpuMemory, "results without GPU memory hide the GPU memory column");
+
+	check(!SourceProfilerParseResults(
+		       R"({"active":false,"frames":1,"plugins":[{"plugin":"p","render_avg_ns":1,"render_max_ns":1,"tick_avg_ns":1,"late_frames":0,"gpu_mem_bytes":2}],"sources":[]})",
+		       names)
+		       .valid,
+	      "all GPU memory fields or none");
+	check(!SourceProfilerParseResults(R"({"active":false,"frames":1,"plugins":[],"sources":[],"gpu_memory":{}})",
+					  names)
+		       .valid,
+	      "gpu_memory is a list");
+	check(!SourceProfilerParseResults(
+		       R"({"active":false,"frames":1,"plugins":[],"sources":[],"gpu_memory":[{"name":"S","plugin":"p","bytes":1,"peak_bytes":1,"resources":1,"creates":1,"destroys":0}]})",
+		       names)
+		       .valid,
+	      "a GPU memory row has removed");
+	check(SourceProfilerMbText(1048576) == "1.04" && SourceProfilerMbText(9999) == "0.00" &&
+		      SourceProfilerMbText(8294400) == "8.29",
+	      "bytes to MB with 2 decimals, rounded down");
+}
+
 static void text_cases()
 {
 	check(SourceProfilerMsText(1240000) == "1.24", "ns to ms with 2 decimals");
@@ -301,6 +545,10 @@ int main()
 	queue_cases();
 	audio_cases();
 	audio_filter_cases();
+	encoder_cases();
+	output_cases();
+	settings_cases();
+	gpu_memory_cases();
 	text_cases();
 	return failures == 0 ? 0 : 1;
 }

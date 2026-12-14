@@ -28,6 +28,9 @@ mod iokit;
 mod locale;
 mod log_lines;
 mod nvml;
+// obs-output-filename (#6114): the frontend's other Rust, same category.
+#[path = "../../../obs-output-filename/tests/output_filename/main.rs"]
+mod output_filename;
 mod pdh;
 mod render_adapter;
 mod report;

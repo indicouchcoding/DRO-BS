@@ -28,9 +28,8 @@ you last read them (`git log -1 --format=%cs -- <file>`).
    attestation, what to do when CI fails.
 5. [docs/rust-port/troubleshooting.md](../../../docs/rust-port/troubleshooting.md):
    only when your environment errors.
-6. [SECURITY.md](../../../SECURITY.md): low-risk security bugs are
-   normal public bugs; high-risk ones (reachable by a remote party, or
-   leaking credentials) are reported privately.
+6. [SECURITY.md](../../../SECURITY.md): almost every bug is an ordinary
+   public bug; only anonymous remote exploits are reported privately.
 
 ## 1. Start from current master
 
@@ -92,6 +91,13 @@ validators. Optional Swift evidence is separate. It stamps only completed passes
 and signs the final amended commit. Legacy fallback remains diagnostic; absent
 or partial proof warns and still pushes unless `PUSH_REQUIRE_ATTESTATION=1`.
 Local tooling is optional for contributors.
+
+On NixOS/Dell worker hosts, ensure `xmllint` is on `PATH` (for `client-checks`)
+and set `TMPDIR=/tmp` if the session uses a dotted temp path such as
+`~/.clud/tmp` (so `obs-output-filename`'s no-extension reservation test sees a
+clean temp directory), so `./push` produces complete signed client attestation
+and fast PR admission. Use `./push --draft` when producing an attested draft PR
+to be combined into a stack of 5 (see §7a below).
 
 CI trusts only same-repository PRs with authenticated active obs-rust membership
 for BOTH author and valid final HEAD signer. Private lookup denial, forks,
@@ -192,17 +198,12 @@ when needed.
    one) until a maintainer answers `Decided:`. An idea with no agreed design
    belongs in Discussions, not an issue (coordination.md section 5).
    Protocol additions (obs-websocket) are additive fields only.
-5. **Security bug?** Apply the two tiers in
-   [SECURITY.md](../../../SECURITY.md#two-tiers). Only trusted input can
-   reach it (the local user, their own config, plugins, scripts, tests):
-   it's a normal public bug, so file, claim and fix it as usual. A remote
-   party can reach it (a server, a web page, network media, an
-   obs-websocket client, a file someone else sent) or it leaks
-   credentials: don't file, claim or push it; report it privately and
-   continue on the private fork the maintainers open. Unsure: report it
-   privately (a maintainer can move it to public). Never report it
-   upstream yourself: the OBS Project gets it in an encrypted disclosure
-   archive (the `obs-security-disclosure` skill).
+5. **Security bug?** Almost never. Apply
+   [SECURITY.md](../../../SECURITY.md#two-tiers): can an anonymous party on the network exploit it with no prior privileged access (plain-text credentials over the internet, TLS that does not verify, an unauthenticated network endpoint, a remote server or web page running code or reading local files)?
+   No (it needs the local user, their files, plugins, scripts, an
+   authenticated obs-websocket client, another local user or repo access):
+   it is an ordinary public bug, so file, claim and fix it as usual. Yes:
+   report it privately instead of filing it. Do not report "to be safe".
 6. No issue yet? File one first using the bug or port template
    (coordination.md section 5), then claim it. A meta or parent issue
    gets one native sub-issue per work item, never a tier list or
@@ -378,5 +379,39 @@ running, wait and retry.
   find and that the next worker would find again. If so, open a follow-up PR
   with a concept in `docs/knowledge/` ([when to write one](../../../docs/knowledge/index.md#when-to-write-a-concept)).
   Most PRs need none.
+
+## 7a. Attested-draft + stack-of-5 strategy (default for compatible work)
+
+To avoid saturating the merge queue with many small individual PRs while keeping
+each unit isolated, reviewable and attested:
+
+1. **Build one attested draft PR at a time** (one subagent/branch at a time in
+   the existing warm checkout — no new clones or worktrees).
+   - Claim the issue, follow RED -> GREEN and all applicable test tiers.
+   - Run `./push --draft` (with complete signed `prooft` attestation:
+     `client-lint`, `client-checks`, `client-test`, and final SSH commit
+     signature) so the branch is attested and published as a **draft PR**
+     without taking a merge-queue slot on its own.
+2. **Accumulate a stack of 5 similar attested draft PRs** that share the same
+   area, crate or unity group (for example, five `obs-core` ports in
+   `libobs.core+.h.c`, five `obs-scene` ports/extractions in
+   `libobs.core-source+.h.c`, or five `core-output` ports/extractions in
+   `libobs.core-output+.h.c`). Never mix unrelated changes just to reach five.
+3. **Combine and chaperone the stack PR of 5:**
+   - Branch fresh from `origin/master` (e.g. `batch/<area>-<topic>`) and apply
+     the 5 similar draft PRs in distinct per-issue commits, resolving any
+     shared-file merges (unity group include sorting, `rust/README.md`, module
+     registrations) and running the combined unit/parity/registration tests.
+   - Reference every issue (`Fixes #N` for completed ports, `Refs #N` otherwise)
+     and list every superseded draft PR in the stack PR body.
+   - Attest and push the stack PR via `./push` (complete signed `prooft`
+     attestation -> fast PR admission), mark it ready (`gh pr ready <stack>`),
+     and arm auto-merge (`gh pr merge <stack> --auto`) into the merge queue.
+   - **Chaperone and fix:** watch the stack PR through PR admission and the
+     merge queue; fix any conflict, lint, link, or test failure until it merges
+     into `master`.
+   - **Close superseded drafts:** immediately after the stack PR merges, close
+     all constituent draft PRs with a comment naming the merged stack PR
+     (`Superseded by and merged in #<stack>.`).
 
 Then return to step 1 for the next issue.

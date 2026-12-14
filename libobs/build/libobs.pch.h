@@ -11,6 +11,7 @@
 #include <inttypes.h>
 
 #include "obs-internal.h"
+#include "obs-context-name-lookup.h"
 
 /* obs-missing-files.c */
 #include "util/threading.h"
@@ -227,6 +228,10 @@
 
 #include "obs-scene-item-transform.h"
 
+/* obs-scene-item-transform-update.c */
+
+#include "obs-scene-item-transform-update.h"
+
 /* obs-scene-render-plan.c */
 
 #include "obs-scene-render-plan.h"
@@ -288,8 +293,11 @@
 #include "obs-source-volume.h"
 #include "obs-source-volume-mul.h"
 
+#include "audio-monitoring/monitoring-mix-period.h"
+#include "audio-monitoring/monitoring-mix.h"
 #include "media-io/audio-io.h"
 #include "obs-host/default-monitoring-device.h"
+#include "obs-host/monitoring-mix.h"
 #include "graphics/matrix3.h"
 #include "graphics/vec3.h"
 
@@ -337,3 +345,12 @@
 
 /* graphics/shader-parser.c */
 #include "graphics/shader-parser.h"
+
+/* obs-video-reset-repoint.c */
+#include "obs-video-reset-repoint.h"
+
+/* obs-video-init.c */
+#include "obs-video-init.h"
+
+/* obs-video-free.c */
+#include "obs-video-free.h"

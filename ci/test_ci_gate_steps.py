@@ -15,7 +15,7 @@ GEN-005 gives a workflow `run:` step a one-line shell budget. Four steps in
 - `flatpak-runtime-reuse`'s `Run Installed Flatpak with Saved Capture Profile`:
   the `tar -xf` of the downloaded OSTree repo, then `ci/flatpak_runtime.py`.
 - `tier2-setup-consumer`'s `Validate Prepared OFF and ON Suites`: the
-  `tar --zstd` extraction, the `bundle.json` `image_id` read, and the
+  `tar -xf` (plain tar or zstd) extraction, the `bundle.json` `image_id` read, and the
   `docker run` of `rust/tools/linux-validate/validate.sh`.
 
 RED first: committed while all four steps were still shell blocks and the
@@ -243,8 +243,8 @@ class InstallRuntimeDepsTest(unittest.TestCase):
     def test_mirrors_then_update_then_install(self):
         run = record('install-runtime-deps')
         self.assertEqual(run.status, 0, run.stderr)
-        self.assertEqual(len(run.calls), 3, run.calls)
-        mirror, update, install = run.calls
+        self.assertEqual(len(run.calls), 4, run.calls)
+        mirror, update, prefetch, install = run.calls
         self.assertEqual(mirror[0], '-E')
         self.assertTrue(mirror[1].endswith('/uv'), mirror)
         self.assertEqual(
@@ -252,6 +252,23 @@ class InstallRuntimeDepsTest(unittest.TestCase):
             ['run', '--no-project', str(ROOT / 'ci' / 'host_apt_mirrors.py')],
         )
         self.assertEqual(update, ['apt-get', *APT_OPTIONS, 'update', '-qq'])
+        self.assertEqual(prefetch[0], '-E')
+        self.assertTrue(prefetch[1].endswith('/uv'), prefetch)
+        self.assertEqual(
+            prefetch[2:],
+            [
+                'run',
+                '--no-project',
+                str(ROOT / 'ci' / 'apt_fast.py'),
+                '--prefetch-only',
+                '--bootstrap-aria2',
+                *APT_OPTIONS,
+                'install',
+                '-y',
+                '--no-install-recommends',
+                *PACKAGES,
+            ],
+        )
         self.assertEqual(
             install,
             ['apt-get', *APT_OPTIONS, 'install', '-y', '--no-install-recommends', *PACKAGES],
@@ -309,7 +326,6 @@ class ValidatePreparedSuitesTest(unittest.TestCase):
         self.assertEqual(
             run.calls[0],
             [
-                '--zstd',
                 '-xf',
                 str(run.root / 'tier2-input' / 'tier2-tree.tar.zst'),
                 '-C',

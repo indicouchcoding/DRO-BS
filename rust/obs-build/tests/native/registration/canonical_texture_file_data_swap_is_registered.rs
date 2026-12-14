@@ -4,7 +4,7 @@ use super::*;
 fn canonical_texture_file_data_swap_is_registered() {
     use obs_build::validation::graph::Graph;
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut graph = Graph::load(&root.join("test/cmocka/build/test-graph.json")).unwrap();
+    let mut graph = Graph::load(&root.join("test/cmocka/build/test-graph.d")).unwrap();
     let name = "test_texture_file_data_steps_rust";
     graph.targets.retain(|key, _| key == name);
     graph.tests.retain(|key, _| key == name);
@@ -50,9 +50,10 @@ fn canonical_texture_file_data_swap_is_registered() {
 #[test]
 fn standalone_texture_file_data_adapters_supply_private_max_size_callback() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let graph: serde_json::Value =
-        serde_json::from_slice(&fs::read(root.join("test/cmocka/build/test-graph.json")).unwrap())
-            .unwrap();
+    let graph: serde_json::Value = obs_build::validation::graph::Graph::read_value(
+        &root.join("test/cmocka/build/test-graph.d"),
+    )
+    .unwrap();
     let support: serde_json::Value = serde_json::from_slice(
         &fs::read(root.join("test/cmocka/build/rust-static-support.json")).unwrap(),
     )
@@ -61,7 +62,6 @@ fn standalone_texture_file_data_adapters_supply_private_max_size_callback() {
     for source in [
         "test/cmocka/texture-file-data-session-link-support.c",
         "test/cmocka/graphics-image-convert-link-support.c",
-        "test/cmocka/graphics-image-max-size-link-support.c",
         "test/cmocka/vertexbuffer-destroy-link-support.c",
     ] {
         assert!(sources.contains(&serde_json::json!(source)), "{source}");
@@ -70,10 +70,16 @@ fn standalone_texture_file_data_adapters_supply_private_max_size_callback() {
         fs::read_to_string(root.join("test/cmocka/texture-file-data-session-link-support.c"))
             .unwrap();
     assert!(adapter.contains("libobs/graphics/graphics-texture-file-data-adapter.c.h"));
-    let callback =
-        fs::read_to_string(root.join("test/cmocka/graphics-image-max-size-link-support.c"))
+    // The private max-size callback is now the Rust hidden shim, not a C
+    // link-support file (#6176).
+    let hidden =
+        fs::read_to_string(root.join("libobs/cmake/rust-hidden.d/obs-graphics-image_max_size.txt"))
             .unwrap();
-    assert!(callback.contains("libobs/graphics/graphics-image-max-size.c.h"));
+    assert!(
+        hidden
+            .lines()
+            .any(|line| line.trim() == "gs_image_max_texture_size")
+    );
     for (name, target) in graph["targets"].as_object().unwrap() {
         let sources = target["sources"].as_array().unwrap();
         assert!(
@@ -88,9 +94,10 @@ fn standalone_texture_file_data_adapters_supply_private_max_size_callback() {
 #[test]
 fn standalone_image_adapter_supplies_windows_host_imports() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let graph: serde_json::Value =
-        serde_json::from_slice(&fs::read(root.join("test/cmocka/build/test-graph.json")).unwrap())
-            .unwrap();
+    let graph: serde_json::Value = obs_build::validation::graph::Graph::read_value(
+        &root.join("test/cmocka/build/test-graph.d"),
+    )
+    .unwrap();
     let graph = serde_json::json!({"targets": {
         "test_video_stop_requested_rust": graph["targets"]["test_video_stop_requested_rust"]
     }});
@@ -185,9 +192,10 @@ obs_add_rust_static_support("{root}" native_owner)
 #[test]
 fn standalone_graphics_fixtures_bind_the_static_implementation() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let graph: serde_json::Value =
-        serde_json::from_slice(&fs::read(root.join("test/cmocka/build/test-graph.json")).unwrap())
-            .unwrap();
+    let graph: serde_json::Value = obs_build::validation::graph::Graph::read_value(
+        &root.join("test/cmocka/build/test-graph.d"),
+    )
+    .unwrap();
     for name in [
         "test_texture_file_data_steps_rust",
         "test_effect_parser_lifecycle_rust",

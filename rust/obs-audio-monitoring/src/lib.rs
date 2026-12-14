@@ -5,6 +5,9 @@
 //! that of `audio-monitoring/pulse/pulseaudio-monitor-format.c.h`, and
 //! [`pulse_monitor`] that of `audio-monitoring/pulse/pulseaudio-monitor-steps.c.h`
 //! (the monitor's open and write steps of `pulseaudio-output.c`),
+//! [`pulse_context`] that of `audio-monitoring/pulse/pulseaudio-wrapper.c.h`
+//! (the shared context, mainloop and stream wrappers every PulseAudio unit of
+//! the monitoring code goes through),
 //! [`monitor_delay`] that of `audio-monitoring/monitor-delay.c.h` (the stale
 //! cut and the front packet's verdict of the WASAPI monitor's
 //! `process_audio_delay()`) and `audio-monitoring/monitor-video-sync.c.h`
@@ -21,14 +24,26 @@
 
 #![deny(unsafe_code)]
 
+#[allow(unsafe_code)]
+pub mod contiguous_ring;
 pub mod coreaudio_devices;
+pub mod coreaudio_hal;
 pub mod coreaudio_pacing;
+pub mod linux_audio;
 pub mod monitor_delay;
+pub mod monitoring_mix;
 pub mod null_monitoring;
+#[allow(unsafe_code)]
+pub mod platform;
+pub mod pulse_context;
 pub mod pulse_format;
 pub mod pulse_monitor;
 pub mod pulse_stream_flags;
 pub mod speaker_layout;
+pub mod spsc_fifo;
+#[allow(unsafe_code)]
+pub mod triple_buffer;
+pub mod wasapi_period;
 
 #[allow(unsafe_code)]
 pub mod ffi;
