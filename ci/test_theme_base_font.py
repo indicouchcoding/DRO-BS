@@ -99,6 +99,15 @@ class ThemeBaseFontTest(unittest.TestCase):
         self.assertLess(hoist, body.index('setFont(baseFont);'))
         self.assertIn('defaultFont = font();', text)
 
+    def test_each_font_helper_is_defined_once(self):
+        # Upstream took this change as #6080; a merge that kept both copies
+        # compiled nowhere but MSVC, where it failed with C2084 (DROBS #19).
+        text = THEMES.read_text()
+        for helper in ('QStringList ParseFontFamilies(', 'void ApplyFontSize(',
+                       'bool TakeFontDeclarations(', 'bool HoistBaseFont('):
+            with self.subTest(helper=helper):
+                self.assertEqual(text.count('static ' + helper), 1)
+
     def test_hoist_base_font(self):
         compiler = shutil.which('c++')
         flags = subprocess.run(['pkg-config', '--cflags', '--libs', 'Qt6Gui'],
