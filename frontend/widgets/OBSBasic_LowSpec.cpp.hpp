@@ -4,6 +4,10 @@
 
 namespace {
 
+/* Browser sources that follow the canvas frame rate repaint at most this
+ * often in low-spec mode; one with its own custom FPS keeps it. */
+constexpr double kLowSpecBrowserFps = 30.0;
+
 /* The Qt UI effects low-spec mode turns off, with what they were before. */
 struct LowSpecEffect {
 	Qt::UIEffect effect;
@@ -82,6 +86,17 @@ void OBSBasic::ApplyLowSpecMode(bool enable)
 		QApplication::setEffectEnabled(e.effect, enable ? false : e.before);
 	}
 	setAnimated(!enable);
+
+	/* obs-browser's frame-rate cap (0: none). Without an obs-browser that
+	 * has the procedure, or without the browser source installed, nothing
+	 * handles the call. */
+	calldata_t cd = {};
+	calldata_set_float(&cd, "fps", enable ? kLowSpecBrowserFps : 0.0);
+	const bool capped = proc_handler_call(obs_get_proc_handler(), "obs_browser_set_frame_rate_cap", &cd);
+	calldata_free(&cd);
+	if (capped && enable) {
+		blog(LOG_INFO, "[DROBS] Browser sources capped at %.0f fps", kLowSpecBrowserFps);
+	}
 
 	blog(LOG_INFO, "[DROBS] Low-spec mode: %s", enable ? "on" : "off");
 }
