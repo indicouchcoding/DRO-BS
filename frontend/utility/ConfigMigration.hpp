@@ -2,10 +2,11 @@
 
 #include <filesystem>
 #include <functional>
+#include <iterator>
 #include <set>
 #include <stdexcept>
 #include <string>
-#include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -22,61 +23,75 @@ inline std::filesystem::path ConfigBaseDirectory(const char *root)
 	return base;
 }
 
-// Browser caches rebuild themselves and can hold tens of thousands of files,
-// some of them locked by a running browser helper. Copying them made the
-// first-start import slow and fragile (DROBS on a profile with ~26,000 CEF
-// cache files), so they are left behind.
-inline bool IsDisposableConfigDirectory(const std::filesystem::path &name)
+// The browser source's caches. The browser makes them again, they hold most of
+// the data, and their paths are the longest ones in the settings (#6814).
+// Cookies, local storage and the rest of the profile are settings.
+inline bool IsBrowserCache(const std::filesystem::path &directory)
 {
-	const auto text = name.u8string();
-	constexpr std::string_view suffix = "Cache";
-	return text == "CacheStorage" ||
-	       (text.size() >= suffix.size() && text.compare(text.size() - suffix.size(), suffix.size(), suffix) == 0);
-}
-
-inline void CopyConfigTree(const std::filesystem::path &source, const std::filesystem::path &destination,
-			   std::set<std::filesystem::path> &active)
-{
-	namespace fs = std::filesystem;
-	if (fs::is_directory(source)) {
-		const auto canonical = fs::canonical(source);
-		if (!active.insert(canonical).second) {
-			throw std::runtime_error("Configuration contains a directory symlink cycle");
-		}
-		fs::create_directories(destination);
-		for (const auto &entry : fs::directory_iterator(source)) {
-			if (entry.is_directory() && IsDisposableConfigDirectory(entry.path().filename())) {
-				continue;
-			}
-			CopyConfigTree(entry.path(), destination / entry.path().filename(), active);
-		}
-		active.erase(canonical);
-	} else if (fs::is_regular_file(source)) {
-		std::error_code error;
-		fs::copy_file(source, destination, fs::copy_options::overwrite_existing, error);
-		if (error) {
-			throw std::runtime_error("Unable to copy " + source.u8string() + ": " + error.message());
-		}
-	} else {
-		throw std::runtime_error("Configuration contains a file that cannot be safely copied: " +
-					 source.u8string());
+	static const std::set<std::filesystem::path> names{
+		"Cache",    "Code Cache",    "DawnCache",         "DawnGraphiteCache", "DawnWebGPUCache",
+		"GPUCache", "GrShaderCache", "GraphiteDawnCache", "ShaderCache",       "Service Worker",
+	};
+	if (names.count(directory.filename()) == 0) {
+		return false;
 	}
+	const auto parent = directory.parent_path();
+	for (auto part = parent.begin(); part != parent.end(); ++part) {
+		if (*part == "plugin_config" && std::next(part) != parent.end() && *std::next(part) == "obs-browser") {
+			return true;
+		}
+	}
+	return false;
 }
 
 inline void CopyConfigSnapshot(const std::filesystem::path &source, const std::filesystem::path &destination,
 			       std::set<std::filesystem::path> &active)
 {
 	namespace fs = std::filesystem;
+	// A link that resolves to neither a file nor a directory (dangling, or a
+	// socket) is runtime state of the other app, not a setting: CEF leaves
+	// SingletonLock/SingletonCookie/SingletonSocket in plugin_config/obs-browser.
+	if (fs::is_symlink(source) && !fs::is_regular_file(source) && !fs::is_directory(source)) {
+		return;
+	}
 	const auto canonical = fs::canonical(source);
 	const auto target = fs::weakly_canonical(destination);
 	const auto relative = target.lexically_relative(canonical);
 	if (!relative.empty() && *relative.begin() != "..") {
 		throw std::runtime_error("Configuration copy destination is inside its source");
 	}
-	if (fs::is_regular_file(source)) {
+	if (fs::is_directory(source)) {
+		if (IsBrowserCache(source)) {
+			return;
+		}
+		if (!active.insert(canonical).second) {
+			throw std::runtime_error("Configuration contains a directory symlink cycle");
+		}
+		fs::create_directories(destination);
+		for (const auto &entry : fs::directory_iterator(source)) {
+			CopyConfigSnapshot(entry.path(), destination / entry.path().filename(), active);
+		}
+		active.erase(canonical);
+	} else if (fs::is_regular_file(source)) {
 		fs::create_directories(destination.parent_path());
+		fs::copy_file(source, destination, fs::copy_options::overwrite_existing);
+	} else {
+		throw std::runtime_error("Configuration contains a file that cannot be safely copied");
 	}
-	CopyConfigTree(source, destination, active);
+}
+
+// A process that ended during its import leaves its temporary folder behind. The
+// folder holds only copies, and the caller has the migration lock, so no other
+// process uses it (#6815).
+inline void RemoveUnfinishedMigration(const std::filesystem::path &staging)
+{
+	namespace fs = std::filesystem;
+	std::error_code error;
+	fs::remove_all(staging, error);
+	if (fs::symlink_status(staging).type() != fs::file_type::not_found) {
+		throw std::runtime_error("Unable to remove the folder of an unfinished configuration migration: " +
+					 staging.u8string());
+	}
 }
 
 // The caller holds the frontend migration lock. Overrides pair an original
@@ -93,14 +108,14 @@ MigrateAppConfig(const std::filesystem::path &source, const std::filesystem::pat
 	if (!fs::exists(source)) {
 		return ConfigMigrationResult::NoSource;
 	}
-	const auto staging = destination.parent_path() / (destination.filename().string() + ".migration");
+	// Not longer than "obs-studio": each path that Windows accepts there (at
+	// most 259 characters) must also be valid here (#6814).
+	const auto staging = destination.parent_path() / "obs-rs.tmp";
 	fs::create_directories(destination.parent_path());
-	// The caller holds the migration lock, so a staging folder left by an
-	// earlier failed or interrupted import is never published: start over.
-	fs::remove_all(staging);
-	if (!fs::create_directory(staging)) {
-		throw std::runtime_error("Unable to create the configuration migration folder");
-	}
+	RemoveUnfinishedMigration(staging);
+	// The name that releases up to 1.0.1-beta.20261214 used.
+	RemoveUnfinishedMigration(destination.parent_path() / (destination.filename().string() + ".migration"));
+	fs::create_directory(staging);
 	struct Cleanup {
 		fs::path path;
 		~Cleanup()

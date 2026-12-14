@@ -41,6 +41,10 @@
 THREAD_LOCAL bool is_graphics_thread = true;
 THREAD_LOCAL bool is_audio_thread = true;
 
+/* The GPU memory owner (#6087) the source callback adapters set around each
+ * call is obs-core's own obs_gpu_owner_push() / _pop() (#6470), linked into
+ * the test binaries. */
+
 void oracle_ui_task_handler_queue(obs_task_t task, void *param, bool wait);
 
 typedef void (*tq_queue_fn)(enum obs_task_type type, obs_task_t task, void *param, bool wait);

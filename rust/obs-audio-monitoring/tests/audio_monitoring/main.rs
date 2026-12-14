@@ -3,13 +3,24 @@
 
 mod coreaudio_devices;
 mod coreaudio_devices_parity;
+mod coreaudio_hal;
 mod coreaudio_pacing;
 mod coreaudio_pacing_parity;
+mod linux_audio;
+mod mirrored_ring;
 mod monitor_delay;
 mod monitor_delay_parity;
+mod monitoring_mix;
+mod monitoring_mix_period;
 mod null_monitoring;
 mod null_monitoring_parity;
 mod pulse_backlog;
+mod pulse_context;
+// The shims the oracle compares against call the C adapter, which only Linux
+// and FreeBSD with PulseAudio monitoring compile (obs-data's dev-dependency
+// asks for the feature; this crate's `ffi::pulse_context` is empty elsewhere).
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+mod pulse_context_parity;
 mod pulse_flags;
 mod pulse_format;
 mod pulse_format_parity;
@@ -18,5 +29,8 @@ mod pulse_monitor_parity;
 mod pulse_parity;
 mod speaker_layout;
 mod speaker_layout_parity;
+mod spsc_fifo;
+mod triple_buffer;
 mod video_sync;
 mod video_sync_parity;
+mod wasapi_period;

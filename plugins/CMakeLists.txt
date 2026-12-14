@@ -22,6 +22,15 @@ macro(check_obs_browser)
       message(FATAL_ERROR "Required submodule 'obs-browser' not available.")
     else()
       add_core_module(obs-browser)
+      # A package built against a system CEF gets a version CI never tests
+      # (#3834): fail below the minimum, warn for anything but the pin. The
+      # submodule's find_package(CEF) set CEF_INCLUDE_DIR in its own scope.
+      if(ENABLE_BROWSER)
+        include("${CMAKE_SOURCE_DIR}/cmake/cef-version.cmake")
+        get_directory_property(obs_cef_include_dir DIRECTORY obs-browser DEFINITION CEF_INCLUDE_DIR)
+        obs_cef_platform(obs_cef_platform)
+        obs_check_cef_version("${obs_cef_include_dir}" "${CMAKE_SOURCE_DIR}/CMakePresets.json" ${obs_cef_platform})
+      endif()
       # The submodule's C++ sources include libobs/graphics/vec{2,3,4}.h and
       # libobs/util/profiler.h, whose nameless unions C4201 flags; the target is
       # defined by the submodule's own CMakeLists, so the exemption is applied
@@ -54,6 +63,9 @@ add_core_module(
     WITH_MESSAGE
 )
 add_core_module(aja-output-ui PLATFORMS WINDOWS MACOS LINUX WITH_MESSAGE)
+if(ENABLE_FRONTEND)
+  add_core_module(asio-output-ui PLATFORMS WINDOWS WITH_MESSAGE)
+endif()
 add_core_module(coreaudio-encoder PLATFORMS WINDOWS MACOS)
 add_core_module(
     decklink
@@ -113,7 +125,11 @@ if(ENABLE_VST3 AND ENABLE_FRONTEND)
   _obs_architecture_matches(x64 _vst3_x64)
   _obs_architecture_matches(x86_64 _vst3_x86_64)
   if(OS_MACOS OR _vst3_x64 OR _vst3_x86_64)
-    add_core_module(obs-vst3 PLATFORMS WINDOWS MACOS LINUX)
+    if(OBS_LIBOBS_BACKEND STREQUAL HYBRID)
+      add_core_module(obs-vst3 PLATFORMS WINDOWS MACOS LINUX)
+    else()
+      message(STATUS "VST3 requires the HYBRID libobs backend and is disabled")
+    endif()
   endif()
 endif()
 add_core_module(obs-webrtc)
@@ -126,6 +142,9 @@ add_core_module(rtmp-services)
 add_core_module(sndio PLATFORMS LINUX FREEBSD OPENBSD)
 add_core_module(text-freetype2)
 add_core_module(vlc-video WITH_MESSAGE)
+if(ENABLE_FRONTEND AND OBS_LIBOBS_BACKEND STREQUAL HYBRID)
+  add_core_module(win-asio PLATFORMS WINDOWS)
+endif()
 add_core_module(win-capture PLATFORMS WINDOWS)
 add_core_module(win-dshow PLATFORMS WINDOWS)
 add_core_module(win-wasapi PLATFORMS WINDOWS)

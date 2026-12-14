@@ -4,7 +4,7 @@ use super::*;
 fn canonical_source_draw_swap_is_registered() {
     use obs_build::validation::graph::{Graph, Source};
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut graph = Graph::load(&root.join("test/cmocka/build/test-graph.json")).unwrap();
+    let mut graph = Graph::load(&root.join("test/cmocka/build/test-graph.d")).unwrap();
     let name = "test_source_draw";
     graph.targets.retain(|key, _| key == name);
     graph.tests.retain(|key, _| key == name);
@@ -27,7 +27,6 @@ fn canonical_source_draw_swap_is_registered() {
     assert!(group.contains("#include \"libobs/obs-source-draw.c.h\""));
     let hybrid = fs::read_to_string(root.join("libobs/build/libobs.core-source+.h.c")).unwrap();
     assert!(!hybrid.contains("#include \"libobs/obs-source-draw.c.h\""));
-    assert!(hybrid.contains("#include \"libobs/obs-source.c.h\""));
     let exports =
         fs::read_to_string(root.join("libobs/cmake/rust-exports.d/obs-source-source_draw.txt"))
             .unwrap();

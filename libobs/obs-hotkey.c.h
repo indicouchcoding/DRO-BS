@@ -144,7 +144,18 @@ struct obs_hotkey_pair_fields obs_hotkey_pair_fields(obs_hotkey_pair_t *pair)
 
 bool obs_hotkey_pair_call_func(obs_hotkey_pair_t *pair, size_t half, obs_hotkey_t *hotkey, bool pressed)
 {
-	return pair->func[half](pair->data[half], pair->pair_id, hotkey, pressed);
+	obs_hotkey_pair_id pair_id = pair->pair_id;
+	bool acted = pair->func[half](pair->data[half], pair_id, hotkey, pressed);
+	if (!acted)
+		return false;
+
+	/* The func may have unregistered this pair, directly or by releasing
+	 * its owner, which freed it. The latch callers write into the pair
+	 * only on true, so report false for a pair that is gone (#6517). Pair
+	 * ids are never reused. */
+	obs_hotkey_pair_t *live;
+	HASH_FIND_HKEY(obs->hotkeys.hotkey_pairs, pair_id, live);
+	return live != NULL;
 }
 
 obs_hotkey_pair_id register_hotkey_pair_internal(obs_hotkey_registerer_t type, void *registerer,
@@ -180,19 +191,6 @@ obs_hotkey_pair_id register_hotkey_pair_internal(obs_hotkey_registerer_t type, v
 	return id;
 }
 
-static inline void *obs_id_(void *id_)
-{
-	return id_;
-}
-
-obs_hotkey_pair_id obs_hotkey_pair_register_frontend(const char *name0, const char *description0, const char *name1,
-						     const char *description1, obs_hotkey_active_func func0,
-						     obs_hotkey_active_func func1, void *data0, void *data1)
-{
-	return register_hotkey_pair_internal(OBS_HOTKEY_REGISTERER_FRONTEND, NULL, obs_id_, NULL, name0, description0,
-					     name1, description1, func0, func1, data0, data1);
-}
-
 static inline void enum_bindings(obs_hotkey_binding_internal_enum_func func, void *data)
 {
 	const size_t num = obs->hotkeys.bindings.num;
@@ -203,45 +201,50 @@ static inline void enum_bindings(obs_hotkey_binding_internal_enum_func func, voi
 	}
 }
 
-struct binding_find_data {
-	obs_hotkey_id id;
-	size_t *idx;
-	bool found;
-};
-
-static inline bool binding_finder(void *data, size_t idx, obs_hotkey_binding_t *binding)
+/* Releases the pressed bindings of id one at a time. A release can run the
+ * hotkey's callback, which may register hotkeys or load bindings and so grow,
+ * move or shrink the bindings array: it is read again after each release,
+ * from the start. A release clears its binding's pressed flag before the
+ * callback runs, so this ends. */
+static inline void release_bindings(obs_hotkey_id id)
 {
-	struct binding_find_data *find = data;
-	if (binding->hotkey_id != find->id)
-		return true;
-
-	*find->idx = idx;
-	find->found = true;
-	return false;
+	bool released;
+	do {
+		released = false;
+		for (size_t i = 0; i < obs->hotkeys.bindings.num; i++) {
+			obs_hotkey_binding_t *binding = &obs->hotkeys.bindings.array[i];
+			if (binding->hotkey_id == id && binding->pressed) {
+				obs_hotkey_binding_release(binding);
+				released = true;
+				break;
+			}
+		}
+	} while (released);
 }
 
-static inline bool find_binding(obs_hotkey_id id, size_t *idx)
-{
-	struct binding_find_data data = {id, idx, false};
-	enum_bindings(binding_finder, &data);
-	return data.found;
-}
-
+/* Releases, then removes every binding of id in one pass with no callback
+ * running, keeping the others in order (#6516). It used to find and erase
+ * one binding at a time, a scan and a memmove each: quadratic in the number
+ * of bindings, with the hotkey mutex held. It also erased by an index found
+ * before the release, which a callback that loads bindings can move. */
 static inline bool remove_bindings(obs_hotkey_id id)
 {
-	bool removed = false;
-	size_t idx;
-	while (find_binding(id, &idx)) {
-		obs_hotkey_binding_t *binding = &obs->hotkeys.bindings.array[idx];
+	release_bindings(id);
 
-		if (binding->pressed)
-			obs_hotkey_binding_release(binding);
+	obs_hotkey_binding_t *bindings = obs->hotkeys.bindings.array;
+	const size_t num = obs->hotkeys.bindings.num;
+	size_t kept = 0;
 
-		da_erase(obs->hotkeys.bindings, idx);
-		removed = true;
+	for (size_t i = 0; i < num; i++) {
+		if (bindings[i].hotkey_id == id)
+			continue;
+		if (kept != i)
+			bindings[kept] = bindings[i];
+		kept++;
 	}
 
-	return removed;
+	obs->hotkeys.bindings.num = kept;
+	return kept != num;
 }
 
 /* The private seam of obs-hotkey-seam.h: what the hotkey save and load functions

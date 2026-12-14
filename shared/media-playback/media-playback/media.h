@@ -85,11 +85,21 @@ struct mp_media {
 	 * microseconds), 0 if unknown: the media time and seeks count from it */
 	int64_t start_time;
 	int64_t measured_frames;
+	/* What mp_media_get_duration() and mp_media_get_frames() report of the
+	 * open context, taken under the mutex when m->fmt is published: the
+	 * media thread's av_read_frame() changes the context without it
+	 * (#6702). header_video_stream < 0: no video stream. */
+	int64_t header_duration;
+	int header_video_stream;
+	int64_t header_nb_frames;
+	AVRational header_frame_rate;
 
 	uint64_t interrupt_poll_ts;
 
 	pthread_mutex_t mutex;
 	os_sem_t *sem;
+	/* wakes the frame sleep early for a request (#6564) */
+	os_event_t *wake;
 	bool preload_frame;
 	bool stopping;
 	bool looping;

@@ -93,7 +93,7 @@ What not to do:
 Known pitfall: zccache has replayed stale Rust compiler output. Both the build
 and release workflows set `SOLDR_RUSTC_WRAPPER=none` for setup/cook and native
 Rust consumers; the local gate sets it too (`OBS_GATE_ZCCACHE=1` opts back in
-locally). Pinned soldr 0.9.61 defaults to the managed wrapper without this
+locally). Pinned soldr 0.9.65 defaults to the managed wrapper without this
 override, and [zccache#1943](https://github.com/zackees/zccache/issues/1943)
 remains unresolved. This safeguard preserves standalone C/C++ compiler
 caching and soldr cook/target archives. All seven setup-soldr callsites also
@@ -169,7 +169,7 @@ input header's recorded mtime before clang loads it; real content changes
 remain subject to clang's validation. This fixes `#pragma once` redefinitions
 after touches or checkouts without relaxing PCH validation.
 
-The pinned soldr 0.9.61 embeds zccache 1.15.23, including the wrapper
+The pinned soldr 0.9.65 embeds zccache 1.15.26, including the wrapper
 selected by the optional `ENABLE_ZCCACHE` CMake module. Updating the standalone
 installer alone does not update that embedded wrapper. Matching the versions
 does not establish Rust compiler-cache correctness: the Rust wrapper bypass
@@ -478,8 +478,8 @@ executables are included in slice (a)'s final checksummed bundle.
 
 `rust-tests-macos-build` in the existing build workflow prepares the full bundle
 on Linux. It uses the existing per-job `mq-heavy-labels` routing with
-`ubuntu-26.04` fallback. Both hosted and Dell producers upload the same gzip
-archive and SHA256 sidecar; the job outputs its immutable artifact ID and real
+`ubuntu-26.04` fallback. When native execution is eligible, hosted and
+Dell producers upload the same gzip archive and SHA256 sidecar. The job outputs its immutable artifact ID and real
 checkout parent, so a macOS-only rerun retains the producer's original attempt; neither uses local runner handoff. The archive keeps
 hidden build-script files and permissions. The consumer verifies the archive
 before extracting, then verifies all manifest file checksums before any test.
@@ -489,9 +489,10 @@ share the existing `qt_sdk` scope. A missing Qt payload fails before execution.
 
 Native macOS execution (`Rust Tests 🦀 (macos-26)`, `Rust Tier 2 (macos-26)`) no
 longer runs on PRs or in the merge queue (#5846, #5843): they run on schedule,
-workflow_dispatch, release and master push. The queue keeps the Linux macOS
-artifact build, the aarch64-apple-darwin cross test link and the mac-arm64
-Tier 2 link check.
+workflow_dispatch, release and master push. On PRs and merge groups, selected
+producers still check the manifest but skip packing and uploading.
+The queue keeps the Linux macOS artifact build and the mac-arm64 Tier 2 link
+check. The producer covers the Darwin test link when selected.
 
 The `Rust Tests 🦀 (macos-26)` check needs a successful producer and only
 runs the bundle. Its setup consists of checkout for source/fixture assertions
@@ -887,10 +888,11 @@ PR and queue events so fallback analysis actually executes.
 `./push` resolves the CI-pinned soldr wheel through `uv run --no-project --no-build --with soldr==<pin>`
 (cached by uv), using `cmake/common/soldr.cmake`'s version, which self-tests keep equal
 to every setup-soldr workflow input. Its directory leads PATH only during attestation;
-your installed tools stay unchanged. Proof commands clear inherited `SOLDR_*`,
-`RUSTUP_TOOLCHAIN`, Rust executable/wrapper selectors and their `CARGO_BUILD_*` equivalents,
-so the repository toolchain and lane settings apply. To use an already installed copy,
-set `PUSH_SOLDR=/absolute/path/to/soldr` (or `soldr.exe`); it must report the exact CI version.
+your installed tools stay unchanged. Proof commands preserve `SOLDR_CACHE_DIR`
+and clear other inherited `SOLDR_*`, `RUSTUP_TOOLCHAIN`, Rust executable/wrapper
+selectors and their `CARGO_BUILD_*` equivalents, so the repository toolchain
+and lane settings apply. To use an already installed copy, set
+`PUSH_SOLDR=/absolute/path/to/soldr` (or `soldr.exe`); it must report the exact CI version.
 Bootstrap/version failures use ordinary PR CI, or refuse with `PUSH_REQUIRE_ATTESTATION=1`.
 
 CI Mode extracts `ci/pr_attestation.py` from the immutable PR BASE and runs it
@@ -950,17 +952,13 @@ Gate and main cross jobs also own native compilation/linking, so partial client
 evidence conservatively runs them in full. Cross lint never proves native tests,
 Tier 2 runtime or ABI/hardware/package behavior.
 
-On merge groups with explicit cumulative `cross_lint` scope, the macOS Rust
-Tests job leaves formatting to Fast Gate and Clippy to the required macOS
-arm64 cross leg (#4999). That linked cross leg lints `--workspace --all-targets`,
-including the category tests and C oracle; its Dylint scope stays unchanged.
-CI Gate requires both replacement jobs to execute successfully on the merge
-result. Missing/false scope, measurement-only modes and other events keep Darwin
-analysis on the Linux artifact producer (#5008). Rust tests, runnable doctests and every Tier 2
-pass still execute on macOS. The two inspected jobs spent 155–162 seconds in
-native Clippy plus 8–11 seconds in formatting; this is the expected native
-runner saving, pending hosted validation, with extra test/oracle analysis on
-the existing Linux cross runner.
+On merge groups the macOS Rust Artifacts job checks formatting and links
+the locked arm64 test workspace even for deferred changes. Clippy and Dylint
+run before queue entry. The queue cross job only links tests, so the producer
+can cover its Darwin target without replacing any lint or runtime checks.
+The earlier native analysis measurements (#4999, #5008) covered 155–162 seconds
+of Clippy and 8–11 seconds of formatting. Those costs are separate from the
+queue link.
 
 Outsiders need no client tools. `./push` warns and falls back if local tools or
 signing are unavailable; `PUSH_REQUIRE_ATTESTATION=1` is the opt-in strict mode.
@@ -1357,8 +1355,10 @@ compilation, complete Linux Tier 2 OFF and ON suites, Qt, and selected native
 Windows/macOS Rust tests and Tier 2. Shared/core changes select both native
 hosts, matching core master-push coverage; platform paths retain their existing
 selection. Every non-docs group links Windows MSVC test binaries in the
-dedicated Windows Link Check and links macOS arm64 test binaries in the cross
-matrix. Clippy and Dylint run for all six targets on the client or in PR
+dedicated Windows Link Check and links macOS arm64 test binaries in macOS Rust
+Artifacts when selected. The cross matrix retains uncovered targets and skips
+when both links are covered. CI Gate independently requires the selected jobs.
+Clippy and Dylint run for all six targets on the client or in PR
 fallback, before queue entry. GNU-oracle linking remains in Fast Gate when
 its inputs select it. Docs-only groups retain their Fast Gate skip.
 
@@ -1466,8 +1466,8 @@ On merge groups, Event Data uses a bounded Forge build-runner reservation
 when the pool is selected and a lease class is configured. With no ready
 lease it runs hosted. Its full history checkout needs a build-sized runner. CI Mode uses the quick runner when configured and
 skips PR-only admission steps. Both use hosted runners when their routing
-inputs are absent. Format, Fast Gate, Cross Compile, Qt, app builds, proof
-publication, queue cancellation and CI Gate use hosted runners.
+inputs are absent. Format, Fast Gate, Cross Compile, Qt and app builds use
+hosted (or pool) runners; the light jobs listed below use forge-quick.
 
 On `merge_group` the selector job itself runs on the org's `forge-quick` admin
 runners when the repository variable `FORGE_QUICK_LABELS` holds their labels
@@ -1475,8 +1475,26 @@ runners when the repository variable `FORGE_QUICK_LABELS` holds their labels
 in the hosted queue (#5376). forge-quick runs one job per ephemeral container
 with a 120-second wall clock, 256 MiB (its tmpfs workspace included), half a CPU,
 no Docker and no LAN; the job therefore checks out `ci/` blobless and pins
-`setup-uv` to the image's cached uv 0.13.7. PR, push and scheduled runs keep
-`ubuntu-latest`. Kill switch: delete the variable
+`setup-uv` to the image's cached uv 0.13.7. Jobs on forge-quick, each with the
+hosted `ubuntu-latest` fallback:
+
+| Job | Events on forge-quick | Fork PRs |
+| --- | --- | --- |
+| Select Merge Queue Runner (`ci.yml`) | `merge_group`, same-repo `pull_request` | job skipped |
+| Cancel Superseded Queue Runs (`ci.yml`) | `merge_group` | not run |
+| CI Gate ✅ (`ci.yml`, required check) | `merge_group`, same-repo `pull_request` | `ubuntu-latest` |
+| CI Mode (`build-project.yaml`) | `merge_group` | `ubuntu-latest` |
+| Reserve Event Data / Tier 2 Linux Build Runner | `merge_group` | not run |
+| Select Push Runner (`push.yaml`) | master push | not run |
+
+Jobs that stay hosted on purpose: Format (about 2.5 min), Event Data and PR
+CI Mode (full-history checkout), Validate Data (full checkout and
+validators), the lane-proof jobs (`actions/upload-artifact` is not on the
+forge-quick action allowlist, RUN-004), the queue Cache Janitor (#4847), and
+`welcome.yaml` (fork-triggered `pull_request_target`). `claim-bot.yaml` calls
+the org reusable workflow `obs-rust/.github`, whose runner is set there.
+`ci/test_mq_runner_routing.py` pins this routing. Push and scheduled runs
+otherwise keep hosted runners. Kill switch: delete the variable
 (`gh variable delete FORGE_QUICK_LABELS -R obs-rust/obs-studio`) and the next
 run selects on hosted again.
 
@@ -1994,6 +2012,30 @@ runner-minutes. All four failed Fast Gates used Dell runners, so full matrix
 execution at that median would add about 36.83 runner-minutes across the
 sample (1.23 per run), before cancellation savings. Successful runs add no work.
 
+## Compression policy
+
+Compression policy comes from setup-soldr's `zstd-level` input (default
+`auto`), then `SETUP_SOLDR_ZSTD_LEVEL`, then a pre-set `ZSTD_CLEVEL`, then
+its runner-aware default, adopted from merged
+[forge-ci/setup-soldr#677](https://github.com/forge-ci/setup-soldr/pull/677)
+(`9c2ae3f77c49e12dba1e9b6d22692ba38496473e`; the workflows now run `301830f8`, which preserves that behaviour).
+
+The Tier 2 pack runs after setup-soldr and uses `tar --zstd` with no explicit
+level or thread count. Its zstd child inherits `ZSTD_CLEVEL` and
+`ZSTD_NBTHREADS`; unset values retain the existing hosted defaults. The cache
+wrapper also leaves those variables untouched. setup-soldr exports
+`SOLDR_ZSTD_LEVEL` for soldr's in-process compression; no OBS workflow sets
+runner-specific levels. The Qt and touched-target ccache stores use zstd as a
+library, so their config explicitly reads `${ZSTD_CLEVEL:-1}` (the existing
+ccache default). The Qt job has no setup-soldr step and can still consume a
+caller-provided environment value.
+
+Kept trees remain unpacked, and `zccache snapshot` records JSON metadata.
+Tier 2 readers use `tar -xf` to accept both zstd and plain tar packs under the
+established artifact name. The manual setup-image producer stays hosted with
+its existing `zstd -T2 -3` policy. Artifact ZIP and non-zstd codecs retain
+existing settings; `ZSTD_CLEVEL` does not configure those codecs.
+
 ## Tier 2 execution and Fast Gate overlap
 
 The Windows and macOS validators opt into `OBS_BUILD_NATIVE_TIER2` and build
@@ -2042,9 +2084,13 @@ serial retries; it must fail three times to fail the lane.
 
 The local gate's Linux Rust test commands use a checksum-pinned nextest
 0.9.143 binary to schedule the existing category tests globally, with at most
-four concurrent tests. A host with more cores can raise that bound with
+six concurrent tests. A host with more cores can raise that bound with
 `OBS_GATE_TEST_THREADS` (a positive integer); CI sets nothing, so CI keeps
-four. The tool is installed in a local cache only when scope
+six. Native-build and pipe-parity tests start ahead of the bulk queue so their
+slow tail overlaps ordinary tests (#4896). Native builds still run at most two
+at a time; priority changes neither test selection nor concurrency, retries or
+time budgets. The full profile inherits the same priority. The tool is installed
+in a local cache only when scope
 selects Rust tests; there is no new Actions-cache writer. Other hosts keep the
 existing Cargo runner. All commands still go through `soldr cargo`, with the
 existing Rust wrapper bypass.

@@ -4,6 +4,7 @@ function(_graphics_effect_file_link_support)
     test_effect_param_types_steps_rust
     test_effect_parser_blocks_rust
     test_effect_parser_compile_rust
+    test_effect_parser_funcs_rust
     test_effect_parser_lifecycle_rust
     test_effect_parser_params_rust
     test_effect_parser_passes_rust
@@ -11,6 +12,7 @@ function(_graphics_effect_file_link_support)
     test_graphics_ffmpeg_pq_steps_rust
     test_graphics_ffmpeg_route_steps_rust
     test_graphics_ffmpeg_wic_checks_rust
+    test_graphics_ffmpeg_wic_sizes_rust
     test_graphics_immediate_steps_rust
     test_graphics_state_stacks_rust
     test_nsgif_decode_rust

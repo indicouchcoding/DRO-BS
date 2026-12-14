@@ -56,7 +56,9 @@
 #define NUM_CHANNELS 3
 #define MICROSECOND_DEN 1000000
 #define NUM_ENCODE_TEXTURES 10
-#define NUM_ENCODE_TEXTURE_FRAMES_TO_WAIT 1
+/* 0, not upstream's 1 (#6573): output_frame() posts gpu_encode_semaphore
+ * only after gs_flush(), so no wakeup has to be dropped. */
+#define NUM_ENCODE_TEXTURE_FRAMES_TO_WAIT 0
 
 static inline int64_t packet_dts_usec(struct encoder_packet *packet)
 {
@@ -160,6 +162,12 @@ struct obs_disabled_module {
 };
 
 extern void free_module(struct obs_module *mod);
+
+/* obs_load_sources() brackets the creation of its sources with these, so the
+ * core proc "sources_loading" can tell a source created by a scene
+ * collection load from one created at runtime (#6084). */
+extern void obs_sources_loading_enter(void);
+extern void obs_sources_loading_exit(void);
 
 struct obs_module_path {
 	char *bin;
@@ -292,7 +300,8 @@ struct obs_hotkey_pair_fields {
  * second half of a pair, with the pair as data. They run with the hotkey mutex
  * held. They reach the pair through obs_hotkey_pair_fields(), and call a
  * half's func (half 0 or 1) through obs_hotkey_pair_call_func(), in
- * obs-hotkey.c. Not exported. */
+ * obs-hotkey.c, which returns false when the func unregistered the pair
+ * (it is freed then, and its latch must not be written). Not exported. */
 void obs_hotkey_pair_first_func(void *data, obs_hotkey_id id, obs_hotkey_t *hotkey, bool pressed);
 void obs_hotkey_pair_second_func(void *data, obs_hotkey_id id, obs_hotkey_t *hotkey, bool pressed);
 struct obs_hotkey_pair_fields obs_hotkey_pair_fields(obs_hotkey_pair_t *pair);
@@ -323,6 +332,12 @@ obs_hotkey_pair_id register_hotkey_pair_internal(obs_hotkey_registerer_t type, v
 void obs_hotkeys_context_release(struct obs_context_data *context);
 
 void obs_hotkeys_free(void);
+
+/* obs-core-hotkeys-init.c: obs_init() starts the core's hotkeys,
+ * obs_shutdown() stops and frees them (#6536). */
+bool obs_init_hotkeys(void);
+void stop_hotkeys(void);
+void obs_free_hotkeys(void);
 
 /* Background hotkeys provided by the desktop (obs-hotkey.h); all zero, so
  * OBS_HOTKEYS_BACKGROUND_NATIVE, unless a platform client fills it in. */
@@ -441,21 +456,28 @@ enum view_type {
 
 struct obs_view {
 	pthread_mutex_t channels_mutex;
-	obs_source_t *channels[MAX_CHANNELS];
-	enum view_type type;
+	obs_source_t *channels[MAX_CHANNELS]; /* C-reference store; hybrid mirror */
+	enum view_type type;                  /* C-reference store; hybrid mirror */
+	void *state;                          /* appended: Rust-owned ViewState (#6149) */
 };
 
 extern bool obs_view_init(struct obs_view *view, enum view_type type);
 extern void obs_view_free(struct obs_view *view);
 
-/* Hidden accessors (obs-view.c) for obs-view-api.c and its Rust port
- * (obs-core's view module, #1933): struct obs_view, a source's removed flag
- * and the video mixes list, one step each. */
+/* Hidden accessors for obs-view-api.c and its Rust port (obs-core's view
+ * module, #1933), and the state slot appended for the Phase 6 ownership step
+ * (#6149): struct obs_view, a source's removed flag and the video mixes list,
+ * one step each. obs-view.c keeps the mutex, the mixes and the state slot
+ * (obs_view_state_ref()); the field accessors below are the reference C's
+ * obs-view-state.c or the hybrid's Rust exports, and obs_view_state_free()
+ * frees the Rust state when a view is torn down outside obs_view_free(). */
 extern size_t obs_view_struct_size(void);
 extern bool obs_view_mutex_init(struct obs_view *view);
 extern void obs_view_mutex_destroy(struct obs_view *view);
 extern void obs_view_lock(struct obs_view *view);
 extern void obs_view_unlock(struct obs_view *view);
+extern void **obs_view_state_ref(struct obs_view *view);
+extern void obs_view_state_free(struct obs_view *view);
 extern enum view_type obs_view_get_type(const struct obs_view *view);
 extern void obs_view_set_type(struct obs_view *view, enum view_type type);
 extern obs_source_t *obs_view_channel(const struct obs_view *view, size_t channel);
@@ -470,6 +492,16 @@ extern size_t obs_view_mix_count(void);
 extern struct obs_view *obs_view_mix_view(size_t i);
 extern void obs_view_mix_clear_view(size_t i);
 extern struct obs_video_info *obs_view_mix_info(size_t i);
+
+/* The legacy fields' compatibility mirror (#6149), in obs-view-mirror.c for
+ * both builds: the hybrid's accessors keep the fields in step with
+ * ViewState, and read them here for a view with no state (a stack or foreign
+ * view, or after obs_view_free). The C reference never calls them. */
+extern enum view_type obs_view_mirror_type(const struct obs_view *view);
+extern void obs_view_mirror_set_type(struct obs_view *view, enum view_type type);
+extern obs_source_t *obs_view_mirror_channel(const struct obs_view *view, size_t channel);
+extern void obs_view_mirror_set_channel(struct obs_view *view, size_t channel, obs_source_t *source);
+extern void obs_view_mirror_clear_channels(struct obs_view *view);
 
 /* ------------------------------------------------------------------------- */
 /* displays */
@@ -561,6 +593,8 @@ struct obs_core_video_mix {
 	struct deque gpu_encoder_avail_queue;
 	DARRAY(obs_encoder_t *) gpu_encoders;
 	os_sem_t *gpu_encode_semaphore;
+	/* frames queued this tick, posted after gs_flush() (#6573) */
+	long gpu_encode_pending_posts;
 	os_event_t *gpu_encode_inactive;
 	pthread_t gpu_encode_thread;
 	bool gpu_encode_thread_initialized;
@@ -584,6 +618,11 @@ struct obs_core_video_mix {
 };
 
 extern struct obs_core_video_mix *obs_create_video_mix(struct obs_video_info *ovi);
+
+/* obs-video-mix-info.c: fill a mix's video_output_info from the video info, and
+ * its color matrix from the output format; obs_init_video_mix() calls both. */
+void make_video_info(struct video_output_info *vi, struct obs_video_info *ovi);
+void set_video_matrix(struct obs_core_video_mix *video, struct video_output_info *info);
 
 /* The video output plan (obs-video-plan.c): pure, no graphics device. obs.c
  * creates the conversion textures and copy surfaces from planes[] and copies
@@ -651,6 +690,10 @@ struct obs_core_video {
 	float sdr_white_level;
 	float hdr_nominal_peak_level;
 
+	/* Held for a whole obs_reset_video(), so two threads never reset at
+	 * once (#6495). Recursive: a signal handler runs inside the reset. */
+	pthread_mutex_t reset_mutex;
+
 	pthread_mutex_t task_mutex;
 	struct deque tasks;
 
@@ -687,11 +730,26 @@ struct obs_core_audio {
 	struct deque tasks;
 
 	struct obs_source *monitoring_duplicating_source;
+	struct monitoring_mix_data *monitoring_mix;
 
 	/* Set by obs_init_audio() once both mutexes above exist, so
 	 * obs_free_audio() never destroys a fresh, never-opened core (#2910). */
 	bool mutexes_initialised;
 };
+
+/* obs-audio-monitoring-dedup.c: obs_init_audio() connects the handler to the
+ * core "deduplication_changed" signal; it queues the setter on the audio
+ * thread, which stores the source in monitoring_duplicating_source. */
+void set_monitoring_duplication_source(void *param);
+void apply_monitoring_deduplication(void *ignored, calldata_t *cd);
+
+/* obs-audio-init.c: obs_init() and obs_reset_audio2() open the core's audio,
+ * obs_shutdown() stops and frees it (#6528). set_audio_thread() is obs.c's,
+ * the first audio task obs_init_audio() queues. */
+bool obs_init_audio(struct audio_output_info *ai);
+void stop_audio(void);
+void obs_free_audio(void);
+void set_audio_thread(void *unused);
 
 /* user sources, output channels, and displays */
 struct obs_core_data {
@@ -733,6 +791,10 @@ struct obs_core_data {
 	DARRAY(char *) protocols;
 	DARRAY(obs_source_t *) sources_to_tick;
 };
+
+/* obs-core-data-init.c: obs_init() creates the core's data locks and
+ * tables (#6539). */
+bool obs_init_data(void);
 
 /* user hotkeys */
 struct obs_core_hotkeys {
@@ -830,6 +892,16 @@ extern struct darray *obs_core_tick_callbacks_array(struct obs_core *core);
 extern void obs_core_tick_callbacks_lock(struct obs_core *core);
 extern void obs_core_tick_callbacks_unlock(struct obs_core *core);
 
+/* Live core required; storage is borrowed only under draw_callbacks_mutex. */
+extern struct darray *obs_core_main_rendered_callbacks_array(struct obs_core *core);
+extern void obs_core_main_rendered_callbacks_lock(struct obs_core *core);
+extern void obs_core_main_rendered_callbacks_unlock(struct obs_core *core);
+
+/* Live core required; storage is borrowed only under draw_callbacks_mutex. */
+extern struct darray *obs_core_main_render_callbacks_array(struct obs_core *core);
+extern void obs_core_main_render_callbacks_lock(struct obs_core *core);
+extern void obs_core_main_render_callbacks_unlock(struct obs_core *core);
+
 /* Every field accessor requires a non-null owner, checked by the Rust shim. */
 struct obs_core_texture_activity_fields {
 	const bool *nv12;
@@ -858,6 +930,9 @@ extern struct obs_core *const *obs_core_initialized_field(void);
 
 /* Address of the OBS_VERSION global, for the Rust obs_get_version_string. */
 extern const char *const *obs_version_string_field(void);
+
+/* Address of the global profiler name store field; the core keeps ownership. */
+extern profiler_name_store_t *const *obs_core_profiler_name_store_field(void);
 
 /* Private field-pointer seam: core initialization remains a caller precondition. */
 extern char *const *obs_core_global_locale_field(void);
@@ -997,6 +1072,14 @@ extern void obs_context_wait(struct obs_context_data *context);
 extern void obs_context_data_setname(struct obs_context_data *context, const char *name);
 extern void obs_context_data_setname_ht(struct obs_context_data *context, const char *name, void *phead);
 
+/* Private shared loader context; not part of the public module API. */
+struct fail_info {
+	struct dstr fail_modules;
+	size_t fail_count;
+};
+
+void load_all_callback(void *param, const struct obs_module_info2 *info);
+
 /* Module search paths (obs-module-paths.c): pure, no libobs state.
  * obs_module_paths_data_dir(): a bmalloc'd data path for the module name,
  * every %module% of data_dir replaced by it and one trailing '/' taken off;
@@ -1064,6 +1147,15 @@ typedef bool (*obs_context_name_exists_t)(void *param, const char *name);
 
 char *obs_context_name_dup(const char *name, bool private, long long *unnamed_index);
 char *obs_context_name_deduplicate(const char *name, obs_context_name_exists_t exists, void *param);
+/* obs_context_name_deduplicate() for the name table whose head is table,
+ * which exists() is asked about with table as param. The same names, but
+ * many copies of one name stay linear: it may start past suffixes it knew
+ * were taken (#6515). Anything that takes a name out of a name table, or
+ * empties one, calls obs_context_name_hints_forget() under that table's
+ * mutex. In the C reference they are obs_context_name_deduplicate() and a
+ * no-op. */
+char *obs_context_name_deduplicate_table(const char *name, obs_context_name_exists_t exists, void *table);
+void obs_context_name_hints_forget(void);
 
 /* Source registration rules (obs-module-source-rules.c): pure, no libobs
  * state. obs_register_source_s() keeps the duplicate lookup, the module's
@@ -1527,6 +1619,7 @@ struct obs_source {
 	 * has set it since (#2447) */
 	volatile bool monitor_only_muted;
 	obs_hotkey_pair_id monitor_on_off_key;
+	struct monitoring_mix_source *monitoring_mix_source;
 
 	/* media action queue */
 	DARRAY(struct media_action) media_actions;
@@ -1982,7 +2075,8 @@ extern bool obs_source_profiler_audio_filter_counters(obs_source_t *source,
 						      struct obs_source_audio_filter_counters *out);
 
 /* The source profiler is on or turns on at the next frame: only then are
- * filter_audio calls timed (#6015). An atomic load, any thread. */
+ * filter_audio calls (#6015) and encode calls (#6046) timed. An atomic
+ * load, any thread. */
 extern bool source_profiler_measures_filters(void);
 
 /* The writer: one filter_audio call that took ns, on the calling thread.
@@ -2172,7 +2266,11 @@ struct pause_data {
 };
 
 extern bool video_pause_check(struct pause_data *pause, uint64_t timestamp);
-extern bool audio_pause_check(struct pause_data *pause, struct audio_data *data, size_t sample_rate);
+/* sample_bytes: bytes per sample in each plane of data, by which the planes
+ * step past a cut at the pause end (sizeof(float) for encoders, the output's
+ * converted size for raw outputs). */
+extern bool audio_pause_check(struct pause_data *pause, struct audio_data *data, size_t sample_rate,
+			      size_t sample_bytes);
 extern void pause_reset(struct pause_data *pause);
 
 enum keyframe_group_track_status {
@@ -2193,6 +2291,15 @@ typedef DARRAY(struct encoder_packet) obs_encoder_packet_array_t;
 typedef DARRAY(struct encoder_packet_time) obs_encoder_packet_time_array_t;
 typedef DARRAY(struct keyframe_group_data) obs_keyframe_group_array_t;
 typedef DARRAY(struct packet_callback) obs_packet_callback_array_t;
+
+/* The time of an output's data calls (#6057), for the source profiler: totals
+ * that wrap at 2^32 of the ns the calls took and of the calls, and the
+ * slowest call since the profiler's read before, which sets it back to 0. */
+struct obs_output_profiler_counters {
+	volatile long ns;
+	volatile long calls;
+	volatile long max_ns;
+};
 
 struct obs_output {
 	struct obs_context_data context;
@@ -2242,6 +2349,11 @@ struct obs_output {
 	/* start() was called and data capture has not begun yet (a network
 	 * output that is still connecting, for example) */
 	volatile bool starting;
+	/* obs_output_actual_stop() runs on one thread at a time (#6491): a
+	 * stop is running, and a forced stop came in while it ran (the running
+	 * stop runs it next) */
+	volatile bool stop_running;
+	volatile bool stop_forced_pending;
 	volatile bool paused;
 	video_t *video;
 	audio_t *audio;
@@ -2295,7 +2407,57 @@ struct obs_output {
 	char *last_error_message;
 
 	float audio_data[MAX_AUDIO_CHANNELS][AUDIO_OUTPUT_FRAMES];
+	/* The source profiler's view of the data calls (#6057): a serial number
+	 * given at create (a new output can get the address of a destroyed
+	 * one), and the time of the raw_video, raw_audio, raw_audio2 and
+	 * encoded_packet calls, as the encoder counters (#6046). See
+	 * obs_output_profiler_enum(). */
+	uint64_t profiler_serial;
+	struct obs_output_profiler_counters profiler;
 };
+
+/* One output as the source profiler reads it (#6057), as
+ * obs_encoder_profiler_info: encoded for an OBS_OUTPUT_ENCODED output, else
+ * raw. */
+struct obs_output_profiler_info {
+	uint64_t serial;
+	const char *name;
+	const char *plugin;
+	bool encoded;
+	uint32_t ns;
+	uint32_t calls;
+	uint32_t max_ns;
+};
+
+/* Calls cb for every output in the output list, under outputs_mutex and
+ * without a reference: obs_output_destroy() takes an output off the list
+ * before its plugin's destroy, so every output seen here is whole. The
+ * caller holds no profiler lock and is outside the graphics context. */
+extern void obs_output_profiler_enum(void (*cb)(void *param, const struct obs_output_profiler_info *info), void *param);
+
+/* The timing of one raw_video, raw_audio, raw_audio2 or encoded_packet call
+ * (#6057), as obs_encoder_profiler_begin() and _end() time an encode call:
+ * only while the source profiler is on or turns on at the next frame. */
+static inline uint64_t obs_output_profiler_begin(void)
+{
+	return source_profiler_measures_filters() ? os_gettime_ns() : 0;
+}
+
+static inline void obs_output_profiler_end(struct obs_output_profiler_counters *counters, uint64_t start)
+{
+	if (!start || !counters)
+		return;
+	const uint64_t ns = os_gettime_ns() - start;
+	const unsigned long add = (unsigned long)(ns > UINT32_MAX ? UINT32_MAX : ns);
+	long total = os_atomic_load_long(&counters->ns);
+	while (!os_atomic_compare_exchange_long(&counters->ns, &total, (long)(uint32_t)((unsigned long)total + add)))
+		;
+	os_atomic_inc_long(&counters->calls);
+	long max = os_atomic_load_long(&counters->max_ns);
+	while ((unsigned long)(uint32_t)max < add &&
+	       !os_atomic_compare_exchange_long(&counters->max_ns, &max, (long)(uint32_t)add))
+		;
+}
 
 /* Private field address; reject NULL before calling this adapter. */
 struct obs_output_flags_fields {
@@ -2450,6 +2612,14 @@ struct obs_output_delay_fields {
 extern struct obs_output_delay_fields obs_output_delay_fields(const obs_output_t *output);
 /* do_output_signal(), for obs-output-delay.c. Not EXPORT. */
 extern void obs_output_delay_signal(obs_output_t *output, const char *signal);
+/* obs_output_initialize_encoders(output, 0), for the Rust stream delay
+ * (#6212), so its tests stand in for the step without the export. Not
+ * EXPORT. */
+extern bool obs_output_delay_initialize_encoders(obs_output_t *output);
+/* obs_output_can_begin_data_capture(output, 0), for the Rust stream delay
+ * (#6231), so its tests stand in for the step without the export. Not
+ * EXPORT. */
+extern bool obs_output_delay_can_begin_data_capture(const obs_output_t *output);
 
 extern void process_delay(void *data, struct encoder_packet *packet, struct encoder_packet_time *packet_time);
 
@@ -2484,6 +2654,9 @@ struct obs_output_interleave_fields {
 	char *const *name;
 	/* NULL: not tracked */
 	volatile bool *delivered_packet;
+	/* The output's data call counters while the source profiler times the
+	 * data calls (#6057); NULL: not timed */
+	struct obs_output_profiler_counters *profiler;
 };
 
 /* The caption state of one video track of an output, as pointers into its
@@ -2507,6 +2680,10 @@ extern bool obs_output_interleave_active(const obs_output_t *output);
 extern bool obs_output_interleave_first_audio_encoder_index(const obs_output_t *output, size_t *index);
 extern bool obs_output_interleave_first_video_encoder_index(const obs_output_t *output, size_t *index);
 extern bool obs_output_interleave_add_caption(obs_output_t *output, struct encoder_packet *out);
+/* The output's encoded_packet call for a packet the Rust interleaver sends,
+ * timed for the source profiler (#6057); the C interleaver times its call
+ * through the fields' profiler counters. */
+extern void obs_output_interleave_encoded_packet(obs_output_t *output, struct encoder_packet *packet);
 
 /* The encoded packet interleaver, in obs-output-interleave.c. Not EXPORT. */
 extern void interleave_packets(void *data, struct encoder_packet *packet, struct encoder_packet_time *packet_time);
@@ -2687,7 +2864,68 @@ struct obs_encoder {
 
 	/* reconfigure encoder at next possible opportunity */
 	bool reconfigure_requested;
+
+	/* The source profiler's view of the encode calls (#6046): a serial
+	 * number given at create (a new encoder can get the address of a
+	 * destroyed one), and the time of the encode, encode_texture and
+	 * encode_texture2 calls, as the audio filter counters of obs_source.
+	 * See obs_encoder_profiler_enum(). */
+	uint64_t profiler_serial;
+	volatile long profiler_ns;
+	volatile long profiler_calls;
+	volatile long profiler_max_ns;
 };
+
+/* One encoder as the source profiler reads it (#6046). The strings are the
+ * encoder's own and valid only during the callback. ns and calls are
+ * totals that wrap at 2^32; max_ns is the slowest call since the read
+ * before, which sets it back to 0. */
+struct obs_encoder_profiler_info {
+	uint64_t serial;
+	const char *name;
+	/* mod_name of the module that registered the encoder's type */
+	const char *plugin;
+	bool video;
+	uint32_t ns;
+	uint32_t calls;
+	uint32_t max_ns;
+};
+
+/* Calls cb for every encoder in the encoder list, under encoders_mutex and
+ * without a reference: an encoder leaves the list under that mutex before
+ * it is freed. The caller holds no profiler lock and is outside the
+ * graphics context (#6046). */
+extern void obs_encoder_profiler_enum(void (*cb)(void *param, const struct obs_encoder_profiler_info *info),
+				      void *param);
+
+/* The timing of one encode, encode_texture or encode_texture2 call (#6046),
+ * as obs_source_call_filter_audio() times filter_audio: only while the
+ * source profiler is on or turns on at the next frame (no clock read
+ * otherwise), with the clock of its render time. obs_encoder_profiler_begin()
+ * is the start, 0 when not timed; obs_encoder_profiler_end() adds the call
+ * on the encoder's thread. The totals wrap at 2^32; a call over 2^32 ns
+ * counts as 2^32 - 1. */
+static inline uint64_t obs_encoder_profiler_begin(void)
+{
+	return source_profiler_measures_filters() ? os_gettime_ns() : 0;
+}
+
+static inline void obs_encoder_profiler_end(struct obs_encoder *encoder, uint64_t start)
+{
+	if (!start)
+		return;
+	const uint64_t ns = os_gettime_ns() - start;
+	const unsigned long add = (unsigned long)(ns > UINT32_MAX ? UINT32_MAX : ns);
+	long total = os_atomic_load_long(&encoder->profiler_ns);
+	while (!os_atomic_compare_exchange_long(&encoder->profiler_ns, &total,
+						(long)(uint32_t)((unsigned long)total + add)))
+		;
+	os_atomic_inc_long(&encoder->profiler_calls);
+	long max = os_atomic_load_long(&encoder->profiler_max_ns);
+	while ((unsigned long)(uint32_t)max < add &&
+	       !os_atomic_compare_exchange_long(&encoder->profiler_max_ns, &max, (long)(uint32_t)add))
+		;
+}
 
 /* Borrowed atomic state addresses; callers reject NULL before this adapter. */
 /* Borrowed field address; callers reject NULL before this accessor. */
@@ -2754,6 +2992,21 @@ struct obs_encoder_clear_roi_fields {
 	void (*unlock)(void *mutex);
 };
 struct obs_encoder_clear_roi_fields obs_encoder_clear_roi_fields(obs_encoder_t *encoder);
+
+/* Private ROI list storage and host operations; not public ABI. */
+struct obs_encoder_roi_list_fields {
+	struct darray *rois;
+	uint32_t *increment;
+	const uint32_t *caps;
+	const uint32_t *scaled_width;
+	const uint32_t *scaled_height;
+	void *const *media;
+	void *mutex;
+	void (*lock)(void *mutex);
+	void (*unlock)(void *mutex);
+	void (*video_size)(void *media, uint32_t *width, uint32_t *height);
+};
+struct obs_encoder_roi_list_fields obs_encoder_roi_list_fields(obs_encoder_t *encoder);
 
 /* Private borrowed field addresses; no encoder layout crosses the C/Rust seam. */
 struct obs_encoder_roi_state_fields {
@@ -3132,6 +3385,109 @@ extern char *source_profiler_run_results_json(void);
  * profiler through FFI, and the cmocka test of the script owner (#5906). Not
  * public API; obs.h stays upstream's. */
 EXPORT const char *obs_source_get_owner_mod_name(const obs_source_t *source);
+
+/* The time in the update and get_properties callbacks (#6085) */
+enum source_profiler_settings_call {
+	SOURCE_PROFILER_SETTINGS_UPDATE,
+	SOURCE_PROFILER_SETTINGS_PROPERTIES,
+};
+
+/* The object kind of a settings call, in the order the run results sort
+ * them */
+enum source_profiler_settings_object {
+	SOURCE_PROFILER_SETTINGS_SOURCE,
+	SOURCE_PROFILER_SETTINGS_ENCODER,
+	SOURCE_PROFILER_SETTINGS_OUTPUT,
+};
+
+/* One update or get_properties call of an object took ns. While the source
+ * profiler measures, it goes to the plugin's session totals and to the
+ * active run. plugin NULL is libobs ("core"). Any thread. */
+extern void source_profiler_settings_call(enum source_profiler_settings_call call,
+					  enum source_profiler_settings_object object, const char *name,
+					  const char *plugin, uint64_t ns);
+
+/* GPU memory (#6087): libobs made the GPU resource `resource` of `bytes`
+ * for the source `owner` (its name and plugin; NULL plugin is core), or for
+ * itself with `owner` NULL; destroyed it; or the source is gone. Always
+ * counted, from any thread. */
+extern void source_profiler_gpu_create(const void *resource, const void *owner, const char *name, const char *plugin,
+				       uint64_t bytes);
+extern void source_profiler_gpu_destroy(const void *resource);
+/* Set the thread's GPU memory owner around a source callback (#6087, Rust
+ * since #6470); pop restores what push returned, so nested callbacks (a filter
+ * rendering its target) credit the inner source. */
+extern obs_source_t *obs_gpu_owner_push(obs_source_t *source);
+extern void obs_gpu_owner_pop(obs_source_t *previous);
+/* Where obs_init_graphics() reports the GPU resources libobs makes and frees
+ * (#6087, obs-gpu-owner.c): `created` files a resource under the thread's
+ * owner, or under libobs when there is none. */
+struct gs_memory_hook;
+extern const struct gs_memory_hook gpu_memory_hook;
+extern void source_profiler_gpu_owner_gone(const void *source);
+
+/* The start of a timed settings call: 0 while the source profiler does not
+ * measure, so the end does nothing */
+static inline uint64_t obs_settings_profiler_begin(void)
+{
+	return source_profiler_measures_filters() ? os_gettime_ns() : 0;
+}
+
+/* The end of a timed settings call of a source, an encoder or an output */
+static inline void obs_source_settings_profiler_end(const obs_source_t *source, enum source_profiler_settings_call call,
+						    uint64_t start)
+{
+	if (start)
+		source_profiler_settings_call(call, SOURCE_PROFILER_SETTINGS_SOURCE, source->context.name,
+					      obs_source_get_owner_mod_name(source), os_gettime_ns() - start);
+}
+
+static inline const char *obs_settings_profiler_plugin(const struct obs_context_data *context)
+{
+	const obs_module_t *owner = obs_context_owner(context);
+	return owner ? owner->mod_name : NULL;
+}
+
+static inline void obs_encoder_settings_profiler_end(const obs_encoder_t *encoder,
+						     enum source_profiler_settings_call call, uint64_t start)
+{
+	if (start)
+		source_profiler_settings_call(call, SOURCE_PROFILER_SETTINGS_ENCODER, encoder->context.name,
+					      obs_settings_profiler_plugin(&encoder->context), os_gettime_ns() - start);
+}
+
+static inline void obs_output_settings_profiler_end(const obs_output_t *output, enum source_profiler_settings_call call,
+						    uint64_t start)
+{
+	if (start)
+		source_profiler_settings_call(call, SOURCE_PROFILER_SETTINGS_OUTPUT, output->context.name,
+					      obs_settings_profiler_plugin(&output->context), os_gettime_ns() - start);
+}
+
+/* The source profiler as the properties field adapters reach it (#6085).
+ * Standalone link tests include those adapters, so each adapter holds the
+ * profiler as a pointer that obs_startup sets, not as a link-time
+ * reference. NULL: the calls are not timed. */
+struct obs_settings_profiler_hook {
+	bool (*measures)(void);
+	void (*call)(enum source_profiler_settings_call call, enum source_profiler_settings_object object,
+		     const char *name, const char *plugin, uint64_t ns);
+};
+
+extern void obs_source_properties_fields_set_profiler(const struct obs_settings_profiler_hook *hook);
+extern void obs_encoder_properties_fields_set_profiler(const struct obs_settings_profiler_hook *hook);
+extern void obs_output_properties_fields_set_profiler(const struct obs_settings_profiler_hook *hook);
+
+/* The timing of the get_properties calls of the Rust properties exports
+ * (#6085), in the properties field adapters: the start is 0 while the
+ * profiler does not measure */
+extern uint64_t obs_source_properties_profiler_start(void);
+extern void obs_source_properties_profiler_end(const obs_source_t *source, uint64_t start);
+extern uint64_t obs_encoder_properties_profiler_start(void);
+extern void obs_encoder_properties_profiler_end(const obs_encoder_t *encoder, uint64_t start);
+extern uint64_t obs_output_properties_profiler_start(void);
+extern void obs_output_properties_profiler_end(const obs_output_t *output, uint64_t start);
+
 /* The name a script registered for the type, or NULL (#5906). Declared off
  * the public header: it stays a fork-internal entry point, and obs-scripting
  * is a shared library that still needs the symbol exported. */

@@ -124,20 +124,22 @@ jobs:
     name: Cancel Superseded Queue Runs 🧹
     needs: select-mq-runner
     if: ${{ !cancelled() && github.event_name == 'merge_group' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+    runs-on: ${{ github.event_name == 'merge_group' && vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}
+    timeout-minutes: 2
     permissions:
       actions: write
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          filter: tree:0
           sparse-checkout: ci
           persist-credentials: false
       - name: Set Up uv 🐍
-        uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
+          version: "0.13.7"
           save-cache: ${{ github.ref == 'refs/heads/master' }}
-          cache-suffix: ${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || '' }}
+          enable-cache: false
       - name: Cancel 🧹
         env:
           GH_TOKEN: ${{ github.token }}
@@ -207,27 +209,27 @@ jobs:
       native-cache-reuse-source: ${{ github.event_name == 'workflow_dispatch' && inputs.native-cache-reuse-source || '' }}
       native-cache-transport-probe: ${{ github.event_name == 'workflow_dispatch' && inputs.native-cache-transport-probe }}
       native-cache-probe: ${{ github.event_name == 'workflow_dispatch' && inputs.native-cache-probe }}
-    # Routed PR jobs receive only the read-only event GITHUB_TOKEN.
+    # Only same-repository hosted PRs and trusted non-PR events can receive repository secrets.
     secrets:
-      GPU_PRIORITY_VAL: ${{ (github.event_name != 'pull_request' || needs.select-mq-runner.outputs.heavy-labels == '') && secrets.GPU_PRIORITY_VAL || '' }}
-      MACOS_KEYCHAIN_PASSWORD: ${{ (github.event_name != 'pull_request' || needs.select-mq-runner.outputs.heavy-labels == '') && secrets.MACOS_KEYCHAIN_PASSWORD || '' }}
-      MACOS_NOTARIZATION_PASSWORD: ${{ (github.event_name != 'pull_request' || needs.select-mq-runner.outputs.heavy-labels == '') && secrets.MACOS_NOTARIZATION_PASSWORD || '' }}
-      MACOS_NOTARIZATION_USERNAME: ${{ (github.event_name != 'pull_request' || needs.select-mq-runner.outputs.heavy-labels == '') && secrets.MACOS_NOTARIZATION_USERNAME || '' }}
-      MACOS_SIGNING_CERT: ${{ (github.event_name != 'pull_request' || needs.select-mq-runner.outputs.heavy-labels == '') && secrets.MACOS_SIGNING_CERT || '' }}
-      MACOS_SIGNING_CERT_PASSWORD: ${{ (github.event_name != 'pull_request' || needs.select-mq-runner.outputs.heavy-labels == '') && secrets.MACOS_SIGNING_CERT_PASSWORD || '' }}
-      MACOS_SIGNING_IDENTITY: ${{ (github.event_name != 'pull_request' || needs.select-mq-runner.outputs.heavy-labels == '') && secrets.MACOS_SIGNING_IDENTITY || '' }}
-      MACOS_SIGNING_PROVISIONING_PROFILE: ${{ (github.event_name != 'pull_request' || needs.select-mq-runner.outputs.heavy-labels == '') && secrets.MACOS_SIGNING_PROVISIONING_PROFILE || '' }}
-      RESTREAM_CLIENTID: ${{ (github.event_name != 'pull_request' || needs.select-mq-runner.outputs.heavy-labels == '') && secrets.RESTREAM_CLIENTID || '' }}
-      RESTREAM_HASH: ${{ (github.event_name != 'pull_request' || needs.select-mq-runner.outputs.heavy-labels == '') && secrets.RESTREAM_HASH || '' }}
-      FLEET_CACHE_TOKEN: ${{ (github.event_name != 'pull_request' || needs.select-mq-runner.outputs.heavy-labels == '') && secrets.FLEET_CACHE_TOKEN || '' }}
-      SOLDR_S3_CACHE_ACCESS_KEY: ${{ (github.event_name != 'pull_request' || needs.select-mq-runner.outputs.heavy-labels == '') && secrets.SOLDR_S3_CACHE_ACCESS_KEY || '' }}
-      SOLDR_S3_CACHE_SECRET_KEY: ${{ (github.event_name != 'pull_request' || needs.select-mq-runner.outputs.heavy-labels == '') && secrets.SOLDR_S3_CACHE_SECRET_KEY || '' }}
-      TWITCH_CLIENT_ID: ${{ (github.event_name != 'pull_request' || needs.select-mq-runner.outputs.heavy-labels == '') && secrets.TWITCH_CLIENT_ID || '' }}
-      TWITCH_HASH: ${{ (github.event_name != 'pull_request' || needs.select-mq-runner.outputs.heavy-labels == '') && secrets.TWITCH_HASH || '' }}
-      YOUTUBE_CLIENTID: ${{ (github.event_name != 'pull_request' || needs.select-mq-runner.outputs.heavy-labels == '') && secrets.YOUTUBE_CLIENTID || '' }}
-      YOUTUBE_CLIENTID_HASH: ${{ (github.event_name != 'pull_request' || needs.select-mq-runner.outputs.heavy-labels == '') && secrets.YOUTUBE_CLIENTID_HASH || '' }}
-      YOUTUBE_SECRET: ${{ (github.event_name != 'pull_request' || needs.select-mq-runner.outputs.heavy-labels == '') && secrets.YOUTUBE_SECRET || '' }}
-      YOUTUBE_SECRET_HASH: ${{ (github.event_name != 'pull_request' || needs.select-mq-runner.outputs.heavy-labels == '') && secrets.YOUTUBE_SECRET_HASH || '' }}
+      GPU_PRIORITY_VAL: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || needs.select-mq-runner.outputs.heavy-labels == '') && secrets.GPU_PRIORITY_VAL || '' }}
+      MACOS_KEYCHAIN_PASSWORD: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || needs.select-mq-runner.outputs.heavy-labels == '') && secrets.MACOS_KEYCHAIN_PASSWORD || '' }}
+      MACOS_NOTARIZATION_PASSWORD: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || needs.select-mq-runner.outputs.heavy-labels == '') && secrets.MACOS_NOTARIZATION_PASSWORD || '' }}
+      MACOS_NOTARIZATION_USERNAME: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || needs.select-mq-runner.outputs.heavy-labels == '') && secrets.MACOS_NOTARIZATION_USERNAME || '' }}
+      MACOS_SIGNING_CERT: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || needs.select-mq-runner.outputs.heavy-labels == '') && secrets.MACOS_SIGNING_CERT || '' }}
+      MACOS_SIGNING_CERT_PASSWORD: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || needs.select-mq-runner.outputs.heavy-labels == '') && secrets.MACOS_SIGNING_CERT_PASSWORD || '' }}
+      MACOS_SIGNING_IDENTITY: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || needs.select-mq-runner.outputs.heavy-labels == '') && secrets.MACOS_SIGNING_IDENTITY || '' }}
+      MACOS_SIGNING_PROVISIONING_PROFILE: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || needs.select-mq-runner.outputs.heavy-labels == '') && secrets.MACOS_SIGNING_PROVISIONING_PROFILE || '' }}
+      RESTREAM_CLIENTID: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || needs.select-mq-runner.outputs.heavy-labels == '') && secrets.RESTREAM_CLIENTID || '' }}
+      RESTREAM_HASH: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || needs.select-mq-runner.outputs.heavy-labels == '') && secrets.RESTREAM_HASH || '' }}
+      FLEET_CACHE_TOKEN: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || needs.select-mq-runner.outputs.heavy-labels == '') && secrets.FLEET_CACHE_TOKEN || '' }}
+      SOLDR_S3_CACHE_ACCESS_KEY: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || needs.select-mq-runner.outputs.heavy-labels == '') && secrets.SOLDR_S3_CACHE_ACCESS_KEY || '' }}
+      SOLDR_S3_CACHE_SECRET_KEY: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || needs.select-mq-runner.outputs.heavy-labels == '') && secrets.SOLDR_S3_CACHE_SECRET_KEY || '' }}
+      TWITCH_CLIENT_ID: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || needs.select-mq-runner.outputs.heavy-labels == '') && secrets.TWITCH_CLIENT_ID || '' }}
+      TWITCH_HASH: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || needs.select-mq-runner.outputs.heavy-labels == '') && secrets.TWITCH_HASH || '' }}
+      YOUTUBE_CLIENTID: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || needs.select-mq-runner.outputs.heavy-labels == '') && secrets.YOUTUBE_CLIENTID || '' }}
+      YOUTUBE_CLIENTID_HASH: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || needs.select-mq-runner.outputs.heavy-labels == '') && secrets.YOUTUBE_CLIENTID_HASH || '' }}
+      YOUTUBE_SECRET: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || needs.select-mq-runner.outputs.heavy-labels == '') && secrets.YOUTUBE_SECRET || '' }}
+      YOUTUBE_SECRET_HASH: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || needs.select-mq-runner.outputs.heavy-labels == '') && secrets.YOUTUBE_SECRET_HASH || '' }}
     permissions:
       actions: read
       contents: write
@@ -444,7 +446,7 @@ jobs:
         if: fromJSON(steps.services.outputs.hasChangedFiles)
         uses: ./.github/actions/services-validator
         with:
-          repositorySecret: ${{ secrets.GITHUB_TOKEN }}
+          repositorySecret: ${{ github.token }}
           runSchemaChecks: true
           runServiceChecks: false
 
@@ -526,26 +528,45 @@ jobs:
           if-no-files-found: warn
 
   ci-gate:
-    timeout-minutes: 10
+    timeout-minutes: 2
     name: CI Gate ✅
     if: always()
     needs: [select-mq-runner, cancel-superseded, check-format, check-format-queue, build-project, validate-data, update-documentation, tier2-setup-producer, tier2-setup-consumer, native-cache-consumer, flatpak-runtime-reuse]
-    runs-on: ubuntu-latest
+    # forge-quick on merge groups and same-repo PRs, so the gate never waits
+    # in the hosted queue behind GitHub's concurrent-job cap. Fork PRs still
+    # get this required check, on ubuntu-latest, never on a self-hosted runner.
+    # Kill switch: unset FORGE_QUICK_LABELS.
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}
     permissions:
       actions: read
       contents: read
     steps:
       # Queue wall time, runner time and rebuilds in the job summary (#930
       # E1), so a regression or a bypass that rebuilt the queue shows up.
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      # Treeless sparse checkout keeps full commit history (fetch-depth: 0)
+      # while checking out only the files ci_scope/gate_jobs read (~38 MiB),
+      # fitting inside forge-quick's 256 MiB RAM/tmpfs budget.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          filter: tree:0
+          sparse-checkout: |
+            ci/**
+            test/cmocka/CMakeLists.txt
+            test/cmocka/tests.d/**
+            test/cmocka/*.cpp
+            test/cmocka/*.hpp
+            cmake/cross/CMakeLists.txt
+            libobs/build/**
+            rust/*/Cargo.toml
+          sparse-checkout-cone-mode: false
           persist-credentials: false
       - name: Set Up uv 🐍
-        uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
+          version: "0.13.7"
           save-cache: ${{ github.ref == 'refs/heads/master' }}
-          cache-suffix: ${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || '' }}
+          enable-cache: false
       - name: Report Queue Run 📊
         if: github.event_name == 'merge_group'
         env:

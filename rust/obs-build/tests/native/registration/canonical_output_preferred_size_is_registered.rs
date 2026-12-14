@@ -4,7 +4,7 @@ use super::*;
 fn canonical_output_preferred_size_is_registered() {
     use obs_build::validation::graph::{Graph, Source};
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut graph = Graph::load(&root.join("test/cmocka/build/test-graph.json")).unwrap();
+    let mut graph = Graph::load(&root.join("test/cmocka/build/test-graph.d")).unwrap();
     let name = "test_output_preferred_size";
     let target = &graph.targets[name];
     assert_eq!(target.sources.len(), 1);
@@ -44,5 +44,17 @@ fn canonical_output_preferred_size_is_registered() {
     );
     let original = fs::read_to_string(root.join("libobs/obs-output.c.h")).unwrap();
     assert!(!original.contains("void obs_output_set_preferred_size("));
-    assert!(original.contains("void obs_output_set_preferred_size2("));
+    assert!(!original.contains("void obs_output_set_preferred_size2("));
+    let indexed =
+        fs::read_to_string(root.join("libobs/obs-output-set-preferred-size2.c.h")).unwrap();
+    assert!(indexed.contains("void obs_output_set_preferred_size2("));
+    // The indexed setter is Rust too (#6218): hybrid libobs keeps only its
+    // adapter, and the C reference the original.
+    let indexed_include = "#include \"libobs/obs-output-set-preferred-size2.c.h\"";
+    assert!(!live.contains(indexed_include));
+    assert!(live.contains("#include \"libobs/obs-output-set-preferred-size2-fields.c.h\""));
+    let indexed_group =
+        fs::read_to_string(root.join("libobs/build/libobs.ported-output-set-preferred-size2+.h.c"))
+            .unwrap();
+    assert!(indexed_group.contains(indexed_include));
 }

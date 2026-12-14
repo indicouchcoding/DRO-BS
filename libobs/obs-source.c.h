@@ -17,45 +17,26 @@
 
 #include "libobs/build/libobs.pch.h"
 
-#define get_weak(source) ((obs_weak_source_t *)source->context.control)
-
-static inline bool data_valid(const struct obs_source *source, const char *f)
-{
-	return obs_source_valid(source, f) && source->context.data;
-}
-
-static inline bool deinterlacing_enabled(const struct obs_source *source)
-{
-	return source->deinterlace_mode != OBS_DEINTERLACE_MODE_DISABLE;
-}
+/* Every function of obs-source.c.h is in Rust now: its pieces moved to their
+ * own files over the years (the comments below say where), and the last
+ * four followed in the obs-source crate (#5605 and the issue that closed
+ * this file): obs_source_get_filter_by_name() (filter_by_name),
+ * set_filter_index() and obs_source_filter_set_index()
+ * (filter_set_order::set_index), the two hidden draws of
+ * obs_source_skip_video_filter() (ffi::source_skip_video_filter), and the
+ * audio hotkey selectors, which moved to the files that define the
+ * callbacks they select.
+ *
+ * What stays: the declarations the rest of the unity group reads, and the
+ * checks below, which compare the constants the ported units decide by
+ * against the ones they were ported from. Only the C reference compiles
+ * this file now, so nothing here may be defined for the hybrid libobs. */
 
 /* get_source_info2(), the versioned source type lookup, and the hidden
  * export obs_enable_source_type() are in obs-source-info-versioned.c.h
  * (#6014). */
 
-static inline bool is_composite_source(const struct obs_source *source)
-{
-	return source->info.output_flags & OBS_SOURCE_COMPOSITE;
-}
-
 extern char *find_libobs_data_file(const char *file);
-
-/* The hotkey callbacks obs_source_init_audio_hotkeys() registers
- * (obs-source-audio-hotkeys.c.h), static in the registration files of this
- * group. Hidden: no EXPORT. */
-obs_hotkey_active_func obs_source_audio_hotkeys_pair_func(bool monitor, bool on);
-obs_hotkey_active_func obs_source_audio_hotkeys_pair_func(bool monitor, bool on)
-{
-	if (monitor)
-		return on ? obs_source_hotkey_monitor_on : obs_source_hotkey_monitor_off;
-	return on ? obs_source_hotkey_mute : obs_source_hotkey_unmute;
-}
-
-obs_hotkey_func obs_source_audio_hotkeys_push_func(bool talk);
-obs_hotkey_func obs_source_audio_hotkeys_push_func(bool talk)
-{
-	return talk ? obs_source_hotkey_push_to_talk : obs_source_hotkey_push_to_mute;
-}
 
 /* The public source constructors are in obs-source-public-constructors.c.h
  * (#6010). */
@@ -76,15 +57,6 @@ _Static_assert(OBS_SOURCE_DUPLICATE_DUP_PRIVATE_COPY == OBS_SCENE_DUP_PRIVATE_CO
 /* The source type owner registry (obs_register_source_owner(),
  * obs_source_get_registered_owner(), obs_source_owners_free()) and
  * obs_source_get_owner_mod_name() are in obs-source-owners.c.h (#6018). */
-
-void obs_source_reset_settings(obs_source_t *source, obs_data_t *settings)
-{
-	if (!obs_source_valid(source, "obs_source_reset_settings"))
-		return;
-
-	obs_data_clear(source->context.settings);
-	obs_source_update(source, settings);
-}
 
 _Static_assert(MEDIA_ACTION_NONE == OBS_SOURCE_MEDIA_ACTION_NONE, "MEDIA_ACTION_NONE");
 _Static_assert(MEDIA_ACTION_PLAY_PAUSE == OBS_SOURCE_MEDIA_ACTION_PLAY_PAUSE, "MEDIA_ACTION_PLAY_PAUSE");
@@ -130,12 +102,12 @@ _Static_assert(sizeof(enum obs_monitoring_type) == sizeof(int), "enum obs_monito
  * upload_raw_frame(), select_conversion_technique(), need_linear_output()
  * and set_eparam() steps are in obs-source-async-textures.c.h (#5948). */
 
-/* obs_source_update_async_video(), run by source_render_video() below, and
- * its check_to_swap_bgrx_bgra() and recreate_async_texture() steps are in
+/* obs_source_update_async_video(), run by source_render_video(), and its
+ * check_to_swap_bgrx_bgra() and recreate_async_texture() steps are in
  * obs-source-async-update.c.h (#5938); no EXPORT. */
 void obs_source_update_async_video(obs_source_t *source);
 
-/* obs_source_render_async_video(), drawn by source_render_video() below and
+/* obs_source_render_async_video(), drawn by source_render_video() and
  * obs_source_skip_video_filter(), and its rotate_async_video() and
  * obs_source_draw_texture() steps are in obs-source-async-render.c.h
  * (#5941); no EXPORT. */
@@ -163,107 +135,11 @@ _Static_assert(sizeof(enum gs_color_format) == sizeof(int), "enum gs_color_forma
  * obs-source-video-render-draws.c.h (#5972). */
 void obs_source_video_render_main_render(obs_source_t *source);
 
-/* Where obs_source_get_width() and obs_source_get_height() start a source
- * that is not a filter. The caller holds its filter_mutex. */
-static const obs_source_t *size_start(const obs_source_t *source)
-{
-	switch (obs_source_size_entry((int)source->info.type, source->filters.num != 0)) {
-	case OBS_SOURCE_SIZE_ENTRY_FIRST_FILTER:
-		return source->filters.array[0];
-	case OBS_SOURCE_SIZE_ENTRY_SELF:
-		break;
-	}
-
-	return source;
-}
-
-static uint32_t get_recurse_width(obs_source_t *source)
-{
-	uint32_t width;
-
-	pthread_mutex_lock(&source->filter_mutex);
-
-	width = obs_source_base_width(size_start(source));
-
-	pthread_mutex_unlock(&source->filter_mutex);
-
-	return width;
-}
-
-static uint32_t get_recurse_height(obs_source_t *source)
-{
-	uint32_t height;
-
-	pthread_mutex_lock(&source->filter_mutex);
-
-	height = obs_source_base_height(size_start(source));
-
-	pthread_mutex_unlock(&source->filter_mutex);
-
-	return height;
-}
-
-uint32_t obs_source_get_width(obs_source_t *source)
-{
-	if (!data_valid(source, "obs_source_get_width"))
-		return 0;
-
-	/* a filter starts at itself (obs_source_size_entry()) and takes no
-	 * lock: its filter_mutex guards filters it never reads */
-	return (source->info.type != OBS_SOURCE_TYPE_FILTER) ? get_recurse_width(source)
-							     : obs_source_base_width(source);
-}
-
-uint32_t obs_source_get_height(obs_source_t *source)
-{
-	if (!data_valid(source, "obs_source_get_height"))
-		return 0;
-
-	/* as obs_source_get_width() */
-	return (source->info.type != OBS_SOURCE_TYPE_FILTER) ? get_recurse_height(source)
-							     : obs_source_base_height(source);
-}
-
 _Static_assert(OBS_SOURCE_COLOR_SPACE_TYPE_FILTER == OBS_SOURCE_TYPE_FILTER, "OBS_SOURCE_TYPE_FILTER");
 _Static_assert(OBS_SOURCE_COLOR_SPACE_VIDEO == OBS_SOURCE_VIDEO, "OBS_SOURCE_VIDEO");
 _Static_assert(OBS_SOURCE_COLOR_SPACE_ASYNC == OBS_SOURCE_ASYNC, "OBS_SOURCE_ASYNC");
 _Static_assert(sizeof(enum gs_color_space) == sizeof(int), "enum gs_color_space is passed as int");
 _Static_assert(sizeof(enum obs_source_type) == sizeof(int), "enum obs_source_type is passed as int");
-
-enum gs_color_space obs_source_get_color_space(obs_source_t *source, size_t count,
-					       const enum gs_color_space *preferred_spaces)
-{
-	if (!data_valid(source, "obs_source_get_color_space"))
-		return GS_CS_SRGB;
-
-	const struct obs_source_color_space_node node = {
-		.type = (int)source->info.type,
-		.output_flags = source->info.output_flags,
-		.has_data = source->context.data != NULL,
-		.enabled = source->enabled,
-		.has_filter_parent = source->filter_parent != NULL,
-		.has_filter_target = source->filter_target != NULL,
-	};
-
-	switch (obs_source_color_space_route(node)) {
-	case OBS_SOURCE_COLOR_SPACE_ASK_PARENT:
-		return obs_source_get_color_space(source->filter_parent, count, preferred_spaces);
-	case OBS_SOURCE_COLOR_SPACE_ASK_TARGET:
-		return obs_source_get_color_space(source->filter_target, count, preferred_spaces);
-	case OBS_SOURCE_COLOR_SPACE_ASYNC_PICK: {
-		const enum gs_color_space video_space = convert_video_space(source->async_format, source->async_trc);
-		return (enum gs_color_space)obs_source_color_space_pick((int)video_space, count,
-									(const int *)preferred_spaces);
-	}
-	case OBS_SOURCE_COLOR_SPACE_CALLBACK:
-		break;
-	}
-
-	assert(source->context.data);
-	return source->info.video_get_color_space
-		       ? source->info.video_get_color_space(source->context.data, count, preferred_spaces)
-		       : GS_CS_SRGB;
-}
 
 _Static_assert(OBS_SOURCE_FILTER_CHAIN_VIDEO == OBS_SOURCE_VIDEO, "OBS_SOURCE_VIDEO");
 _Static_assert(OBS_SOURCE_FILTER_CHAIN_AUDIO == OBS_SOURCE_AUDIO, "OBS_SOURCE_AUDIO");
@@ -274,36 +150,10 @@ _Static_assert(OBS_SOURCE_FILTER_CHAIN_MOVE_TOP == OBS_ORDER_MOVE_TOP, "OBS_ORDE
 _Static_assert(OBS_SOURCE_FILTER_CHAIN_MOVE_BOTTOM == OBS_ORDER_MOVE_BOTTOM, "OBS_ORDER_MOVE_BOTTOM");
 
 /* reorder_filter_targets() (obs-internal.h, no EXPORT) is in
- * obs-source-reorder-filter-targets.c.h (#6021). */
-
-static bool set_filter_index(obs_source_t *source, obs_source_t *filter, size_t index)
-{
-	size_t idx = da_find(source->filters, &filter, 0);
-	if (idx == DARRAY_INVALID)
-		return false;
-
-	da_move_item(source->filters, idx, index);
-	reorder_filter_targets(source);
-
-	return true;
-}
-
-void obs_source_filter_set_index(obs_source_t *source, obs_source_t *filter, size_t index)
-{
-	bool success;
-
-	if (!obs_source_valid(source, "obs_source_filter_set_index"))
-		return;
-	if (!obs_ptr_valid(filter, "obs_source_filter_set_index"))
-		return;
-
-	pthread_mutex_lock(&source->filter_mutex);
-	success = set_filter_index(source, filter, index);
-	pthread_mutex_unlock(&source->filter_mutex);
-
-	if (success)
-		obs_source_dosignal(source, NULL, "reorder_filters");
-}
+ * obs-source-reorder-filter-targets.c.h (#6021). set_filter_index() and
+ * obs_source_filter_set_index() are in the obs-source crate
+ * (filter_set_order::set_index), over the same field adapters as the
+ * set-order move beside them. */
 
 /* cache_video() and free_async_cache() (obs-internal.h, no EXPORT), with
  * clean_cache() and the async_cache_key() and async_frame_key() helpers, are
@@ -327,87 +177,9 @@ _Static_assert(sizeof(enum speaker_layout) == sizeof(int), "enum speaker_layout 
 /* obs-source-async-pacing.c decides with the same threshold */
 _Static_assert(OBS_SOURCE_ASYNC_PACING_MAX_TS_VAR == MAX_TS_VAR, "MAX_TS_VAR");
 
-/* The static draws obs_source_skip_video_filter() makes
- * (obs-source-skip-video-filter.c.h). Hidden: no EXPORT. */
-void obs_source_skip_video_filter_main_render(obs_source_t *source);
-void obs_source_skip_video_filter_main_render(obs_source_t *source)
-{
-	obs_source_video_render_main_render(source);
-}
-
-void obs_source_skip_video_filter_async_video(obs_source_t *source);
-void obs_source_skip_video_filter_async_video(obs_source_t *source)
-{
-	obs_source_render_async_video(source);
-}
-
-struct source_enum_data {
-	obs_source_enum_proc_t enum_callback;
-	void *param;
-	obs_source_t *stop_source;
-};
-
-static void enum_source_active_tree_callback(obs_source_t *parent, obs_source_t *child, void *param)
-{
-	struct source_enum_data *data = param;
-	bool is_transition = child->info.type == OBS_SOURCE_TYPE_TRANSITION;
-
-	if (is_transition)
-		obs_transition_enum_sources(child, enum_source_active_tree_callback, param);
-	if (child->info.enum_active_sources) {
-		if (child->context.data) {
-			child->info.enum_active_sources(child->context.data, enum_source_active_tree_callback, data);
-		}
-	}
-
-	data->enum_callback(parent, child, data->param);
-}
-
-void obs_source_enum_active_sources(obs_source_t *source, obs_source_enum_proc_t enum_callback, void *param)
-{
-	bool is_transition;
-	if (!data_valid(source, "obs_source_enum_active_sources"))
-		return;
-
-	is_transition = source->info.type == OBS_SOURCE_TYPE_TRANSITION;
-	if (!is_transition && !source->info.enum_active_sources)
-		return;
-
-	source = obs_source_get_ref(source);
-	if (!data_valid(source, "obs_source_enum_active_sources"))
-		return;
-
-	if (is_transition)
-		obs_transition_enum_sources(source, enum_callback, param);
-	if (source->info.enum_active_sources)
-		source->info.enum_active_sources(source->context.data, enum_callback, param);
-
-	obs_source_release(source);
-}
-
-void obs_source_enum_active_tree(obs_source_t *source, obs_source_enum_proc_t enum_callback, void *param)
-{
-	struct source_enum_data data = {enum_callback, param};
-	bool is_transition;
-
-	if (!data_valid(source, "obs_source_enum_active_tree"))
-		return;
-
-	is_transition = source->info.type == OBS_SOURCE_TYPE_TRANSITION;
-	if (!is_transition && !source->info.enum_active_sources)
-		return;
-
-	source = obs_source_get_ref(source);
-	if (!data_valid(source, "obs_source_enum_active_tree"))
-		return;
-
-	if (source->info.type == OBS_SOURCE_TYPE_TRANSITION)
-		obs_transition_enum_sources(source, enum_source_active_tree_callback, &data);
-	if (source->info.enum_active_sources)
-		source->info.enum_active_sources(source->context.data, enum_source_active_tree_callback, &data);
-
-	obs_source_release(source);
-}
+/* The static draws obs_source_skip_video_filter() makes are in the
+ * obs-source crate (ffi::source_skip_video_filter), under the same hidden
+ * names in rust-hidden.d. */
 
 _Static_assert(OBS_SOURCE_MONITORING_AUDIO == OBS_SOURCE_AUDIO, "OBS_SOURCE_AUDIO");
 _Static_assert(OBS_SOURCE_MONITORING_TYPE_NONE == OBS_MONITORING_TYPE_NONE, "OBS_MONITORING_TYPE_NONE");
@@ -417,36 +189,12 @@ _Static_assert(OBS_SOURCE_MONITORING_TYPE_MONITOR_AND_OUTPUT == OBS_MONITORING_T
 	       "OBS_MONITORING_TYPE_MONITOR_AND_OUTPUT");
 _Static_assert(sizeof(enum obs_monitoring_type) == sizeof(int), "enum obs_monitoring_type is passed as int");
 
-obs_source_t *obs_source_get_filter_by_name(obs_source_t *source, const char *name)
-{
-	obs_source_t *filter = NULL;
-
-	if (!obs_source_valid(source, "obs_source_get_filter_by_name"))
-		return NULL;
-	if (!obs_ptr_valid(name, "obs_source_get_filter_by_name"))
-		return NULL;
-
-	pthread_mutex_lock(&source->filter_mutex);
-
-	for (size_t i = 0; i < source->filters.num; i++) {
-		struct obs_source *cur_filter = source->filters.array[i];
-		if (strcmp(cur_filter->context.name, name) == 0) {
-			filter = obs_source_get_ref(cur_filter);
-			break;
-		}
-	}
-
-	pthread_mutex_unlock(&source->filter_mutex);
-
-	return filter;
-}
+/* obs_source_get_filter_by_name() is in the obs-source crate
+ * (filter_by_name), beside obs_source_enum_filters() in enum_filters. */
 
 _Static_assert(OBS_SOURCE_MEDIA_CONTROLLABLE == OBS_SOURCE_CONTROLLABLE_MEDIA, "OBS_SOURCE_CONTROLLABLE_MEDIA");
 _Static_assert(OBS_SOURCE_MEDIA_STATE_NONE == OBS_MEDIA_STATE_NONE, "OBS_MEDIA_STATE_NONE");
 _Static_assert(sizeof(enum obs_media_state) == sizeof(int), "enum obs_media_state is passed as int");
-
-/* File-local macros: keep them out of the next source of a unity build. */
-#undef get_weak
 
 /* File-local macros (BUILD.md): out of the next file in the unity group. */
 #undef MAX_BUF_SIZE

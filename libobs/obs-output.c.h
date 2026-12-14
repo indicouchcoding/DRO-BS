@@ -17,10 +17,6 @@
 
 #include "libobs/build/libobs.pch.h"
 
-#define get_weak(output) ((obs_weak_output_t *)output->context.control)
-
-#define RECONNECT_RETRY_BASE_EXP 1.5f
-
 static inline bool active(const struct obs_output *output)
 {
 	return os_atomic_load_bool(&output->active);
@@ -116,111 +112,6 @@ static inline bool log_flag_service(const struct obs_output *output, const char 
 	return ret;
 }
 
-const struct obs_output_info *find_output(const char *id)
-{
-	if (!id)
-		return NULL;
-
-	size_t i;
-	for (i = 0; i < obs->output_types.num; i++)
-		if (strcmp(obs->output_types.array[i].id, id) == 0)
-			return obs->output_types.array + i;
-
-	return NULL;
-}
-
-static const char *output_signals[] = {
-	"void start(ptr output)",
-	"void stop(ptr output, int code)",
-	"void pause(ptr output)",
-	"void unpause(ptr output)",
-	"void starting(ptr output)",
-	"void stopping(ptr output)",
-	"void activate(ptr output)",
-	"void deactivate(ptr output)",
-	"void reconnect(ptr output)",
-	"void reconnect_success(ptr output)",
-	NULL,
-};
-
-static bool init_output_handlers(struct obs_output *output, const char *name, obs_data_t *settings,
-				 obs_data_t *hotkey_data)
-{
-	if (!obs_context_data_init(&output->context, OBS_OBJ_TYPE_OUTPUT, settings, name, NULL, hotkey_data, false))
-		return false;
-
-	signal_handler_add_array(output->context.signals, output_signals);
-	return true;
-}
-
-obs_output_t *obs_output_create(const char *id, const char *name, obs_data_t *settings, obs_data_t *hotkey_data)
-{
-	const struct obs_output_info *info = find_output(id);
-	struct obs_output *output;
-	int ret;
-
-	output = bzalloc(sizeof(struct obs_output));
-	pthread_mutex_init_value(&output->interleaved_mutex);
-	pthread_mutex_init_value(&output->delay_mutex);
-	pthread_mutex_init_value(&output->pause.mutex);
-	pthread_mutex_init_value(&output->pkt_callbacks_mutex);
-
-	if (pthread_mutex_init(&output->interleaved_mutex, NULL) != 0)
-		goto fail;
-	if (pthread_mutex_init(&output->delay_mutex, NULL) != 0)
-		goto fail;
-	if (pthread_mutex_init(&output->pause.mutex, NULL) != 0)
-		goto fail;
-	if (pthread_mutex_init(&output->pkt_callbacks_mutex, NULL) != 0)
-		goto fail;
-	if (os_event_init(&output->stopping_event, OS_EVENT_TYPE_MANUAL) != 0)
-		goto fail;
-	if (!init_output_handlers(output, name, settings, hotkey_data))
-		goto fail;
-
-	os_event_signal(output->stopping_event);
-
-	if (!info) {
-		blog(LOG_ERROR, "Output ID '%s' not found", id);
-
-		output->info.id = bstrdup(id);
-		output->owns_info_id = true;
-	} else {
-		output->info = *info;
-		output->context.owner = obs_output_get_module(info->id);
-	}
-	if (!flag_encoded(output)) {
-		output->video = obs_get_video();
-		output->audio = obs_get_audio();
-	}
-	if (output->info.get_defaults)
-		output->info.get_defaults(output->context.settings);
-
-	ret = os_event_init(&output->reconnect_stop_event, OS_EVENT_TYPE_MANUAL);
-	if (ret != 0)
-		goto fail;
-
-	output->reconnect_retry_sec = 2;
-	output->reconnect_retry_max = 20;
-	output->reconnect_retry_exp = RECONNECT_RETRY_BASE_EXP + (rand_float(0) * 0.05f);
-	output->valid = true;
-
-	obs_context_init_control(&output->context, output, (obs_destroy_cb)obs_output_destroy);
-	obs_context_data_insert(&output->context, &obs->data.outputs_mutex, &obs->data.first_output);
-
-	if (info)
-		output->context.data = info->create(output->context.settings, output);
-	if (!output->context.data)
-		blog(LOG_ERROR, "Failed to create output '%s'!", name);
-
-	blog(LOG_DEBUG, "output '%s' (%s) created", name, id);
-	return output;
-
-fail:
-	obs_output_destroy(output);
-	return NULL;
-}
-
 static inline void clear_raw_audio_buffers(obs_output_t *output)
 {
 	for (size_t i = 0; i < MAX_AUDIO_MIXES; i++) {
@@ -254,68 +145,6 @@ static void destroy_caption_track(struct caption_track_data **ctrack_ptr)
 	*ctrack_ptr = NULL;
 }
 
-void obs_output_destroy(obs_output_t *output)
-{
-	if (output) {
-		obs_context_data_remove(&output->context);
-
-		blog(LOG_DEBUG, "output '%s' destroyed", output->context.name);
-
-		if (output->valid && active(output))
-			obs_output_actual_stop(output, true, 0);
-
-		os_event_wait(output->stopping_event);
-		join_end_data_capture_thread(output);
-
-		if (output->service)
-			output->service->output = NULL;
-		if (output->context.data)
-			output->info.destroy(output->context.data);
-
-		free_packets(output);
-
-		for (size_t i = 0; i < MAX_OUTPUT_VIDEO_ENCODERS; i++) {
-			if (output->video_encoders[i]) {
-				obs_encoder_remove_output(output->video_encoders[i], output);
-				obs_encoder_release(output->video_encoders[i]);
-			}
-			if (output->caption_tracks[i]) {
-				destroy_caption_track(&output->caption_tracks[i]);
-			}
-		}
-
-		for (size_t i = 0; i < MAX_OUTPUT_AUDIO_ENCODERS; i++) {
-			if (output->audio_encoders[i]) {
-				obs_encoder_remove_output(output->audio_encoders[i], output);
-				obs_encoder_release(output->audio_encoders[i]);
-			}
-		}
-
-		da_free(output->keyframe_group_tracking);
-
-		for (size_t i = 0; i < MAX_OUTPUT_VIDEO_ENCODERS; i++)
-			da_free(output->encoder_packet_times[i]);
-
-		da_free(output->pkt_callbacks);
-
-		clear_raw_audio_buffers(output);
-
-		os_event_destroy(output->stopping_event);
-		pthread_mutex_destroy(&output->pause.mutex);
-		pthread_mutex_destroy(&output->interleaved_mutex);
-		pthread_mutex_destroy(&output->delay_mutex);
-		pthread_mutex_destroy(&output->pkt_callbacks_mutex);
-		os_event_destroy(output->reconnect_stop_event);
-		obs_context_data_free(&output->context);
-		deque_free(&output->delay_data);
-		if (output->owns_info_id)
-			bfree((void *)(uintptr_t)output->info.id);
-		if (output->last_error_message)
-			bfree(output->last_error_message);
-		bfree(output);
-	}
-}
-
 struct obs_output_delay_fields obs_output_delay_fields(const obs_output_t *output)
 {
 	struct obs_output *o = (struct obs_output *)(uintptr_t)output;
@@ -344,6 +173,16 @@ void obs_output_delay_signal(obs_output_t *output, const char *signal)
 	do_output_signal(output, signal);
 }
 
+bool obs_output_delay_initialize_encoders(obs_output_t *output)
+{
+	return obs_output_initialize_encoders(output, 0);
+}
+
+bool obs_output_delay_can_begin_data_capture(const obs_output_t *output)
+{
+	return obs_output_can_begin_data_capture(output, 0);
+}
+
 struct obs_output_interleave_fields obs_output_interleave_fields(const obs_output_t *output)
 {
 	struct obs_output *o = (struct obs_output *)(uintptr_t)output;
@@ -369,6 +208,9 @@ struct obs_output_interleave_fields obs_output_interleave_fields(const obs_outpu
 		.data = &o->context.data,
 		.name = &o->context.name,
 		.delivered_packet = &o->delivered_packet,
+		/* Only while the source profiler times the data calls (#6057): the
+		 * interleaver then needs only the clock */
+		.profiler = source_profiler_measures_filters() ? &o->profiler : NULL,
 	};
 
 	return f;
@@ -388,6 +230,13 @@ struct obs_output_caption_track_fields obs_output_caption_track_fields(obs_outpu
 	return f;
 }
 
+void obs_output_interleave_encoded_packet(obs_output_t *output, struct encoder_packet *packet)
+{
+	const uint64_t profiler_start = obs_output_profiler_begin();
+	output->info.encoded_packet(output->context.data, packet);
+	obs_output_profiler_end(&output->profiler, profiler_start);
+}
+
 bool obs_output_interleave_active(const obs_output_t *output)
 {
 	return active(output);
@@ -399,128 +248,10 @@ _Static_assert(OBS_OUTPUT_START_AUDIO == OBS_OUTPUT_AUDIO, "OBS_OUTPUT_AUDIO");
 _Static_assert(OBS_OUTPUT_START_ENCODED == OBS_OUTPUT_ENCODED, "OBS_OUTPUT_ENCODED");
 _Static_assert(OBS_OUTPUT_START_SERVICE == OBS_OUTPUT_SERVICE, "OBS_OUTPUT_SERVICE");
 
-bool obs_output_actual_start(obs_output_t *output)
-{
-	bool success = false;
-
-	os_event_wait(output->stopping_event);
-	output->stop_code = 0;
-	if (output->last_error_message) {
-		bfree(output->last_error_message);
-		output->last_error_message = NULL;
-	}
-
-	os_atomic_set_bool(&output->starting, true);
-	if (output->context.data)
-		success = output->info.start(output->context.data);
-
-	if (success) {
-		obs_video_stats_frame_counts(&obs->video.stats, &output->starting_drawn_count,
-					     &output->starting_lagged_count);
-	}
-
-	if (!success)
-		os_atomic_set_bool(&output->starting, false);
-
-	if (obs_output_start_drop_restart_ref(os_atomic_load_long(&output->delay_restart_refs)))
-		os_atomic_dec_long(&output->delay_restart_refs);
-
-	for (size_t i = 0; i < MAX_OUTPUT_VIDEO_ENCODERS; i++) {
-		struct caption_track_data *ctrack = output->caption_tracks[i];
-		if (!ctrack) {
-			continue;
-		}
-		pthread_mutex_lock(&ctrack->caption_mutex);
-		ctrack->caption_timestamp = 0;
-		deque_free(&ctrack->caption_data);
-		deque_init(&ctrack->caption_data);
-		pthread_mutex_unlock(&ctrack->caption_mutex);
-	}
-
-	return success;
-}
-
-bool obs_output_start(obs_output_t *output)
-{
-	if (!obs_output_valid(output, "obs_output_start"))
-		return false;
-	if (!output->context.data)
-		return false;
-
-	/* A start is still in progress (a stream still connecting): starting
-	 * again would run start() on the output data the first start is still
-	 * using. A delayed output handles its own restarts. */
-	if (os_atomic_load_bool(&output->starting) && !delay_active(output)) {
-		blog(LOG_WARNING, "Output '%s' is already starting", output->context.name);
-		return false;
-	}
-
-	if (obs_output_start_service(output->info.flags) &&
-	    !(obs_service_can_try_to_connect(output->service) && obs_service_initialize(output->service, output)))
-		return false;
-
-	if (obs_output_raw_audio_delay_on(output->delay_sec)) {
-		return obs_output_delay_start(output);
-	} else {
-		if (obs_output_actual_start(output)) {
-			do_output_signal(output, "starting");
-			return true;
-		}
-
-		return false;
-	}
-}
-
 static inline bool data_active(struct obs_output *output)
 {
 	return os_atomic_load_bool(&output->data_active);
 }
-
-static void log_frame_info(struct obs_output *output)
-{
-	struct obs_core_video *video = &obs->video;
-
-	uint32_t total_frames;
-	uint32_t lagged_frames;
-	obs_video_stats_frame_counts(&video->stats, &total_frames, &lagged_frames);
-	uint32_t starting_drawn = output->starting_drawn_count;
-	uint32_t starting_lagged = output->starting_lagged_count;
-
-	int dropped = obs_output_get_frames_dropped(output);
-	int total = (int)os_atomic_load_long(&output->total_frames);
-
-	struct obs_output_stop_stats stats =
-		obs_output_stop_stats(total_frames, lagged_frames, starting_drawn, starting_lagged, dropped, total);
-
-	blog(LOG_INFO, "Output '%s': stopping", output->context.name);
-	if (!stats.output_attempted)
-		blog(LOG_INFO, "Output '%s': Total frames output: %d", output->context.name, stats.frames_output);
-	else
-		blog(LOG_INFO,
-		     "Output '%s': Total frames output: %d"
-		     " (%d attempted)",
-		     output->context.name, stats.frames_output, total);
-
-	if (!stats.drawn_attempted)
-		blog(LOG_INFO, "Output '%s': Total drawn frames: %" PRIu32, output->context.name, stats.frames_drawn);
-	else
-		blog(LOG_INFO, "Output '%s': Total drawn frames: %" PRIu32 " (%" PRIu32 " attempted)",
-		     output->context.name, stats.frames_drawn, stats.drawn);
-
-	if (stats.lag_line)
-		blog(LOG_INFO,
-		     "Output '%s': Number of lagged frames due "
-		     "to rendering lag/stalls: %" PRIu32 " (%0.1f%%)",
-		     output->context.name, stats.lagged, stats.percentage_lagged);
-	if (stats.drop_line)
-		blog(LOG_INFO,
-		     "Output '%s': Number of dropped frames due "
-		     "to insufficient bandwidth/connection stalls: "
-		     "%d (%0.1f%%)",
-		     output->context.name, dropped, stats.percentage_dropped);
-}
-
-static inline void signal_stop(struct obs_output *output);
 
 /* The flags obs-output-stop.h copies. */
 _Static_assert(OBS_OUTPUT_STOP_VIDEO == OBS_OUTPUT_VIDEO, "OBS_OUTPUT_VIDEO");
@@ -528,157 +259,10 @@ _Static_assert(OBS_OUTPUT_STOP_AUDIO == OBS_OUTPUT_AUDIO, "OBS_OUTPUT_AUDIO");
 _Static_assert(OBS_OUTPUT_STOP_ENCODED == OBS_OUTPUT_ENCODED, "OBS_OUTPUT_ENCODED");
 _Static_assert(OBS_OUTPUT_STOP_SERVICE == OBS_OUTPUT_SERVICE, "OBS_OUTPUT_SERVICE");
 
-void obs_output_actual_stop(obs_output_t *output, bool force, uint64_t ts)
-{
-	bool call_stop = true;
-	bool was_reconnecting = false;
-
-	if (stopping(output) && !force)
-		return;
-
-	obs_output_pause(output, false);
-
-	os_event_reset(output->stopping_event);
-
-	was_reconnecting = reconnecting(output) && !delay_active(output);
-	if (reconnecting(output)) {
-		os_event_signal(output->reconnect_stop_event);
-		if (output->reconnect_thread_active)
-			pthread_join(output->reconnect_thread, NULL);
-	}
-
-	if (force) {
-		if (delay_active(output)) {
-			call_stop = delay_capturing(output);
-			os_atomic_set_bool(&output->delay_active, false);
-			os_atomic_set_bool(&output->delay_capturing, false);
-			output->stop_code = OBS_OUTPUT_SUCCESS;
-			obs_output_end_data_capture(output);
-			os_event_signal(output->stopping_event);
-		} else {
-			call_stop = true;
-		}
-	} else {
-		call_stop = true;
-	}
-
-	if (output->context.data && call_stop) {
-		output->info.stop(output->context.data, ts);
-
-		/* An encoded output that never got a packet cannot finish a stop
-		 * that waits for its next packet (ffmpeg_muxer): its encoders may
-		 * never produce one, and obs_output_destroy() would wait forever
-		 * (#3739). End the capture here; a later end from the output is
-		 * ignored. Only while the capture still runs: a second stop of
-		 * the same output (obs_output_destroy() of an output that still
-		 * counts as active while its end thread runs) would otherwise
-		 * send the stop signal again, and a handler that frees its data
-		 * on the first one (source-record before 0.5.0) runs on freed
-		 * data (#3799). */
-		if (obs_output_stop_encoded(output->info.flags) && !delay_active(output) &&
-		    !os_atomic_load_bool(&output->delivered_packet) && data_active(output))
-			obs_output_end_data_capture(output);
-
-		/* Stopped while it waited to reconnect: its data capture ended
-		 * with the failure, so a stop that waits for its next packet
-		 * (ffmpeg_muxer) gets none and never ends, and
-		 * obs_output_destroy() would wait forever (#3739). Finish the
-		 * stop as for a delayed output, unless the output's stop did
-		 * (rtmp_output signals its own stop when it is not active). */
-		if (was_reconnecting && stopping(output) && !active(output)) {
-			output->stop_code = OBS_OUTPUT_SUCCESS;
-			signal_stop(output);
-			os_event_signal(output->stopping_event);
-		}
-
-	} else if (was_reconnecting) {
-		output->stop_code = OBS_OUTPUT_SUCCESS;
-		signal_stop(output);
-		os_event_signal(output->stopping_event);
-	}
-
-	os_atomic_set_bool(&output->starting, false);
-
-	for (size_t i = 0; i < MAX_OUTPUT_VIDEO_ENCODERS; i++) {
-		struct caption_track_data *ctrack = output->caption_tracks[i];
-		if (!ctrack) {
-			continue;
-		}
-		pthread_mutex_lock(&ctrack->caption_mutex);
-		while (ctrack->caption_head) {
-			ctrack->caption_tail = ctrack->caption_head->next;
-			bfree(ctrack->caption_head);
-			ctrack->caption_head = ctrack->caption_tail;
-		}
-		pthread_mutex_unlock(&ctrack->caption_mutex);
-	}
-
-	da_clear(output->keyframe_group_tracking);
-}
-
-void obs_output_stop(obs_output_t *output)
-{
-	if (!obs_output_valid(output, "obs_output_stop"))
-		return;
-	if (!output->context.data)
-		return;
-	if (!active(output) && !reconnecting(output))
-		return;
-	if (reconnecting(output)) {
-		obs_output_force_stop(output);
-		return;
-	}
-
-	if (obs_output_stop_encoded(output->info.flags) && obs_output_stop_delay_on(output->active_delay_ns)) {
-		obs_output_delay_stop(output);
-	} else if (!stopping(output)) {
-		do_output_signal(output, "stopping");
-		obs_output_actual_stop(output, false, os_gettime_ns());
-	}
-}
-
-void obs_output_force_stop(obs_output_t *output)
-{
-	if (!obs_output_valid(output, "obs_output_force_stop"))
-		return;
-
-	if (!stopping(output)) {
-		output->stop_code = 0;
-		do_output_signal(output, "stopping");
-	}
-	obs_output_actual_stop(output, true, 0);
-}
-
 /* The flag and limits obs-output-pause.h copies. */
 _Static_assert(OBS_OUTPUT_PAUSE_CAN_PAUSE == OBS_OUTPUT_CAN_PAUSE, "OBS_OUTPUT_CAN_PAUSE");
 _Static_assert(OBS_OUTPUT_PAUSE_MAX_VIDEO_ENCODERS == MAX_OUTPUT_VIDEO_ENCODERS, "MAX_OUTPUT_VIDEO_ENCODERS");
 _Static_assert(OBS_OUTPUT_PAUSE_MAX_AUDIO_ENCODERS == MAX_OUTPUT_AUDIO_ENCODERS, "MAX_OUTPUT_AUDIO_ENCODERS");
-
-static inline void end_pause(struct pause_data *pause, uint64_t ts)
-{
-	if (!obs_output_pause_ended(pause->ts_end)) {
-		pause->ts_end = ts;
-		pause->ts_offset = obs_output_pause_offset(pause->ts_offset, pause->ts_start, pause->ts_end);
-	}
-}
-
-static inline uint64_t get_closest_v_ts(struct pause_data *pause)
-{
-	uint64_t interval = obs->video.video_frame_interval_ns;
-	uint64_t ts = os_gettime_ns();
-
-	return obs_output_pause_closest_ts(pause->last_video_ts, interval, ts);
-}
-
-static inline bool pause_can_start(struct pause_data *pause)
-{
-	return !obs_output_pause_started(pause->ts_start) && !obs_output_pause_ended(pause->ts_end);
-}
-
-static inline bool pause_can_stop(struct pause_data *pause)
-{
-	return obs_output_pause_started(pause->ts_start) && !obs_output_pause_ended(pause->ts_end);
-}
 
 /* The flags, limits and encoder types obs-output-slots.h copies. */
 _Static_assert(OBS_OUTPUT_SLOTS_MULTI_TRACK_AUDIO == OBS_OUTPUT_MULTI_TRACK_AUDIO, "OBS_OUTPUT_MULTI_TRACK_AUDIO");
@@ -717,212 +301,9 @@ static bool get_first_video_encoder_index(const struct obs_output *output, size_
 	return obs_output_slots_first_video(occupied, index);
 }
 
-static bool obs_encoded_output_pause(obs_output_t *output, bool pause)
-{
-	obs_encoder_t *venc[MAX_OUTPUT_VIDEO_ENCODERS];
-	obs_encoder_t *aenc[MAX_OUTPUT_AUDIO_ENCODERS];
-	uintptr_t venc_id[MAX_OUTPUT_VIDEO_ENCODERS];
-	uintptr_t aenc_id[MAX_OUTPUT_AUDIO_ENCODERS];
-	uint32_t vlock;
-	uint32_t alock;
-	uint64_t closest_v_ts;
-	bool success = false;
-
-	for (size_t i = 0; i < MAX_OUTPUT_VIDEO_ENCODERS; i++)
-		venc[i] = output->video_encoders[i];
-	for (size_t i = 0; i < MAX_OUTPUT_AUDIO_ENCODERS; i++)
-		aenc[i] = output->audio_encoders[i];
-
-	for (size_t i = 0; i < MAX_OUTPUT_VIDEO_ENCODERS; i++)
-		venc_id[i] = (uintptr_t)venc[i];
-	for (size_t i = 0; i < MAX_OUTPUT_AUDIO_ENCODERS; i++)
-		aenc_id[i] = (uintptr_t)aenc[i];
-	obs_output_pause_lock_set(venc_id, aenc_id, &vlock, &alock);
-
-	for (size_t i = 0; i < MAX_OUTPUT_VIDEO_ENCODERS; i++) {
-		if (vlock & ((uint32_t)1 << i)) {
-			pthread_mutex_lock(&venc[i]->pause.mutex);
-		}
-	}
-	for (size_t i = 0; i < MAX_OUTPUT_AUDIO_ENCODERS; i++) {
-		if (alock & ((uint32_t)1 << i)) {
-			pthread_mutex_lock(&aenc[i]->pause.mutex);
-		}
-	}
-
-	/* ---------------------------- */
-
-	size_t first_venc_index;
-	if (!get_first_video_encoder_index(output, &first_venc_index))
-		goto fail;
-
-	closest_v_ts = get_closest_v_ts(&venc[first_venc_index]->pause);
-
-	if (pause) {
-		for (size_t i = 0; i < MAX_OUTPUT_VIDEO_ENCODERS; i++) {
-			if ((vlock & ((uint32_t)1 << i)) && !pause_can_start(&venc[i]->pause)) {
-				goto fail;
-			}
-		}
-		for (size_t i = 0; i < MAX_OUTPUT_AUDIO_ENCODERS; i++) {
-			if ((alock & ((uint32_t)1 << i)) && !pause_can_start(&aenc[i]->pause)) {
-				goto fail;
-			}
-		}
-
-		for (size_t i = 0; i < MAX_OUTPUT_VIDEO_ENCODERS; i++) {
-			if (vlock & ((uint32_t)1 << i)) {
-				os_atomic_set_bool(&venc[i]->paused, true);
-				venc[i]->pause.ts_start = closest_v_ts;
-			}
-		}
-		for (size_t i = 0; i < MAX_OUTPUT_AUDIO_ENCODERS; i++) {
-			if (alock & ((uint32_t)1 << i)) {
-				os_atomic_set_bool(&aenc[i]->paused, true);
-				aenc[i]->pause.ts_start = closest_v_ts;
-			}
-		}
-	} else {
-		for (size_t i = 0; i < MAX_OUTPUT_VIDEO_ENCODERS; i++) {
-			if ((vlock & ((uint32_t)1 << i)) && !pause_can_stop(&venc[i]->pause)) {
-				goto fail;
-			}
-		}
-		for (size_t i = 0; i < MAX_OUTPUT_AUDIO_ENCODERS; i++) {
-			if ((alock & ((uint32_t)1 << i)) && !pause_can_stop(&aenc[i]->pause)) {
-				goto fail;
-			}
-		}
-
-		for (size_t i = 0; i < MAX_OUTPUT_VIDEO_ENCODERS; i++) {
-			if (vlock & ((uint32_t)1 << i)) {
-				os_atomic_set_bool(&venc[i]->paused, false);
-				end_pause(&venc[i]->pause, closest_v_ts);
-			}
-		}
-		for (size_t i = 0; i < MAX_OUTPUT_AUDIO_ENCODERS; i++) {
-			if (alock & ((uint32_t)1 << i)) {
-				os_atomic_set_bool(&aenc[i]->paused, false);
-				end_pause(&aenc[i]->pause, closest_v_ts);
-			}
-		}
-	}
-
-	/* ---------------------------- */
-
-	success = true;
-
-fail:
-	for (size_t i = MAX_OUTPUT_AUDIO_ENCODERS; i > 0; i--) {
-		if (alock & ((uint32_t)1 << (i - 1))) {
-			pthread_mutex_unlock(&aenc[i - 1]->pause.mutex);
-		}
-	}
-	for (size_t i = MAX_OUTPUT_VIDEO_ENCODERS; i > 0; i--) {
-		if (vlock & ((uint32_t)1 << (i - 1))) {
-			pthread_mutex_unlock(&venc[i - 1]->pause.mutex);
-		}
-	}
-
-	return success;
-}
-
-static bool obs_raw_output_pause(obs_output_t *output, bool pause)
-{
-	bool success;
-	uint64_t closest_v_ts;
-
-	pthread_mutex_lock(&output->pause.mutex);
-	closest_v_ts = get_closest_v_ts(&output->pause);
-	if (pause) {
-		success = pause_can_start(&output->pause);
-		if (success)
-			output->pause.ts_start = closest_v_ts;
-	} else {
-		success = pause_can_stop(&output->pause);
-		if (success)
-			end_pause(&output->pause, closest_v_ts);
-	}
-	pthread_mutex_unlock(&output->pause.mutex);
-
-	return success;
-}
-
-bool obs_output_pause(obs_output_t *output, bool pause)
-{
-	bool success;
-
-	if (!obs_output_valid(output, "obs_output_pause"))
-		return false;
-	if (!obs_output_pause_allowed(output->info.flags))
-		return false;
-	if (!os_atomic_load_bool(&output->active))
-		return false;
-	if (obs_output_pause_already(os_atomic_load_bool(&output->paused), pause))
-		return true;
-
-	success = flag_encoded(output) ? obs_encoded_output_pause(output, pause) : obs_raw_output_pause(output, pause);
-	if (success) {
-		os_atomic_set_bool(&output->paused, pause);
-		do_output_signal(output, pause ? "pause" : "unpause");
-
-		blog(LOG_INFO, "output %s %spaused", output->context.name, pause ? "" : "un");
-	}
-	return success;
-}
-
-audio_t *obs_output_audio(const obs_output_t *output)
-{
-	if (!obs_output_valid(output, "obs_output_audio"))
-		return NULL;
-
-	if (!flag_encoded(output))
-		return output->audio;
-
-	size_t first_aenc_idx;
-	if (get_first_audio_encoder_index(output, &first_aenc_idx))
-		return obs_encoder_audio(output->audio_encoders[first_aenc_idx]);
-
-	return NULL;
-}
-
 static inline size_t get_first_mixer(const obs_output_t *output)
 {
 	return obs_output_first_mixer(output->mixer_mask);
-}
-
-void obs_output_remove_encoder_internal(struct obs_output *output, struct obs_encoder *encoder)
-{
-	if (!obs_output_valid(output, "obs_output_remove_encoder_internal"))
-		return;
-
-	if (obs_output_slots_video_type_ok((int)encoder->info.type)) {
-		for (size_t i = 0; i < MAX_OUTPUT_VIDEO_ENCODERS; i++) {
-			obs_encoder_t *video = output->video_encoders[i];
-			if (video == encoder) {
-				output->video_encoders[i] = NULL;
-				obs_encoder_release(video);
-			}
-		}
-	} else if (obs_output_slots_audio_type_ok((int)encoder->info.type)) {
-		for (size_t i = 0; i < MAX_OUTPUT_AUDIO_ENCODERS; i++) {
-			obs_encoder_t *audio = output->audio_encoders[i];
-			if (audio == encoder) {
-				output->audio_encoders[i] = NULL;
-				obs_encoder_release(audio);
-			}
-		}
-	}
-}
-
-void obs_output_remove_encoder(struct obs_output *output, struct obs_encoder *encoder)
-{
-	if (!obs_output_valid(output, "obs_output_remove_encoder"))
-		return;
-	if (active(output))
-		return;
-
-	obs_output_remove_encoder_internal(output, encoder);
 }
 
 static struct caption_track_data *create_caption_track(void)
@@ -935,139 +316,6 @@ static struct caption_track_data *create_caption_track(void)
 		rval = NULL;
 	}
 	return rval;
-}
-
-void obs_output_set_video_encoder2(obs_output_t *output, obs_encoder_t *encoder, size_t idx)
-{
-	if (!obs_output_valid(output, "obs_output_set_video_encoder2"))
-		return;
-	if (!log_flag_encoded(output, __func__, false) || !log_flag_video(output, __func__))
-		return;
-	if (encoder && !obs_output_slots_video_type_ok((int)encoder->info.type)) {
-		blog(LOG_WARNING, "obs_output_set_video_encoder: "
-				  "encoder passed is not a video encoder");
-		return;
-	}
-	if (active(output)) {
-		blog(LOG_WARNING,
-		     "%s: tried to set video encoder on output \"%s\" "
-		     "while the output is still active!",
-		     __func__, output->context.name);
-		return;
-	}
-
-	if (!obs_output_slots_video_index_ok(output->info.flags, idx))
-		return;
-
-	if (output->video_encoders[idx] == encoder)
-		return;
-
-	obs_encoder_remove_output(output->video_encoders[idx], output);
-	obs_encoder_release(output->video_encoders[idx]);
-
-	output->video_encoders[idx] = obs_encoder_get_ref(encoder);
-	obs_encoder_add_output(output->video_encoders[idx], output);
-
-	/* Decide on the stored slot, not the argument: the reference fails
-	 * for an encoder that is being destroyed, and the slot stays empty. */
-	destroy_caption_track(&output->caption_tracks[idx]);
-	if (output->video_encoders[idx] != NULL) {
-		output->caption_tracks[idx] = create_caption_track();
-	} else {
-		output->caption_tracks[idx] = NULL;
-	}
-
-	// Set preferred resolution on the default index to preserve old behavior
-	if (obs_output_slots_default_index(idx) && output->video_encoders[idx]) {
-		/* set the preferred resolution on the encoder */
-		if (obs_output_slots_scaled_axis_set(output->scaled_width) &&
-		    obs_output_slots_scaled_axis_set(output->scaled_height))
-			obs_encoder_set_scaled_size(output->video_encoders[idx], output->scaled_width,
-						    output->scaled_height);
-	}
-}
-
-void obs_output_set_video_encoder(obs_output_t *output, obs_encoder_t *encoder)
-{
-	if (!obs_output_valid(output, "obs_output_set_video_encoder"))
-		return;
-
-	obs_output_set_video_encoder2(output, encoder, 0);
-}
-
-void obs_output_set_audio_encoder(obs_output_t *output, obs_encoder_t *encoder, size_t idx)
-{
-	if (!obs_output_valid(output, "obs_output_set_audio_encoder"))
-		return;
-	if (!log_flag_encoded(output, __func__, false) || !log_flag_audio(output, __func__))
-		return;
-	if (encoder && !obs_output_slots_audio_type_ok((int)encoder->info.type)) {
-		blog(LOG_WARNING, "obs_output_set_audio_encoder: "
-				  "encoder passed is not an audio encoder");
-		return;
-	}
-	if (active(output)) {
-		blog(LOG_WARNING,
-		     "%s: tried to set audio encoder %d on output \"%s\" "
-		     "while the output is still active!",
-		     __func__, (int)idx, output->context.name);
-		return;
-	}
-
-	if (!obs_output_slots_audio_index_ok(output->info.flags, idx))
-		return;
-
-	if (output->audio_encoders[idx] == encoder)
-		return;
-
-	obs_encoder_remove_output(output->audio_encoders[idx], output);
-	obs_encoder_release(output->audio_encoders[idx]);
-
-	output->audio_encoders[idx] = obs_encoder_get_ref(encoder);
-	obs_encoder_add_output(output->audio_encoders[idx], output);
-}
-
-void obs_output_set_service(obs_output_t *output, obs_service_t *service)
-{
-	if (!obs_output_valid(output, "obs_output_set_service"))
-		return;
-	if (!log_flag_service(output, __func__) || active(output) || !service || service->active)
-		return;
-
-	if (service->output)
-		service->output->service = NULL;
-
-	output->service = service;
-	service->output = output;
-}
-
-void obs_output_set_preferred_size2(obs_output_t *output, uint32_t width, uint32_t height, size_t idx)
-{
-	if (!obs_output_valid(output, "obs_output_set_preferred_size2"))
-		return;
-	if (!log_flag_video(output, __func__))
-		return;
-	if (!obs_output_slots_video_slot(idx))
-		return;
-
-	if (active(output)) {
-		blog(LOG_WARNING,
-		     "output '%s': Cannot set the preferred "
-		     "resolution while the output is active",
-		     obs_output_get_name(output));
-		return;
-	}
-
-	// Used for raw video output
-	if (obs_output_slots_default_index(idx)) {
-		output->scaled_width = width;
-		output->scaled_height = height;
-	}
-
-	if (flag_encoded(output)) {
-		if (output->video_encoders[idx])
-			obs_encoder_set_scaled_size(output->video_encoders[idx], width, height);
-	}
 }
 
 /* The flags and limits obs-output-video-checks.h copies. */
@@ -1098,46 +346,6 @@ static bool can_begin_data_capture(const struct obs_output *output)
 	}
 
 	return obs_output_capture_ready(&presence);
-}
-
-const struct video_scale_info *obs_output_get_video_conversion(struct obs_output *output)
-{
-	if (log_flag_encoded(output, __func__, true) || !log_flag_video(output, __func__))
-		return NULL;
-
-	struct obs_output_conversion_sizes sizes = {
-		.set = output->video_conversion_set,
-		.set_width = output->video_conversion.width,
-		.set_height = output->video_conversion.height,
-		.scaled_width = output->scaled_width,
-		.scaled_height = output->scaled_height,
-		.video_width = video_output_get_width(output->video),
-		.video_height = video_output_get_height(output->video),
-	};
-	struct obs_output_conversion_choice plan = obs_output_conversion_plan(&sizes);
-
-	if (plan.kind == OBS_OUTPUT_CONVERSION_SET) {
-		output->video_conversion.width = plan.width;
-		output->video_conversion.height = plan.height;
-		return &output->video_conversion;
-
-	} else if (plan.kind == OBS_OUTPUT_CONVERSION_SCALED) {
-		const struct video_output_info *info = video_output_get_info(output->video);
-
-		/* A scaled size but no video (obs_output_set_media() with NULL
-		 * video): nothing to convert from. */
-		if (!info)
-			return NULL;
-
-		output->video_conversion.format = info->format;
-		output->video_conversion.colorspace = VIDEO_CS_DEFAULT;
-		output->video_conversion.range = VIDEO_RANGE_DEFAULT;
-		output->video_conversion.width = plan.width;
-		output->video_conversion.height = plan.height;
-		return &output->video_conversion;
-	}
-
-	return NULL;
 }
 
 static inline struct audio_convert_info *get_audio_conversion(struct obs_output *output)
@@ -1200,7 +408,7 @@ static bool add_caption(struct obs_output *output, struct encoder_packet *out)
 	/* The suffix SEI's NAL unit header, from the packet's own after its
 	 * start code: obs-output-caption.c. */
 	uint8_t hevc_nal_header[2];
-	if (hevc && !obs_output_caption_hevc_sei_header(out->data, hevc_nal_header)) {
+	if (hevc && !obs_output_caption_hevc_sei_header_sized(out->data, out->size, hevc_nal_header)) {
 		/* We shouldn't ever see this unless we start getting
 		 * packets without annex-b start codes. */
 		blog(LOG_DEBUG, "Annex-B start code not found. We may not "
@@ -1321,189 +529,9 @@ bool obs_output_interleave_add_caption(obs_output_t *output, struct encoder_pack
 	return add_caption(output, out);
 }
 
-static void default_encoded_callback(void *param, struct encoder_packet *packet,
-				     struct encoder_packet_time *packet_time)
-{
-	UNUSED_PARAMETER(packet_time);
-	struct obs_output *output = param;
-
-	if (data_active(output)) {
-		packet->track_idx = get_encoder_index(output, packet);
-
-		os_atomic_set_bool(&output->delivered_packet, true);
-		output->info.encoded_packet(output->context.data, packet);
-
-		if (packet->type == OBS_ENCODER_VIDEO)
-			os_atomic_inc_long(&output->total_frames);
-	}
-
-	if (output->active_delay_ns)
-		obs_encoder_packet_release(packet);
-}
-
-static void default_raw_video_callback(void *param, struct video_data *frame)
-{
-	struct obs_output *output = param;
-
-	if (video_pause_check(&output->pause, frame->timestamp))
-		return;
-
-	if (data_active(output))
-		output->info.raw_video(output->context.data, frame);
-	os_atomic_inc_long(&output->total_frames);
-}
-
 /* The constants obs-output-raw-audio.h copies. */
 _Static_assert(OBS_OUTPUT_RAW_AUDIO_FLAG_VIDEO == OBS_OUTPUT_VIDEO, "OBS_OUTPUT_VIDEO");
 _Static_assert(OBS_OUTPUT_RAW_AUDIO_FRAMES == AUDIO_OUTPUT_FRAMES, "AUDIO_OUTPUT_FRAMES");
-
-static bool prepare_audio(struct obs_output *output, const struct audio_data *old, struct audio_data *new)
-{
-	if (obs_output_raw_audio_passthrough(output->info.flags)) {
-		*new = *old;
-		return true;
-	}
-
-	if (obs_output_raw_audio_video_unset(output->video_start_ts)) {
-		pthread_mutex_lock(&output->pause.mutex);
-		output->video_start_ts = output->pause.last_video_ts;
-		pthread_mutex_unlock(&output->pause.mutex);
-	}
-
-	if (obs_output_raw_audio_video_unset(output->video_start_ts))
-		return false;
-
-	/* ------------------ */
-
-	*new = *old;
-
-	if (obs_output_raw_audio_before_video(old->timestamp, output->video_start_ts)) {
-		uint64_t duration = obs_output_raw_audio_trim_duration(old->frames, output->sample_rate);
-		uint64_t cutoff;
-
-		if (obs_output_raw_audio_ends_before(old->timestamp, duration, output->video_start_ts))
-			return false;
-
-		cutoff = obs_output_raw_audio_cut_ns(output->video_start_ts, old->timestamp);
-		new->timestamp = obs_output_raw_audio_cut_ts(new->timestamp, cutoff);
-
-		cutoff = obs_output_raw_audio_trim_frames(cutoff, output->sample_rate);
-
-		for (size_t i = 0; i < output->planes; i++)
-			new->data[i] += obs_output_raw_audio_cut_bytes(output->audio_size, cutoff);
-		new->frames = obs_output_raw_audio_cut_frames(new->frames, cutoff);
-	}
-
-	return true;
-}
-
-static void default_raw_audio_callback(void *param, size_t mix_idx, struct audio_data *in)
-{
-	struct obs_output *output = param;
-	struct audio_data out;
-	size_t frame_size_bytes;
-
-	if (!data_active(output))
-		return;
-
-	/* -------------- */
-
-	if (!prepare_audio(output, in, &out))
-		return;
-	if (audio_pause_check(&output->pause, &out, output->sample_rate))
-		return;
-	if (obs_output_raw_audio_start_unset(output->audio_start_ts)) {
-		output->audio_start_ts = out.timestamp;
-	}
-
-	frame_size_bytes = obs_output_raw_audio_block_bytes(output->audio_size);
-
-	for (size_t i = 0; i < output->planes; i++)
-		deque_push_back(&output->audio_buffer[mix_idx][i], out.data[i],
-				obs_output_raw_audio_push_bytes(out.frames, output->audio_size));
-
-	/* -------------- */
-
-	while (obs_output_raw_audio_can_pop(output->audio_buffer[mix_idx][0].size, frame_size_bytes)) {
-		for (size_t i = 0; i < output->planes; i++) {
-			deque_pop_front(&output->audio_buffer[mix_idx][i], output->audio_data[i], frame_size_bytes);
-			out.data[i] = (uint8_t *)output->audio_data[i];
-		}
-
-		out.frames = AUDIO_OUTPUT_FRAMES;
-		out.timestamp = obs_output_raw_audio_block_ts(
-			output->audio_start_ts, audio_frames_to_ns(output->sample_rate, output->total_audio_frames));
-
-		pthread_mutex_lock(&output->pause.mutex);
-		out.timestamp = obs_output_raw_audio_paused_ts(out.timestamp, output->pause.ts_offset);
-		pthread_mutex_unlock(&output->pause.mutex);
-
-		output->total_audio_frames = obs_output_raw_audio_next_frames(output->total_audio_frames);
-
-		if (output->info.raw_audio2)
-			output->info.raw_audio2(output->context.data, mix_idx, &out);
-		else
-			output->info.raw_audio(output->context.data, &out);
-	}
-}
-
-static inline void start_audio_encoders(struct obs_output *output, encoded_callback_t encoded_callback)
-{
-	for (size_t i = 0; i < MAX_OUTPUT_AUDIO_ENCODERS; i++) {
-		if (output->audio_encoders[i]) {
-			obs_encoder_start(output->audio_encoders[i], encoded_callback, output);
-		}
-	}
-}
-
-static inline void start_video_encoders(struct obs_output *output, encoded_callback_t encoded_callback)
-{
-	for (size_t i = 0; i < MAX_OUTPUT_VIDEO_ENCODERS; i++) {
-		if (output->video_encoders[i]) {
-			obs_encoder_start(output->video_encoders[i], encoded_callback, output);
-		}
-	}
-}
-
-static inline void start_raw_audio(obs_output_t *output)
-{
-	if (output->info.raw_audio2) {
-		for (int idx = 0; idx < MAX_AUDIO_MIXES; idx++) {
-			if (obs_output_raw_audio_mix_on(output->mixer_mask, (size_t)idx)) {
-				audio_output_connect(output->audio, (size_t)idx, get_audio_conversion(output),
-						     default_raw_audio_callback, output);
-			}
-		}
-	} else {
-		audio_output_connect(output->audio, get_first_mixer(output), get_audio_conversion(output),
-				     default_raw_audio_callback, output);
-	}
-}
-
-static void reset_packet_data(obs_output_t *output)
-{
-	output->received_audio = false;
-	output->highest_audio_ts = 0;
-
-	for (size_t i = 0; i < MAX_OUTPUT_VIDEO_ENCODERS; i++) {
-		output->encoder_packet_times[i].num = 0;
-	}
-
-	for (size_t i = 0; i < MAX_OUTPUT_VIDEO_ENCODERS; i++) {
-		output->received_video[i] = false;
-		output->video_offsets[i] = 0;
-		output->highest_video_ts[i] = INT64_MIN;
-	}
-	for (size_t i = 0; i < MAX_OUTPUT_AUDIO_ENCODERS; i++)
-		output->audio_offsets[i] = 0;
-
-	free_packets(output);
-}
-
-static inline bool preserve_active(struct obs_output *output)
-{
-	return (output->delay_flags & OBS_OUTPUT_DELAY_PRESERVE) != 0;
-}
 
 static void hook_data_capture(struct obs_output *output)
 {
@@ -1550,44 +578,9 @@ static inline void signal_start(struct obs_output *output)
 	do_output_signal(output, "start");
 }
 
-static inline void signal_reconnect(struct obs_output *output)
-{
-	struct calldata params;
-	uint8_t stack[128];
-
-	calldata_init_fixed(&params, stack, sizeof(stack));
-	calldata_set_int(&params, "timeout_sec", output->reconnect_retry_cur_msec / 1000);
-	calldata_set_ptr(&params, "output", output);
-	signal_handler_signal(output->context.signals, "reconnect", &params);
-}
-
 static inline void signal_reconnect_success(struct obs_output *output)
 {
 	do_output_signal(output, "reconnect_success");
-}
-
-/* obs_output_get_last_error, copied under each encoder's lock: an
- * end-capture thread can be shutting the encoders down (#2110). */
-static char *dup_last_error(struct obs_output *output)
-{
-	if (output->last_error_message)
-		return bstrdup(output->last_error_message);
-
-	for (size_t i = 0; i < MAX_OUTPUT_VIDEO_ENCODERS; i++) {
-		obs_encoder_t *vencoder = output->video_encoders[i];
-		char *message = vencoder ? obs_encoder_dup_last_error(vencoder) : NULL;
-		if (message)
-			return message;
-	}
-
-	for (size_t i = 0; i < MAX_OUTPUT_AUDIO_ENCODERS; i++) {
-		obs_encoder_t *aencoder = output->audio_encoders[i];
-		char *message = aencoder ? obs_encoder_dup_last_error(aencoder) : NULL;
-		if (message)
-			return message;
-	}
-
-	return NULL;
 }
 
 /* Copies the last error: the stop signal can be sent after a thread that
@@ -1613,301 +606,6 @@ static inline void signal_stop(struct obs_output *output)
 	struct calldata params;
 	stop_params_init(output, &params);
 	signal_stop_params(output, &params);
-}
-
-bool obs_output_can_begin_data_capture(const obs_output_t *output, uint32_t flags)
-{
-	UNUSED_PARAMETER(flags);
-
-	if (!obs_output_valid(output, "obs_output_can_begin_data_capture"))
-		return false;
-
-	switch (obs_output_begin_gate(delay_active(output), active(output))) {
-	case OBS_OUTPUT_BEGIN_READY:
-		return true;
-	case OBS_OUTPUT_BEGIN_REFUSE:
-		return false;
-	case OBS_OUTPUT_BEGIN_CHECK:
-	default:
-		break;
-	}
-
-	/* The public signature is const; joining was always a write
-	 * (through uintptr_t: -Wcast-qual). */
-	join_end_data_capture_thread((struct obs_output *)(uintptr_t)output);
-
-	return can_begin_data_capture(output);
-}
-
-static inline bool initialize_audio_encoders(obs_output_t *output)
-{
-	for (size_t i = 0; i < MAX_OUTPUT_AUDIO_ENCODERS; i++) {
-		obs_encoder_t *audio = output->audio_encoders[i];
-
-		if (audio && !obs_encoder_initialize(audio)) {
-			obs_output_set_last_error(output, obs_encoder_get_last_error(audio));
-			return false;
-		}
-	}
-
-	return true;
-}
-
-static inline bool initialize_video_encoders(obs_output_t *output)
-{
-	for (size_t i = 0; i < MAX_OUTPUT_VIDEO_ENCODERS; i++) {
-		obs_encoder_t *video = output->video_encoders[i];
-
-		if (video && !obs_encoder_initialize(video)) {
-			obs_output_set_last_error(output, obs_encoder_get_last_error(video));
-			return false;
-		}
-	}
-
-	return true;
-}
-
-static inline void pair_encoders(obs_output_t *output)
-{
-	size_t first_venc_idx;
-	if (!get_first_video_encoder_index(output, &first_venc_idx))
-		return;
-	struct obs_encoder *video = output->video_encoders[first_venc_idx];
-
-	pthread_mutex_lock(&video->init_mutex);
-	if (!obs_output_begin_pair_video(video->active)) {
-		pthread_mutex_unlock(&video->init_mutex);
-		return;
-	}
-
-	for (size_t i = 0; i < MAX_OUTPUT_AUDIO_ENCODERS; i++) {
-		struct obs_encoder *audio = output->audio_encoders[i];
-		if (!audio)
-			continue;
-
-		pthread_mutex_lock(&audio->init_mutex);
-		if (obs_output_begin_pair_audio(audio->active, audio->paired_encoders.num)) {
-			obs_weak_encoder_t *weak_audio = obs_encoder_get_weak_encoder(audio);
-			obs_weak_encoder_t *weak_video = obs_encoder_get_weak_encoder(video);
-			da_push_back(video->paired_encoders, &weak_audio);
-			da_push_back(audio->paired_encoders, &weak_video);
-		}
-		pthread_mutex_unlock(&audio->init_mutex);
-	}
-	pthread_mutex_unlock(&video->init_mutex);
-}
-
-bool obs_output_initialize_encoders(obs_output_t *output, uint32_t flags)
-{
-	UNUSED_PARAMETER(flags);
-
-	if (!obs_output_valid(output, "obs_output_initialize_encoders"))
-		return false;
-	if (!log_flag_encoded(output, __func__, false))
-		return false;
-	if (active(output))
-		return delay_active(output);
-
-	if (obs_output_start_init_video(output->info.flags) && !initialize_video_encoders(output))
-		return false;
-	if (obs_output_start_init_audio(output->info.flags) && !initialize_audio_encoders(output))
-		return false;
-
-	return true;
-}
-
-static bool begin_delayed_capture(obs_output_t *output)
-{
-	if (delay_capturing(output))
-		return false;
-
-	pthread_mutex_lock(&output->interleaved_mutex);
-	reset_packet_data(output);
-	os_atomic_set_bool(&output->delay_capturing, true);
-	pthread_mutex_unlock(&output->interleaved_mutex);
-
-	if (reconnecting(output)) {
-		signal_reconnect_success(output);
-		os_atomic_set_bool(&output->reconnecting, false);
-	} else {
-		signal_start(output);
-	}
-
-	return true;
-}
-
-static void reset_raw_output(obs_output_t *output)
-{
-	clear_raw_audio_buffers(output);
-
-	if (output->audio) {
-		const struct audio_output_info *aoi = audio_output_get_info(output->audio);
-		struct audio_convert_info conv = output->audio_conversion;
-		struct audio_convert_info info = {
-			aoi->samples_per_sec,
-			aoi->format,
-			aoi->speakers,
-		};
-
-		/* Each conversion field that is set (a rate that is not 0, a format
-		 * and speakers that are not unknown) replaces the mix's: the rule
-		 * get_audio_info() fills an encoder's audio with. */
-		if (output->audio_conversion_set) {
-			const struct obs_encoder_audio_fill set = {
-				.format = (int)conv.format,
-				.samples_per_sec = conv.samples_per_sec,
-				.speakers = (int)conv.speakers,
-			};
-			const struct obs_encoder_audio_fill mix = {
-				.format = (int)info.format,
-				.samples_per_sec = info.samples_per_sec,
-				.speakers = (int)info.speakers,
-			};
-			const struct obs_encoder_audio_fill out = obs_encoder_size_audio_defaults(&set, &mix);
-			info.samples_per_sec = out.samples_per_sec;
-			info.format = (enum audio_format)out.format;
-			info.speakers = (enum speaker_layout)out.speakers;
-		}
-
-		output->sample_rate = info.samples_per_sec;
-		output->planes = get_audio_planes(info.format, info.speakers);
-		output->total_audio_frames = 0;
-		output->audio_size = get_audio_size(info.format, info.speakers, 1);
-	}
-
-	output->audio_start_ts = 0;
-	output->video_start_ts = 0;
-
-	pause_reset(&output->pause);
-}
-
-static void calculate_batch_size(struct obs_output *output)
-{
-	output->interleaver_max_batch_size = 0;
-
-	struct obs_video_info ovi;
-	obs_get_video_info(&ovi);
-	DARRAY(uint64_t) intervals;
-	da_init(intervals);
-
-	/* Step 1: Calculate the interval between packets of each encoder. */
-	for (size_t i = 0; i < MAX_OUTPUT_VIDEO_ENCODERS; i++) {
-		if (!output->video_encoders[i])
-			continue;
-
-		uint64_t encoder_interval = obs_output_begin_video_interval(
-			ovi.fps_num, ovi.fps_den, obs_encoder_get_frame_rate_divisor(output->video_encoders[i]));
-		da_push_back(intervals, &encoder_interval);
-	}
-
-	for (size_t i = 0; i < MAX_OUTPUT_AUDIO_ENCODERS; i++) {
-		if (!output->audio_encoders[i])
-			continue;
-
-		uint32_t sample_rate = obs_encoder_get_sample_rate(output->audio_encoders[i]);
-		size_t frame_size = obs_encoder_get_frame_size(output->audio_encoders[i]);
-		uint64_t encoder_interval = obs_output_begin_audio_interval(sample_rate, frame_size);
-		da_push_back(intervals, &encoder_interval);
-	}
-
-	/* Step 2: how many packets of each encoder fit into twice the largest interval. */
-	output->interleaver_max_batch_size = obs_output_begin_batch_size(intervals.array, intervals.num);
-
-	blog(LOG_DEBUG, "Maximum interleaver batch size for '%s' calculated to be %zu packets",
-	     obs_output_get_name(output), output->interleaver_max_batch_size);
-
-	da_free(intervals);
-}
-
-static bool obs_output_begin_data_capture_internal(obs_output_t *output)
-{
-	if (delay_active(output))
-		return begin_delayed_capture(output);
-	if (active(output))
-		return false;
-
-	os_atomic_set_long(&output->total_frames, 0);
-	os_atomic_set_bool(&output->delivered_packet, false);
-
-	if (obs_output_start_reset_raw(output->info.flags))
-		reset_raw_output(output);
-
-	if (!can_begin_data_capture(output))
-		return false;
-
-	if (obs_output_start_pair(output->info.flags))
-		pair_encoders(output);
-
-	os_atomic_set_bool(&output->data_active, true);
-	hook_data_capture(output);
-
-	calculate_batch_size(output);
-
-	if (obs_output_start_service(output->info.flags))
-		obs_service_activate(output->service);
-
-	do_output_signal(output, "activate");
-	os_atomic_set_bool(&output->active, true);
-
-	if (reconnecting(output)) {
-		signal_reconnect_success(output);
-		os_atomic_set_bool(&output->reconnecting, false);
-
-	} else if (delay_active(output)) {
-		do_output_signal(output, "starting");
-
-	} else {
-		signal_start(output);
-	}
-
-	return true;
-}
-
-bool obs_output_begin_data_capture(obs_output_t *output, uint32_t flags)
-{
-	UNUSED_PARAMETER(flags);
-
-	if (!obs_output_valid(output, "obs_output_begin_data_capture"))
-		return false;
-
-	bool success = obs_output_begin_data_capture_internal(output);
-
-	/* Cleared only after active is set, so that another output always
-	 * sees this one as starting or active while it needs its encoders.
-	 * Also cleared on failure, so that the flag cannot stay set. */
-	os_atomic_set_bool(&output->starting, false);
-	return success;
-}
-
-static inline void stop_audio_encoders(obs_output_t *output, encoded_callback_t encoded_callback)
-{
-	for (size_t i = 0; i < MAX_OUTPUT_AUDIO_ENCODERS; i++) {
-		obs_encoder_t *audio = output->audio_encoders[i];
-		if (audio)
-			obs_encoder_stop(audio, encoded_callback, output);
-	}
-}
-
-static inline void stop_video_encoders(obs_output_t *output, encoded_callback_t encoded_callback)
-{
-	for (size_t i = 0; i < MAX_OUTPUT_VIDEO_ENCODERS; i++) {
-		obs_encoder_t *video = output->video_encoders[i];
-		if (video)
-			obs_encoder_stop(video, encoded_callback, output);
-	}
-}
-
-static inline void stop_raw_audio(obs_output_t *output)
-{
-	if (output->info.raw_audio2) {
-		for (int idx = 0; idx < MAX_AUDIO_MIXES; idx++) {
-			if (obs_output_raw_audio_mix_on(output->mixer_mask, (size_t)idx)) {
-				audio_output_disconnect(output->audio, (size_t)idx, default_raw_audio_callback, output);
-			}
-		}
-	} else {
-		audio_output_disconnect(output->audio, get_first_mixer(output), default_raw_audio_callback, output);
-	}
 }
 
 static void *end_data_capture_thread(void *data)
@@ -1975,126 +673,73 @@ static void *shutdown_unstarted_encoders_thread(void *data)
 	return NULL;
 }
 
-static void obs_output_end_data_capture_internal(obs_output_t *output, bool signal)
-{
-	int ret;
-
-	if (!obs_output_valid(output, "obs_output_end_data_capture"))
-		return;
-
-	os_atomic_set_bool(&output->starting, false);
-
-	if (!active(output) || !data_active(output)) {
-		if (signal) {
-			/* The output stopped before its data capture began (for
-			 * example a stream that failed to connect). Shut down the
-			 * encoders it initialized in start(), or they keep their
-			 * resources (such as an NVENC session) until the next start.
-			 * The next start, and destroy, join the thread first. This
-			 * never waits: if an end-capture thread is still running,
-			 * leave the encoders to it or to the next stop. */
-			/* Before the thread below starts: it clears the encoders'
-			 * last errors that the stop signal reports (#2086). */
-			struct calldata params;
-			stop_params_init(output, &params);
-			if (!active(output) && obs_output_stop_encoded(output->info.flags) &&
-			    !data_capture_ending(output)) {
-				/* A finished one is still unjoined: never waits. */
-				join_end_data_capture_thread(output);
-				os_atomic_set_bool(&output->end_data_capture_thread_active, true);
-				ret = pthread_create(&output->end_data_capture_thread, NULL,
-						     shutdown_unstarted_encoders_thread, output);
-				if (obs_output_stop_thread_failed(ret))
-					os_atomic_set_bool(&output->end_data_capture_thread_active, false);
-				else
-					os_atomic_set_bool(&output->end_data_capture_thread_joinable, true);
-			}
-			signal_stop_params(output, &params);
-			output->stop_code = OBS_OUTPUT_SUCCESS;
-			os_event_signal(output->stopping_event);
-		}
-		return;
-	}
-
-	if (delay_active(output)) {
-		os_atomic_set_bool(&output->delay_capturing, false);
-
-		if (obs_output_stop_end_delay(os_atomic_load_long(&output->delay_restart_refs))) {
-			os_atomic_set_bool(&output->delay_active, false);
-		} else {
-			os_event_signal(output->stopping_event);
-			return;
-		}
-	}
-
-	os_atomic_set_bool(&output->data_active, false);
-
-	if (obs_output_stop_has_video(output->info.flags))
-		log_frame_info(output);
-
-	join_end_data_capture_thread(output);
-
-	/* Before the thread below starts: stopping the encoders clears the last
-	 * errors that the stop signal reports (#2098). */
-	struct calldata params = {0};
-	if (signal)
-		stop_params_init(output, &params);
-
-	os_atomic_set_bool(&output->end_data_capture_thread_active, true);
-	ret = pthread_create(&output->end_data_capture_thread, NULL, end_data_capture_thread, output);
-	if (obs_output_stop_thread_failed(ret)) {
-		blog(LOG_WARNING,
-		     "Failed to create end_data_capture_thread "
-		     "for output '%s'!",
-		     output->context.name);
-		end_data_capture_thread(output);
-	} else {
-		os_atomic_set_bool(&output->end_data_capture_thread_joinable, true);
-	}
-
-	if (signal) {
-		signal_stop_params(output, &params);
-		output->stop_code = OBS_OUTPUT_SUCCESS;
-	}
-}
-
-void obs_output_end_data_capture(obs_output_t *output)
-{
-	obs_output_end_data_capture_internal(output, true);
-}
-
 /* The codes obs-output-reconnect.h copies. */
 _Static_assert(OBS_OUTPUT_RECONNECT_SUCCESS == OBS_OUTPUT_SUCCESS, "OBS_OUTPUT_SUCCESS");
 _Static_assert(OBS_OUTPUT_RECONNECT_DISCONNECTED == OBS_OUTPUT_DISCONNECTED, "OBS_OUTPUT_DISCONNECTED");
 
+/* The capture the failure ended still ends on its own thread, which stops
+ * the encoders and deactivates the service; the output counts as active
+ * until that thread returns, so obs_output_can_begin_data_capture() refuses
+ * the output's start before then, and nothing would try again: the output
+ * stayed reconnecting for good when its encoders took longer to stop than
+ * the retry delay (upstream obs-studio#14326). Wait for it, a step at a time
+ * so that a stop (which signals the event, then joins this thread) is not
+ * held up. False when the output is stopped meanwhile. */
+static bool reconnect_wait_capture_end(struct obs_output *output)
+{
+	while (data_capture_ending(output)) {
+		if (os_event_timedwait(output->reconnect_stop_event, 10) != ETIMEDOUT)
+			return false;
+	}
+	return true;
+}
+
+/* reconnect_thread_active is set by output_reconnect() before it creates the
+ * thread, not by the thread: a stop that came in between found it clear and
+ * skipped the join (#6503). */
 static void *reconnect_thread(void *param)
 {
 	struct obs_output *output = param;
+	bool stopped;
 
-	output->reconnect_thread_active = true;
-
-	if (os_event_timedwait(output->reconnect_stop_event, output->reconnect_retry_cur_msec) == ETIMEDOUT)
+	if (os_event_timedwait(output->reconnect_stop_event, output->reconnect_retry_cur_msec) == ETIMEDOUT &&
+	    reconnect_wait_capture_end(output))
 		obs_output_actual_start(output);
 
-	if (os_event_try(output->reconnect_stop_event) == EAGAIN)
-		pthread_detach(output->reconnect_thread);
-	else
+	stopped = os_event_try(output->reconnect_stop_event) != EAGAIN;
+	if (stopped)
 		os_atomic_set_bool(&output->reconnecting, false);
 
-	output->reconnect_thread_active = false;
+	/* A failed attempt (an output whose connect thread signals the
+	 * disconnect before its start returns) may already have started the
+	 * next reconnect thread: output->reconnect_thread names that one now,
+	 * and reconnect_thread_active is its flag, which a stop needs to join
+	 * it. Clear the flag only while this is still the current thread
+	 * (#6503). */
+	if (pthread_equal(output->reconnect_thread, pthread_self()))
+		output->reconnect_thread_active = false;
+
+	/* Detach this thread itself, never output->reconnect_thread, which may
+	 * name the next one (#6503); a stop joins it instead. Last, so a stop
+	 * that comes after the flag is cleared finds nothing to join, and
+	 * nothing below touches the output. */
+	if (!stopped)
+		pthread_detach(pthread_self());
 	return NULL;
 }
 
-static void output_reconnect(struct obs_output *output)
+/* was_reconnecting: reconnecting as obs_output_signal_stop() found it,
+ * before it may have set it to hold the delay queue (#5722). */
+static void output_reconnect(struct obs_output *output, bool was_reconnecting)
 {
 	int ret;
 
-	if (reconnecting(output) && os_event_try(output->reconnect_stop_event) != EAGAIN) {
+	if (was_reconnecting && os_event_try(output->reconnect_stop_event) != EAGAIN) {
 		os_atomic_set_bool(&output->reconnecting, false);
 		return;
 	}
 
-	if (!reconnecting(output)) {
+	if (!was_reconnecting) {
 		output->reconnect_retry_cur_msec = obs_output_reconnect_first_delay(output->reconnect_retry_sec);
 		output->reconnect_retries = 0;
 	}
@@ -2108,7 +753,7 @@ static void output_reconnect(struct obs_output *output)
 		return;
 	}
 
-	if (!reconnecting(output)) {
+	if (!was_reconnecting) {
 		os_atomic_set_bool(&output->reconnecting, true);
 		os_event_reset(output->reconnect_stop_event);
 	}
@@ -2121,9 +766,12 @@ static void output_reconnect(struct obs_output *output)
 	output->reconnect_retries++;
 
 	output->stop_code = OBS_OUTPUT_DISCONNECTED;
+	/* Before the thread exists, so a stop from now on joins it (#6503). */
+	output->reconnect_thread_active = true;
 	ret = pthread_create(&output->reconnect_thread, NULL, &reconnect_thread, output);
 	if (ret != 0) {
 		blog(LOG_WARNING, "Failed to create reconnect thread");
+		output->reconnect_thread_active = false;
 		os_atomic_set_bool(&output->reconnecting, false);
 	} else {
 		blog(LOG_INFO, "Output '%s': Reconnecting in %.02f seconds..", output->context.name,
@@ -2133,127 +781,5 @@ static void output_reconnect(struct obs_output *output)
 	}
 }
 
-static inline bool check_reconnect_cb(obs_output_t *output, int code)
-{
-	if (!output->reconnect_callback.reconnect_cb)
-		return true;
-
-	return output->reconnect_callback.reconnect_cb(output->reconnect_callback.param, output, code);
-}
-
-static inline bool can_reconnect(obs_output_t *output, int code)
-{
-	bool reconnect_active = obs_output_reconnect_active(output->reconnect_retry_max);
-
-	if (reconnect_active && !check_reconnect_cb(output, code))
-		return false;
-
-	return obs_output_reconnect_can(reconnecting(output), reconnect_active, code);
-}
-
-void obs_output_signal_stop(obs_output_t *output, int code)
-{
-	if (!obs_output_valid(output, "obs_output_signal_stop"))
-		return;
-
-	output->stop_code = code;
-
-	if (can_reconnect(output, code)) {
-		if (delay_active(output))
-			os_atomic_inc_long(&output->delay_restart_refs);
-		obs_output_end_data_capture_internal(output, false);
-		output_reconnect(output);
-	} else {
-		/* Ending the data capture below clears delay_capturing only
-		 * while the delay is active, so clear both here, as a stop
-		 * does: a set delay_capturing makes the next delayed start
-		 * skip its "start" signal and pass its packets on early. */
-		if (delay_active(output)) {
-			os_atomic_set_bool(&output->delay_capturing, false);
-			os_atomic_set_bool(&output->delay_active, false);
-		}
-		if (reconnecting(output))
-			os_atomic_set_bool(&output->reconnecting, false);
-		obs_output_end_data_capture(output);
-	}
-}
-
-void obs_output_release(obs_output_t *output)
-{
-	if (!output)
-		return;
-
-	obs_weak_output_t *control = get_weak(output);
-	if (obs_ref_release(&control->ref)) {
-		// The order of operations is important here since
-		// get_context_by_name in obs.c relies on weak refs
-		// being alive while the context is listed
-		obs_output_destroy(output);
-		obs_weak_output_release(control);
-	}
-}
-
-obs_output_t *obs_output_get_ref(obs_output_t *output)
-{
-	if (!output)
-		return NULL;
-
-	return obs_weak_output_get_output(get_weak(output));
-}
-
-static struct caption_text *caption_text_new(const char *text, size_t bytes, struct caption_text *tail,
-					     struct caption_text **head, double display_duration)
-{
-	struct caption_text *next = bzalloc(sizeof(*next) + bytes + 1);
-	memcpy(next->text, text, bytes);
-	next->display_duration = display_duration;
-
-	if (!*head)
-		*head = next;
-	else
-		tail->next = next;
-
-	return next;
-}
-
-void obs_output_output_caption_text2(obs_output_t *output, const char *text, double display_duration)
-{
-	if (!obs_output_valid(output, "obs_output_output_caption_text2"))
-		return;
-	if (!active(output))
-		return;
-
-	blog(LOG_DEBUG, "Caption text: %s", text);
-
-	for (size_t i = 0; i < MAX_OUTPUT_VIDEO_ENCODERS; i++) {
-		struct caption_track_data *ctrack = output->caption_tracks[i];
-		const char *cursor = text;
-		bool queued = false;
-
-		if (!ctrack)
-			continue;
-		pthread_mutex_lock(&ctrack->caption_mutex);
-
-		do {
-			char page[CAPTION_PAGE_BYTES + 1];
-			size_t bytes = obs_output_caption_text_page(&cursor, page);
-
-			/* Preserve the old empty-string behavior, but do not append an
-			 * empty page for trailing whitespace or invalid bytes. */
-			if (bytes || !queued) {
-				ctrack->caption_tail = caption_text_new(page, bytes, ctrack->caption_tail,
-									&ctrack->caption_head, display_duration);
-				queued = true;
-			}
-		} while (*cursor);
-
-		pthread_mutex_unlock(&ctrack->caption_mutex);
-	}
-}
-
-/* File-local macros: keep them out of the next source of a unity build. */
-#undef get_weak
-
 /* File-local macros (BUILD.md): out of the next file in the unity group. */
-#undef RECONNECT_RETRY_BASE_EXP
 #undef CAPTION_HEVC

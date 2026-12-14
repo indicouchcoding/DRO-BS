@@ -102,6 +102,20 @@ static void free_rtmp_streams(RTMP *r)
 	r->Link.curStreamIdx = 0;
 }
 
+/* Join a connect thread that was started and not joined yet. It never
+ * detaches itself: after a failed connection it reports the failure with
+ * obs_output_signal_stop() while connecting is still true, and a plugin that
+ * releases the output from that "stop" signal (Aitum Multistream) reaches
+ * rtmp_stream_destroy() right then. Joining a thread that detached itself
+ * crashed upstream OBS in _pthread_join and froze this app's UI. */
+static void join_connect_thread(struct rtmp_stream *stream)
+{
+	if (!stream->connect_thread_joinable || pthread_equal(pthread_self(), stream->connect_thread))
+		return;
+	pthread_join(stream->connect_thread, NULL);
+	stream->connect_thread_joinable = false;
+}
+
 static void rtmp_stream_destroy(void *data)
 {
 	struct rtmp_stream *stream = data;
@@ -110,8 +124,7 @@ static void rtmp_stream_destroy(void *data)
 		pthread_join(stream->send_thread, NULL);
 
 	} else if (connecting(stream) || active(stream)) {
-		if (stream->connecting)
-			pthread_join(stream->connect_thread, NULL);
+		join_connect_thread(stream);
 
 		stream->stop_ts = 0;
 		os_event_signal(stream->stop_event);
@@ -122,6 +135,12 @@ static void rtmp_stream_destroy(void *data)
 			pthread_join(stream->send_thread, NULL);
 		}
 	}
+
+	/* A connect thread that already finished is joined here; one that
+	 * destroys its own output from the "stop" signal can't join itself. */
+	join_connect_thread(stream);
+	if (stream->connect_thread_joinable)
+		pthread_detach(stream->connect_thread);
 
 	free_rtmp_streams(&stream->rtmp);
 	RTMP_TLS_Free(&stream->rtmp);
@@ -259,8 +278,7 @@ static void rtmp_stream_stop(void *data, uint64_t ts)
 	if (stopping(stream) && ts != 0)
 		return;
 
-	if (connecting(stream))
-		pthread_join(stream->connect_thread, NULL);
+	join_connect_thread(stream);
 
 	stream->stop_ts = ts / 1000ULL;
 
@@ -506,15 +524,17 @@ static int send_audio_packet_ex(struct rtmp_stream *stream, struct encoder_packe
 static inline bool send_headers(struct rtmp_stream *stream);
 static inline bool send_footers(struct rtmp_stream *stream);
 
-static inline bool can_shutdown_stream(struct rtmp_stream *stream, struct encoder_packet *packet)
+static inline enum output_stop_action can_shutdown_stream(struct rtmp_stream *stream, struct encoder_packet *packet)
 {
 	uint64_t cur_time = os_gettime_ns();
 	bool timeout = cur_time >= stream->shutdown_timeout_ts;
 
-	if (timeout)
+	if (timeout) {
 		info("Stream shutdown timeout reached (%d second(s))", stream->max_shutdown_time_sec);
+		return OUTPUT_STOP_END;
+	}
 
-	return timeout || packet->sys_dts_usec >= (int64_t)stream->stop_ts;
+	return output_stop_check(&stream->stop_state, packet, (int64_t)stream->stop_ts);
 }
 
 static void set_output_error(struct rtmp_stream *stream)
@@ -535,6 +555,22 @@ static void set_output_error(struct rtmp_stream *stream)
 
 	if (msg)
 		obs_output_set_last_error(stream->output, msg);
+}
+
+/* The server refused to publish, for example TikTok's
+ * NetStream.Publish.InvalidSign for a stream key from an earlier stream. */
+static void set_rejected_error(struct rtmp_stream *stream)
+{
+	const char *status = stream->rtmp.last_status;
+	if (!*status)
+		return;
+
+	warn("The server rejected the stream: %s", status);
+
+	struct dstr msg = {0};
+	dstr_printf(&msg, "%s\n\n%s", obs_module_text("StreamRejected"), status);
+	obs_output_set_last_error(stream->output, msg.array);
+	dstr_free(&msg);
 }
 
 static void dbr_add_frame(struct rtmp_stream *stream, struct dbr_frame *back)
@@ -588,11 +624,15 @@ static void *send_thread(void *data)
 			continue;
 
 		if (stopping(stream)) {
-			if (can_shutdown_stream(stream, &packet)) {
+			enum output_stop_action action = can_shutdown_stream(stream, &packet);
+			if (action != OUTPUT_STOP_WRITE) {
 				obs_encoder_packet_release(&packet);
-				break;
+				if (action == OUTPUT_STOP_END)
+					break;
+				continue;
 			}
 		}
+		output_stop_written(&stream->stop_state, &packet);
 
 		if (!stream->sent_headers) {
 			if (!send_headers(stream)) {
@@ -994,6 +1034,7 @@ static int init_send(struct rtmp_stream *stream)
 			return OBS_OUTPUT_ERROR;
 	}
 
+	output_stop_reset(&stream->stop_state);
 	os_atomic_set_bool(&stream->active, true);
 
 	if (!send_meta_data(stream)) {
@@ -1069,8 +1110,10 @@ static int try_connect(struct rtmp_stream *stream)
 		return OBS_OUTPUT_CONNECT_FAILED;
 	}
 
-	if (!RTMP_ConnectStream(&stream->rtmp, 0))
+	if (!RTMP_ConnectStream(&stream->rtmp, 0)) {
+		set_rejected_error(stream);
 		return OBS_OUTPUT_INVALID_STREAM;
+	}
 
 	char ip_address[INET6_ADDRSTRLEN] = {0};
 	netif_addr_to_str(&stream->rtmp.m_sb.sb_addr, ip_address, INET6_ADDRSTRLEN);
@@ -1377,9 +1420,6 @@ static void *connect_thread(void *data)
 		info("Connection to %s failed: %d", stream->path.array, ret);
 	}
 
-	if (!stopping(stream))
-		pthread_detach(stream->connect_thread);
-
 	os_atomic_set_bool(&stream->connecting, false);
 	return NULL;
 }
@@ -1393,8 +1433,15 @@ static bool rtmp_stream_start(void *data)
 	if (!obs_output_initialize_encoders(stream->output, 0))
 		return false;
 
+	join_connect_thread(stream);
+
 	os_atomic_set_bool(&stream->connecting, true);
-	return pthread_create(&stream->connect_thread, NULL, connect_thread, stream) == 0;
+	if (pthread_create(&stream->connect_thread, NULL, connect_thread, stream) != 0) {
+		os_atomic_set_bool(&stream->connecting, false);
+		return false;
+	}
+	stream->connect_thread_joinable = true;
+	return true;
 }
 
 static inline bool add_packet(struct rtmp_stream *stream, struct encoder_packet *packet)

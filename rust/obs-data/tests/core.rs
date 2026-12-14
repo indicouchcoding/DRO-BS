@@ -1,5 +1,7 @@
 //! Shared category test executable.
 
+#[path = "../../obs-asio/tests/asio/main.rs"]
+mod asio;
 #[path = "../../obs-audio-controls/tests/audio_controls/main.rs"]
 mod audio_controls;
 #[path = "../../obs-audio-monitoring/tests/audio_monitoring/main.rs"]
@@ -10,6 +12,8 @@ mod callback;
 mod data;
 #[path = "../../obs-encoder/tests/encoder/main.rs"]
 mod encoder;
+#[path = "../../obs-happy-eyeballs/tests/happy_eyeballs/main.rs"]
+mod happy_eyeballs;
 #[path = "../../obs-hotkey/tests/hotkey/main.rs"]
 mod hotkey;
 #[path = "../../obs-mcp/tests/mcp/main.rs"]

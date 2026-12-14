@@ -53,9 +53,9 @@ class AppConfigIdentityTest(unittest.TestCase):
                 '#include <cstdio>\n#include <cstdlib>\n#include <cwchar>\n#include "utility/AppIdentity.hpp"\n'
                 "#define SUCCEEDED(x) ((x)>=0)\n#define FAILED(x) ((x)<0)\n"
                 "using PWSTR=wchar_t*; using HRESULT=int; constexpr int LOG_INFO=1;\n"
-                "int logged=0, sets=0, gets=0; bool logging_open=false;\n"
+                "int logged=0, sets=0, reads=0; bool logging_open=false;\n"
                 "int SetCurrentProcessExplicitAppUserModelID(const wchar_t*) { ++sets; return 0; }\n"
-                "int GetCurrentProcessExplicitAppUserModelID(PWSTR *s) { ++gets; *s=wcsdup(OBS_WINDOWS_APP_ID); return 0; }\n"
+                "int GetCurrentProcessExplicitAppUserModelID(PWSTR *s) { ++reads; *s=wcsdup(OBS_WINDOWS_APP_ID); return 0; }\n"
                 "void CoTaskMemFree(void *p) { free(p); }\n"
                 "void blog(int,const char*,...) { if(logging_open) ++logged; }\n"
                 "void create_log_file(int&) { logging_open=true; }\n"
@@ -64,7 +64,7 @@ class AppConfigIdentityTest(unittest.TestCase):
                 + initialization
                 + "\n"
                 + logging
-                + '\nprintf("%d %d %d\\n",logged,sets,gets); }\n'
+                + '\nprintf("%d %d %d\\n",logged,sets,reads); }\n'
             )
             executable = directory / "identity"
             compiled = subprocess.run(
@@ -209,6 +209,23 @@ class AppConfigIdentityTest(unittest.TestCase):
                     "/chosen/storage/" + ("drobs" if rust else "obs-studio"),
                 )
 
+    def test_import_drops_the_upstream_permissions_dialog_marker(self):
+        # macOS grants permissions per app identity, so the imported marker
+        # would hide OBS-Studio-Rust's own permissions dialog (#6155).
+        source = (ROOT / "frontend/OBSApp.cpp.hpp").read_text()
+        migration = source.split("bool OBSApp::MigrateRustConfiguration()", 1)[1].split(
+            "bool OBSApp::InitGlobalConfig()", 1
+        )[0]
+        finalize = migration.split("MigrateAppConfigLocations(", 1)[1]
+        self.assertIn(
+            'config_remove_value(isolated, "General", "MacOSPermissionsDialogLastShown")',
+            finalize,
+        )
+        self.assertLess(
+            finalize.index("MacOSPermissionsDialogLastShown"),
+            finalize.index("isolated.SaveSafe"),
+        )
+
     def test_default_migration_root_has_no_redundant_separator(self):
         source = (ROOT / "frontend/OBSApp.cpp.hpp").read_text()
         migration = source.split("bool OBSApp::MigrateRustConfiguration()", 1)[1].split(
@@ -282,6 +299,10 @@ class ConfigMigrationTest(unittest.TestCase):
                 "locations-failure",
                 "locations-named",
                 "skip-caches",
+                "cef-singletons",
+                "browser-cache",
+                "long-path",
+                "interrupted",
             ):
                 with self.subTest(mode=mode):
                     completed = subprocess.run(
@@ -513,6 +534,8 @@ class InstanceIdentityTest(unittest.TestCase):
             harness.write_text(
                 "#include <cstdio>\n#include <cstdlib>\n#include <cstring>\n#include <string>\n"
                 "#include <iostream>\n#include <sys/socket.h>\n#include <sys/un.h>\n#include <unistd.h>\n"
+                # macOS does not have it; socket() is replaced below.
+                "#ifndef SOCK_CLOEXEC\n#define SOCK_CLOEXEC 0\n#endif\n"
                 '#include "utility/AppIdentity.hpp"\n'
                 "std::string observed; std::string fixture;\n"
                 "int socket(int,int,int) {return 42;}\n"

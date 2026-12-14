@@ -19,7 +19,7 @@
 
 void handle_encoder_group_reconfigure_request(obs_encoder_t *encoder);
 
-_Static_assert(OBS_ENCODER_GPU_GATES_WAIT_FRAMES == NUM_ENCODE_TEXTURE_FRAMES_TO_WAIT,
+_Static_assert(OBS_ENCODER_GPU_GATES_WAIT_FRAMES_FLUSHED == NUM_ENCODE_TEXTURE_FRAMES_TO_WAIT,
 	       "NUM_ENCODE_TEXTURE_FRAMES_TO_WAIT");
 _Static_assert(OBS_ENCODER_GPU_GATES_FORMAT_P010 == VIDEO_FORMAT_P010, "VIDEO_FORMAT_P010");
 
@@ -147,7 +147,11 @@ static void *gpu_encode_thread(void *data)
 
 			if (encoder->reconfigure_requested) {
 				encoder->reconfigure_requested = false;
+				/* Timed for the source profiler (#6085), outside
+				 * the encode time */
+				const uint64_t start = obs_settings_profiler_begin();
 				encoder->info.update(encoder->context.data, encoder->context.settings);
+				obs_encoder_settings_profiler_end(encoder, SOURCE_PROFILER_SETTINGS_UPDATE, start);
 			}
 
 			if (!encoder->start_ts) {
@@ -163,6 +167,7 @@ static void *gpu_encode_thread(void *data)
 			fer_ts = os_gettime_ns();
 
 			profile_start(gpu_encode_frame_name);
+			const uint64_t profiler_start = obs_encoder_profiler_begin();
 			if (encoder->info.encode_texture2) {
 				struct encoder_texture tex = {0};
 
@@ -177,6 +182,7 @@ static void *gpu_encode_thread(void *data)
 								       encoder->cur_pts, lock_key, &next_key, &pkt,
 								       &received);
 			}
+			obs_encoder_profiler_end(encoder, profiler_start);
 			profile_end(gpu_encode_frame_name);
 
 			/* Generate and enqueue the frame timing metrics, namely

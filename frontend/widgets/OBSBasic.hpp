@@ -30,6 +30,7 @@
 #include <utility/missing-source-types.h>
 #include <utility/OBSCanvas.hpp>
 #include <utility/PreviewProgramSizeObserver.hpp>
+#include <utility/PortraitCanvas.hpp>
 #include <utility/VCamConfig.hpp>
 #include <utility/platform.hpp>
 #include <utility/disk-space-monitor.hpp>
@@ -58,6 +59,9 @@
 #include <util/util.hpp>
 
 #include <QAccessible>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QLabel>
 #include <QPointer>
 #include <QSet>
 #include <QSystemTrayIcon>
@@ -463,6 +467,7 @@ public slots:
 	 */
 private:
 	QPointer<QDockWidget> statsDock;
+	QPointer<QDockWidget> portraitCanvasDock;
 	DockLayout *dockLayout = nullptr;
 	/* Plugin and custom docks (obs-rust/obs-studio#5471). */
 	ExtraDocks extraDocks;
@@ -628,6 +633,7 @@ private:
 	QPointer<OBSBasicSourceSelect> addWindow;
 	QPointer<OBSLogViewer> logView;
 	QPointer<QWidget> stats;
+	QPointer<QDialog> lowLatencyAudioOutputs;
 	QPointer<QWidget> remux;
 	QPointer<QWidget> importer;
 	QPointer<QAction> showHide;
@@ -1154,6 +1160,8 @@ private:
 	void Load(SceneCollection &collection);
 
 	void ClearSceneData();
+	void InitLowLatencyAudioOutputsMenu();
+	void ShutdownLowLatencyAudioOutputs();
 	void LogScenes();
 	void SaveProjectNow();
 	void ShowMissingFilesDialog(obs_missing_files_t *files);
@@ -1211,14 +1219,40 @@ public:
 	 */
 private:
 	std::vector<OBS::Canvas> canvases;
+	PortraitCanvasConfig portraitCanvasConfig;
+	OBSWeakCanvas portraitCanvas;
+	OBSSceneAutoRelease portraitMirrorScene;
+	obs_sceneitem_t *portraitMirrorItem = nullptr;
+	CanvasOrientation portraitCompanionOrientation = CanvasOrientation::Portrait;
+	QPointer<OBSQTDisplay> portraitPreview;
+	QPointer<QCheckBox> portraitEnableCheck;
+	QPointer<QCheckBox> portraitRecordCheck;
+	QPointer<QComboBox> portraitFitCombo;
+	QPointer<QLabel> portraitInfoLabel;
 
 	static void CanvasRemoved(void *data, calldata_t *params);
+	static void RenderPortraitPreview(void *data, uint32_t cx, uint32_t cy);
 	void ClearCanvases();
+	void InitPortraitCanvasDock();
+	void ClearPortraitCanvasMirror();
+	void LoadPortraitCanvasConfig();
+	void SavePortraitCanvasConfig();
+	void SyncPortraitCanvasFromProfile();
+	void SyncPortraitCanvasVideo();
+	void UpdatePortraitCanvasSource();
 
 public:
 	const std::vector<OBS::Canvas> &GetCanvases() const noexcept { return canvases; }
 
 	const OBS::Canvas &AddCanvas(const std::string &name, obs_video_info *ovi = nullptr, int flags = 0);
+
+	OBSCanvas GetPortraitCanvas() const;
+	PortraitCanvasConfig GetPortraitCanvasConfig() const noexcept { return portraitCanvasConfig; }
+	CanvasOrientation GetPortraitCompanionOrientation() const noexcept { return portraitCompanionOrientation; }
+	void SetPortraitCanvasEnabled(bool enabled);
+	void SetPortraitFitMode(PortraitFitMode mode);
+	void SetPortraitSimultaneousRecording(bool enabled);
+	void UpdatePortraitCanvasDockUI();
 
 public slots:
 	bool RemoveCanvas(OBSCanvas canvas);
@@ -1305,7 +1339,8 @@ private slots:
 	void OpenEditTransform(OBSSceneItem item = nullptr);
 
 public:
-	void ResetAudioDevice(const char *sourceId, const char *deviceId, const char *deviceDesc, uint32_t channel);
+	void ResetAudioDevice(const char *sourceId, const char *deviceId, const char *deviceDesc, uint32_t channel,
+			      const char *legacySettingKey = nullptr, bool legacyMode = false);
 
 	QMenu *AddDeinterlacingMenu(QMenu *menu, obs_source_t *source);
 	QMenu *AddScaleFilteringMenu(QMenu *menu, obs_sceneitem_t *item);

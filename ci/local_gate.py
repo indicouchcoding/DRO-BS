@@ -211,7 +211,7 @@ def soldr_cargo(args: list[str], extra_env: dict[str, str] | None = None) -> Non
 def native_linker_env() -> dict[str, str]:
     """Link the Linux host's Rust test binaries with reld (forge-ci/reld, #5843).
 
-    soldr 0.9.61 fetches reld 0.2.3 on first use. Its native ELF engine links
+    soldr 0.9.65 fetches reld 0.2.3 on first use. Its native ELF engine links
     the 189 MB obs-tests-core binary in 0.9 s (0.1 s CPU) against rust-lld's
     2.6 s (2.3 s CPU). This covers the native Linux build only. Since 0.9.58
     soldr also honours `SOLDR_LINKER=reld` for Windows MSVC and, on glibc
@@ -581,9 +581,15 @@ _NEEDS_RUST_ARCHIVE = (
     "obs-sys/build.rs needs OBS_BUILD_RUST_ARCHIVE (a release libobs-rust staticlib); "
     "Tier 2 checks it after its native build (rust/tools/tier2-validate/validate.sh, validate.ps1); Linux Tier 2 runs its bundled-native tests (rust/tools/linux-validate/mcp-tests.sh, #3319)"
 )
+_PULSEAUDIO_ON_IN_EVERY_RUN = (
+    "obs-data's dev-dependency asks for it (the Tier 3 parity tests link the fake libpulse) "
+    "and every run that builds obs-audio-monitoring reaches obs-data; "
+    "os-linux.cmake and os-freebsd.cmake drop the default and set it from ENABLE_PULSEAUDIO"
+)
 FEATURE_SET_EXEMPT: dict[tuple[str, str], str] = {
     ("obs-studio-rust", "bundled-native"): _NEEDS_RUST_ARCHIVE,
     ("obs-sys", "bundled"): _NEEDS_RUST_ARCHIVE,
+    ("obs-audio-monitoring", "pulseaudio"): _PULSEAUDIO_ON_IN_EVERY_RUN,
 }
 
 
@@ -743,6 +749,23 @@ def check_feature_sets() -> None:
     print(f"+ Cargo feature sets: {len(FEATURE_SETS)} runs, every feature built on and off", flush=True)
 
 
+# A Windows command line stops near 32 KiB (CreateProcess), and the
+# registration tree is 370 paths, 33 kB of them: batched like clang-format's
+# and gersemi's calls (#6378).
+NATIVE_REGISTRATION_BATCH = 50
+
+
+def native_registration_fmt(fix: bool) -> None:
+    """Cargo fmt cannot follow the OUT_DIR include used for module discovery."""
+    directory = ROOT / "rust/obs-build/tests/native/registration"
+    sources = sorted(str(path.relative_to(ROOT)) for path in directory.rglob("*.rs"))
+    chunks = batches(sources, NATIVE_REGISTRATION_BATCH)
+    print(f"+ rustfmt registration <{len(sources)} files in {len(chunks)} commands>", flush=True)
+    for chunk in chunks:
+        run(["soldr", "rustfmt", "--edition", "2024", "--config", "skip_children=true",
+             *([] if fix else ["--check"]), *chunk], env=soldr_env())
+
+
 def lane_lint(fix: bool, *, self_tests: bool = True, clippy: bool = True) -> None:
     files = tracked_files()
     in_ci = bool(os.environ.get("GITHUB_ACTIONS"))
@@ -761,6 +784,7 @@ def lane_lint(fix: bool, *, self_tests: bool = True, clippy: bool = True) -> Non
     knowledge_lint(fix)
     cpp_lint()
     soldr_cargo(["fmt", "--all"] + ([] if fix else ["--check"]))
+    native_registration_fmt(fix)
     if clippy:
         soldr_cargo(["clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"])
         for args in FEATURE_SETS:
@@ -815,7 +839,9 @@ def lane_client_lint(fix: bool) -> None:
     host = client_host()
     lane_lint(fix, self_tests=False)  # client-checks owns the identical full self-test command.
     print(f"== client {host}: clippy passed", flush=True)
-    lane_dylint(fix)  # Keep the host's dedicated warm target-dylint root.
+    # Host Clippy has finished, so Dylint can reuse the caller's build directory.
+    # Dylint has no fix mode here.
+    soldr_dylint(["--all", "--", "--workspace", "--lib", "--bins"])
     print(f"== client {host}: dylint passed", flush=True)
     cross_lint(tuple(t for t in CLIENT_TARGETS if t != host), link=False)
 
@@ -1014,6 +1040,7 @@ def native_rust_checks() -> None:
     soldr_cargo(["test", "--workspace", "--locked"], native_linker_env())
     soldr_cargo(["clippy", "--locked", "--workspace", "--all-targets", "--", "-D", "warnings"])
     soldr_cargo(["fmt", "--all", "--check"])
+    native_registration_fmt(False)
 
 
 def lane_macos_native(fix: bool) -> None:

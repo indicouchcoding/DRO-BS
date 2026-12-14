@@ -1,8 +1,15 @@
+pub mod destroy;
 pub mod encoder_module;
+pub mod full_stop;
 pub mod get_name;
+pub mod initialize;
 pub mod last_error;
 pub mod media_getters;
 pub mod output_list;
 pub mod packet_ownership;
+pub mod refcounts;
+pub mod set_group;
+pub mod shutdown;
 pub mod type_info;
 pub mod video_tex_active;
+pub mod weak_refs;

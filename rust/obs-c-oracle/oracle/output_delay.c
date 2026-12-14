@@ -6,7 +6,10 @@
  * Everything else the file calls keeps its libobs name: the accessors
  * obs_output_delay_fields() and obs_output_delay_signal(), the
  * obs-output.c calls (can_begin, initialize_encoders, begin_data_capture,
- * actual_start, actual_stop) and obs_encoder_packet_create_instance() and
+ * actual_start, actual_stop; can_begin and initialize_encoders through the
+ * hidden obs_output_delay_can_begin_data_capture() and
+ * obs_output_delay_initialize_encoders(), as the Rust delay calls them) and
+ * obs_encoder_packet_create_instance() and
  * _release(). The cargo test that links this file defines the accessors and
  * the obs-output.c calls, recording each call, and the Rust shim calls the
  * same ones, so both sides are seen through the same stubs. The packet copy
@@ -14,6 +17,7 @@
  * come from the real headers and libraries. */
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 
 #define obs_output_set_delay oracle_obs_output_set_delay
 #define obs_output_get_delay oracle_obs_output_get_delay
@@ -23,6 +27,13 @@
 #define obs_output_delay_stop oracle_obs_output_delay_stop
 #define obs_output_cleanup_delay oracle_obs_output_cleanup_delay
 #define os_gettime_ns oracle_output_delay_clock_ns
+/* obs_output_initialize_encoders() is Rust's export (#6212); the delay's
+ * call reaches the test's stand-in through the same hidden step the Rust
+ * delay calls, obs_output_delay_initialize_encoders(). */
+#define obs_output_initialize_encoders oracle_output_delay_initialize_encoders
+/* obs_output_can_begin_data_capture() is Rust's export too (#6231), reached
+ * the same way through obs_output_delay_can_begin_data_capture(). */
+#define obs_output_can_begin_data_capture oracle_output_delay_can_begin_data_capture
 
 /* obs_output_set_delay() names itself with __FUNCTION__, a GCC, Clang and
  * MSVC extension that -Wpedantic rejects. The file is compiled unmodified. */
@@ -34,6 +45,24 @@
 #if defined(__GNUC__) || defined(__clang__)
 #pragma GCC diagnostic pop
 #endif
+#undef obs_output_can_begin_data_capture
+#undef obs_output_initialize_encoders
+
+/* The delay passes 0 flags, as the hidden step does. */
+bool oracle_output_delay_initialize_encoders(obs_output_t *output, uint32_t flags)
+{
+	if (flags != 0)
+		abort();
+	return obs_output_delay_initialize_encoders(output);
+}
+
+/* The delay passes 0 flags, as the hidden step does. */
+bool oracle_output_delay_can_begin_data_capture(const obs_output_t *output, uint32_t flags)
+{
+	if (flags != 0)
+		abort();
+	return obs_output_delay_can_begin_data_capture(output);
+}
 
 /* The values and layouts the C uses, in the order of
  * rust/obs-c-oracle/src/output_delay.rs. */

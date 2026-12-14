@@ -1,3 +1,5 @@
+#![cfg(all(feature = "libobs-integration", target_os = "linux"))]
+
 use super::*;
 use obs_build::validation::graph::{Dependency, Graph};
 use std::process::{Command, Output};
@@ -27,9 +29,11 @@ fn assert_cases(output: &Output, name: &str) {
         "test_windows_keys_steps_rust" => 9,
         "test_effect_parser_blocks_rust" | "test_effect_parser_params_rust" => 7,
         "test_effect_parser_passes_rust" => 5,
+        "test_effect_parser_funcs_rust" => 6,
         "test_effect_parser_compile_rust" | "test_effect_parser_shader_call_rust" => 3,
         "test_graphics_ffmpeg_pq_steps_rust" => 9,
         "test_graphics_ffmpeg_wic_checks_rust" => 4,
+        "test_graphics_ffmpeg_wic_sizes_rust" => 5,
         "test_nsgif_decode_rust" => 39,
         "test_graphics_immediate_steps_rust" => 11,
         "test_graphics_state_stacks_rust" => 5,
@@ -274,9 +278,10 @@ pub(super) fn run(family: &str, cases: &[String]) {
             );
         }
     }
-    let raw: serde_json::Value =
-        serde_json::from_slice(&fs::read(root.join("test/cmocka/build/test-graph.json")).unwrap())
-            .unwrap();
+    let raw: serde_json::Value = obs_build::validation::graph::Graph::read_value(
+        &root.join("test/cmocka/build/test-graph.d"),
+    )
+    .unwrap();
     let mut selected = serde_json::json!({"schema":1,"targets":{},"tests":{}});
     for section in ["targets", "tests"] {
         for base in cases.iter() {

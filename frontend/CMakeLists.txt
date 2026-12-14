@@ -60,7 +60,7 @@ elseif(OS_FREEBSD OR OS_OPENBSD)
 endif()
 
 if(ENABLE_UNIT_TESTS)
-  # Virtual-camera helper tests are registered by test/cmocka/build/test-graph.json.
+  # Virtual-camera helper tests are registered by test/cmocka/build/test-graph.d.
   # Plain frontend helper tests are registered by the shared native graph.
 endif()
 
@@ -108,6 +108,7 @@ include(cmake/feature-exit-watchdog.cmake)
 include(cmake/feature-fallback-warning.cmake)
 include(cmake/feature-gpu-status.cmake)
 include(cmake/feature-hardware-profile.cmake)
+include(cmake/feature-output-filename.cmake)
 
 configure_file(cmake/templates/ui-config.h.in ui-config.h)
 
