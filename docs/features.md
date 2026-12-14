@@ -1282,6 +1282,12 @@ area.
   and GetInputList no longer show the removed input. *All*, 2026-10-24.
   Issue [#1613](https://github.com/obs-rust/obs-studio/issues/1613), PR
   [#2196](https://github.com/obs-rust/obs-studio/pull/2196).
+- A client that changes the video settings several times without waiting for
+  the answers (`SetVideoSettings`) no longer makes OBS crash or hang. The
+  resets ran at the same time on the request threads; now they run one after
+  the other on the UI thread, and every request gets its answer. *All*,
+  pending merge. Issue
+  [#6495](https://github.com/obs-rust/obs-studio/issues/6495).
 
 ### Video capture
 
@@ -3714,6 +3720,12 @@ area.
   OBS log now says the source type was refused, and the plugin's source
   is still credited to the plugin, not the script. *All*, pending merge.
   Issue [#6507](https://github.com/obs-rust/obs-studio/issues/6507).
+- Closing a scene collection, or reloading hotkeys, no longer stalls OBS
+  when a hotkey has thousands of bindings: they are removed in one pass,
+  not one at a time. A hotkey callback that rebinds another hotkey while
+  its own bindings are removed no longer loses one of the new bindings.
+  *All*, pending merge. Issue
+  [#6516](https://github.com/obs-rust/obs-studio/issues/6516).
 
 ### Security hardening
 
