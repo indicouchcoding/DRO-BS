@@ -903,6 +903,11 @@ OBSBasicSettings::OBSBasicSettings(QWidget *parent)
 	EnsurePageInitialized(Pages::GENERAL);
 	UpdateAutomaticReplayBufferCheckboxes();
 	ClearChanged();
+
+	/* `loading` starts true and EnsurePageInitialized() restores it, so clear
+	 * it here: on_listWidget_itemSelectionChanged() ignores clicks while it is
+	 * set, which left every tab but General uninitialized. */
+	loading = false;
 }
 
 OBSBasicSettings::~OBSBasicSettings()
