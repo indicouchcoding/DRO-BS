@@ -129,7 +129,8 @@ class BrowserSourceFeature(unittest.TestCase):
         # pack: the installed DRO-BS had no obs.dll, obs-frontend-api.dll or
         # w32-pthreads.dll and could not start.
         helpers = (ROOT / "cmake/windows/helpers.cmake").read_text()
-        start = helpers.index("elseif(target_type STREQUAL SHARED_LIBRARY)")
+        install_function = helpers.index("function(_target_install_obs")
+        start = helpers.index("elseif(target_type STREQUAL SHARED_LIBRARY)", install_function)
         branch = helpers[start : helpers.index("elseif(target_type STREQUAL MODULE_LIBRARY)", start)]
         runtime = next(line for line in branch.splitlines() if "RUNTIME DESTINATION" in line)
         self.assertIn("COMPONENT ${_obs_component}", runtime)
