@@ -13,10 +13,17 @@ LOW_SPEC = ROOT / "frontend/widgets/OBSBasic_LowSpec.cpp.hpp"
 PROC = "obs_browser_set_frame_rate_cap"
 
 
-def apply_body() -> str:
+def function(signature: str) -> str:
     text = LOW_SPEC.read_text()
-    start = text.index("void OBSBasic::ApplyLowSpecMode(bool enable)")
+    start = text.index(signature)
     return text[start : text.index("\n}\n", start)]
+
+
+def apply_body() -> str:
+    # ApplyLowSpecMode hands the cap to a helper (cognitive complexity, #5453).
+    body = function("void OBSBasic::ApplyLowSpecMode(bool enable)")
+    assert "SetBrowserFrameRateCap(enable);" in body
+    return function("void SetBrowserFrameRateCap(bool enable)")
 
 
 class LowSpecBrowserFrameRate(unittest.TestCase):
