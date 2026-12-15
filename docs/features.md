@@ -705,6 +705,11 @@ not get a line.
   high GPU scheduling class instead of giving up, so clicking into a game
   no longer overloads the encoder. *Windows*, DROBS. PR
   [indicouchcoding/DRO-BS#11](https://github.com/indicouchcoding/DRO-BS/pull/11).
+- **Streaming works with network optimizations on (Windows).** The
+  `os_event_t` pointer is the Win32 event handle again, as in the C, so
+  the RTMP socket thread no longer fails its first wait and the stream no
+  longer disconnects and reconnects every few seconds. *Windows*, DROBS.
+  PR [indicouchcoding/DRO-BS#10](https://github.com/indicouchcoding/DRO-BS/pull/10).
 - **Image sources load in the background.** A scene collection with
   Image sources opens without waiting for each picture to decode: the
   pictures decode side by side and appear a moment after the window. On an
