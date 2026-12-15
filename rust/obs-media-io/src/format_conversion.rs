@@ -8,6 +8,12 @@
 //! wrapping included, and each loop keeps the C's order of reads and writes,
 //! which decides the result where output rows overlap.
 //!
+//! On x86_64 the three `decompress_*` conversions run one output row at a
+//! time through runtime-dispatched AVX2 kernels in `src/platform/`, with the
+//! scalar row for the tail and for hosts without AVX2. The C for those three
+//! is scalar, so the Rust path is faster there; every other conversion stays
+//! scalar.
+//!
 //! The planes are [`Source`]s and [`Sink`]s addressed by byte offset. Byte
 //! slices implement both and panic on an out-of-bounds access, where the C
 //! reads or writes out of bounds; the C ABI shims implement them over raw
@@ -26,6 +32,21 @@ pub trait Source {
     /// (three calls per output pixel, each one copying and bounds-checking a
     /// fixed-size array, was 1.5-3.2x the C: #3111).
     fn bytes(&self, offset: usize, len: usize) -> &[u8];
+
+    /// The native-endian `u32` at `offset`, the C's `uint32_t` load.
+    ///
+    /// The decompress conversions read packed rows word-wise through this
+    /// instead of loading four bytes and assembling them (#3111).
+    #[inline]
+    fn read_u32(&self, offset: usize) -> u32 {
+        u32::from_ne_bytes(self.read(offset))
+    }
+
+    /// The native-endian `u16` at `offset`, the C's `uint16_t` load.
+    #[inline]
+    fn read_u16(&self, offset: usize) -> u16 {
+        u16::from_ne_bytes(self.read(offset))
+    }
 }
 
 /// An output plane, written by byte offset.
@@ -40,6 +61,16 @@ pub trait Sink {
     /// the per-access cost, not the lane arithmetic, was what kept them 2-4x
     /// over the C (#3004).
     fn bytes_mut(&mut self, offset: usize, len: usize) -> &mut [u8];
+
+    /// Writes `value` as a native-endian `u32` at `offset`, the C's
+    /// `uint32_t` store.
+    ///
+    /// The decompress conversions store one word per pixel through this
+    /// instead of assembling an 8-byte pair (#3111).
+    #[inline]
+    fn write_u32(&mut self, offset: usize, value: u32) {
+        self.write(offset, value.to_ne_bytes());
+    }
 }
 
 impl Source for [u8] {
@@ -68,19 +99,6 @@ impl Sink for [u8] {
 const UYVX_U: usize = 0;
 const UYVX_Y: usize = 1;
 const UYVX_V: usize = 2;
-
-/// The two 32-bit pixels `luma[at]` and `luma[at + 1]`, each with `pixel`'s
-/// value, as the two adjacent `uint32_t` stores the C makes.
-fn pair(luma: &[u8], at: usize, pixel: impl Fn(u8) -> u32) -> [u8; 8] {
-    let (first, second) = (
-        pixel(luma[at]).to_ne_bytes(),
-        pixel(luma[at + 1]).to_ne_bytes(),
-    );
-    let mut bytes = [0u8; 8];
-    bytes[..4].copy_from_slice(&first);
-    bytes[4..].copy_from_slice(&second);
-    bytes
-}
 
 /// `base + add` for a pointer advanced by a `u32` offset.
 fn at(base: usize, add: u32) -> usize {
@@ -111,6 +129,82 @@ fn average(line1: &[u8], line2: &[u8], at: usize, c: usize) -> [u8; 2] {
         (sum >> 2) as u8
     };
     [avg(0), avg(8)]
+}
+
+/// The scalar body of [`compress_uyvx_to_i420`] for one pair of rows.
+///
+/// Non-x86 hosts run this directly; on x86_64 the SSE2 block path in
+/// [`crate::platform`] must produce the same bytes (#6151). It stays
+/// compiled on every host so the Tier 1 pin can run it there too.
+#[allow(dead_code, reason = "the x86_64 build dispatches to the SSE2 path")]
+pub(crate) fn compress_uyvx_to_i420_scalar(
+    line1: &[u8],
+    line2: &[u8],
+    luma: &mut [u8],
+    u_row: &mut [u8],
+    v_row: &mut [u8],
+    blocks: usize,
+    lum_stride: usize,
+) {
+    for i in 0..blocks {
+        let (pixel, block) = (i * 4, i * BLOCK_BYTES);
+        luma[pixel..pixel + 4].copy_from_slice(&channel(line1, block, UYVX_Y));
+        luma[lum_stride + pixel..lum_stride + pixel + 4]
+            .copy_from_slice(&channel(line2, block, UYVX_Y));
+        let [u01, u23] = average(line1, line2, block, UYVX_U);
+        let [v01, v23] = average(line1, line2, block, UYVX_V);
+        u_row[i * 2..i * 2 + 2].copy_from_slice(&[u01, u23]);
+        v_row[i * 2..i * 2 + 2].copy_from_slice(&[v01, v23]);
+    }
+}
+
+/// The scalar body of [`compress_uyvx_to_nv12`] for one pair of rows.
+///
+/// See [`compress_uyvx_to_i420_scalar`] for why it stays compiled everywhere.
+#[allow(dead_code, reason = "the x86_64 build dispatches to the SSE2 path")]
+pub(crate) fn compress_uyvx_to_nv12_scalar(
+    line1: &[u8],
+    line2: &[u8],
+    luma: &mut [u8],
+    chroma_row: &mut [u8],
+    blocks: usize,
+    lum_stride: usize,
+) {
+    for i in 0..blocks {
+        let (pixel, block) = (i * 4, i * BLOCK_BYTES);
+        luma[pixel..pixel + 4].copy_from_slice(&channel(line1, block, UYVX_Y));
+        luma[lum_stride + pixel..lum_stride + pixel + 4]
+            .copy_from_slice(&channel(line2, block, UYVX_Y));
+        let [u01, u23] = average(line1, line2, block, UYVX_U);
+        let [v01, v23] = average(line1, line2, block, UYVX_V);
+        chroma_row[pixel..pixel + 4].copy_from_slice(&[u01, v01, u23, v23]);
+    }
+}
+
+/// The scalar body of [`convert_uyvx_to_i444`] for one pair of rows.
+///
+/// See [`compress_uyvx_to_i420_scalar`] for why it stays compiled everywhere.
+#[allow(dead_code, reason = "the x86_64 build dispatches to the SSE2 path")]
+pub(crate) fn convert_uyvx_to_i444_scalar(
+    line1: &[u8],
+    line2: &[u8],
+    luma: &mut [u8],
+    u_row: &mut [u8],
+    v_row: &mut [u8],
+    blocks: usize,
+    stride: usize,
+) {
+    for i in 0..blocks {
+        let (pixel, block) = (i * 4, i * BLOCK_BYTES);
+        for (rows, c) in [
+            (&mut *luma, UYVX_Y),
+            (&mut *u_row, UYVX_U),
+            (&mut *v_row, UYVX_V),
+        ] {
+            rows[pixel..pixel + 4].copy_from_slice(&channel(line1, block, c));
+            rows[stride + pixel..stride + pixel + 4].copy_from_slice(&channel(line2, block, c));
+        }
+    }
 }
 
 /// Packs UYVX rows `start_y..end_y`, two at a time, into planar I420:
@@ -145,6 +239,7 @@ pub fn compress_uyvx_to_i420<S, D>(
     }
     let bytes = blocks * 4;
     let lum_stride = lum_linesize as usize;
+    let convert = crate::platform::compress_uyvx_to_i420_rows(blocks, lum_stride);
     let mut y = start_y;
     while y < end_y {
         let in_pos = y.wrapping_mul(in_linesize) as usize;
@@ -158,17 +253,7 @@ pub fn compress_uyvx_to_i420<S, D>(
         let chroma_pos = (y >> 1).wrapping_mul(chroma_linesize) as usize;
         let u_row = u.bytes_mut(chroma_pos, blocks * 2);
         let v_row = v.bytes_mut(chroma_pos, blocks * 2);
-        for i in 0..blocks {
-            let (pixel, block) = (i * 4, i * BLOCK_BYTES);
-            let luma_at = pixel;
-            luma[luma_at..luma_at + 4].copy_from_slice(&channel(line1, block, UYVX_Y));
-            luma[lum_stride + luma_at..lum_stride + luma_at + 4]
-                .copy_from_slice(&channel(line2, block, UYVX_Y));
-            let [u01, u23] = average(line1, line2, block, UYVX_U);
-            let [v01, v23] = average(line1, line2, block, UYVX_V);
-            u_row[i * 2..i * 2 + 2].copy_from_slice(&[u01, u23]);
-            v_row[i * 2..i * 2 + 2].copy_from_slice(&[v01, v23]);
-        }
+        convert(line1, line2, luma, u_row, v_row);
         y = y.wrapping_add(2);
     }
 }
@@ -200,6 +285,7 @@ pub fn compress_uyvx_to_nv12<S, D>(
     }
     let bytes = blocks * 4;
     let lum_stride = lum_linesize as usize;
+    let convert = crate::platform::compress_uyvx_to_nv12_rows(blocks, lum_stride);
     let mut y = start_y;
     while y < end_y {
         let in_pos = y.wrapping_mul(in_linesize) as usize;
@@ -210,15 +296,7 @@ pub fn compress_uyvx_to_nv12<S, D>(
         let luma = lum.bytes_mut(lum_pos, lum_stride + bytes);
         let chroma_pos = (y >> 1).wrapping_mul(chroma_linesize) as usize;
         let chroma_row = chroma.bytes_mut(chroma_pos, blocks * 4);
-        for i in 0..blocks {
-            let (pixel, block) = (i * 4, i * BLOCK_BYTES);
-            luma[pixel..pixel + 4].copy_from_slice(&channel(line1, block, UYVX_Y));
-            luma[lum_stride + pixel..lum_stride + pixel + 4]
-                .copy_from_slice(&channel(line2, block, UYVX_Y));
-            let [u01, u23] = average(line1, line2, block, UYVX_U);
-            let [v01, v23] = average(line1, line2, block, UYVX_V);
-            chroma_row[pixel..pixel + 4].copy_from_slice(&[u01, v01, u23, v23]);
-        }
+        convert(line1, line2, luma, chroma_row);
         y = y.wrapping_add(2);
     }
 }
@@ -248,6 +326,7 @@ pub fn convert_uyvx_to_i444<S, D>(
     }
     let bytes = blocks * 4;
     let stride = out_linesize as usize;
+    let convert = crate::platform::convert_uyvx_to_i444_rows(blocks, stride);
     let mut y = start_y;
     while y < end_y {
         let in_pos = y.wrapping_mul(in_linesize) as usize;
@@ -260,18 +339,63 @@ pub fn convert_uyvx_to_i444<S, D>(
         let luma = lum.bytes_mut(pos, stride + bytes);
         let u_row = u.bytes_mut(pos, stride + bytes);
         let v_row = v.bytes_mut(pos, stride + bytes);
-        for i in 0..blocks {
-            let (pixel, block) = (i * 4, i * BLOCK_BYTES);
-            for (rows, c) in [
-                (&mut *luma, UYVX_Y),
-                (&mut *u_row, UYVX_U),
-                (&mut *v_row, UYVX_V),
-            ] {
-                rows[pixel..pixel + 4].copy_from_slice(&channel(line1, block, c));
-                rows[stride + pixel..stride + pixel + 4].copy_from_slice(&channel(line2, block, c));
-            }
-        }
+        convert(line1, line2, luma, u_row, v_row);
         y = y.wrapping_add(2);
+    }
+}
+
+/// The scalar body of [`decompress_420`] for one output row: one `u32` per
+/// pixel, `luma << 16 | u << 8 | v`, as the C's two stores per pixel.
+pub(crate) fn decompress_420_row_scalar(
+    luma: &[u8],
+    u_row: &[u8],
+    v_row: &[u8],
+    out: &mut [u8],
+    width_d2: usize,
+) {
+    for x in 0..width_d2 {
+        let uv = u32::from(u_row[x]) << 8 | u32::from(v_row[x]);
+        let at = 8 * x;
+        out[at..at + 4].copy_from_slice(&(u32::from(luma[2 * x]) << 16 | uv).to_ne_bytes());
+        out[at + 4..at + 8].copy_from_slice(&(u32::from(luma[2 * x + 1]) << 16 | uv).to_ne_bytes());
+    }
+}
+
+/// The scalar body of [`decompress_nv12`] for one output row: one `u32` per
+/// pixel, `luma | uv << 8`.
+pub(crate) fn decompress_nv12_row_scalar(
+    luma: &[u8],
+    uv_row: &[u8],
+    out: &mut [u8],
+    width_d2: usize,
+) {
+    for x in 0..width_d2 {
+        let uv = u32::from(u16::from_ne_bytes([uv_row[2 * x], uv_row[2 * x + 1]])) << 8;
+        let at = 8 * x;
+        out[at..at + 4].copy_from_slice(&(u32::from(luma[2 * x]) | uv).to_ne_bytes());
+        out[at + 4..at + 8].copy_from_slice(&(u32::from(luma[2 * x + 1]) | uv).to_ne_bytes());
+    }
+}
+
+/// The scalar body of [`decompress_422`] for one output row: each input
+/// `u32` then its duplicate with the other luma byte picked.
+pub(crate) fn decompress_422_row_scalar(
+    input: &[u8],
+    out: &mut [u8],
+    width_d2: usize,
+    leading_lum: bool,
+) {
+    for i in 0..width_d2 {
+        let at = 4 * i;
+        let dw = u32::from_ne_bytes([input[at], input[at + 1], input[at + 2], input[at + 3]]);
+        let dup = if leading_lum {
+            (dw & 0xFFFF_FF00) | ((dw >> 16) & 0xFF)
+        } else {
+            (dw & 0xFFFF_00FF) | ((dw >> 16) & 0xFF00)
+        };
+        let at = 8 * i;
+        out[at..at + 4].copy_from_slice(&dw.to_ne_bytes());
+        out[at + 4..at + 8].copy_from_slice(&dup.to_ne_bytes());
     }
 }
 
@@ -293,6 +417,7 @@ pub fn decompress_420<S, D>(
 {
     let [lum, u, v] = input;
     let width_d2 = in_linesize[0] / 2;
+    let convert = crate::platform::decompress_420_row(width_d2 as usize);
     for y in start_y / 2..end_y / 2 {
         let chroma0 = y.wrapping_mul(in_linesize[1]) as usize;
         let chroma1 = y.wrapping_mul(in_linesize[2]) as usize;
@@ -304,19 +429,29 @@ pub fn decompress_420<S, D>(
             continue;
         }
 
-        // One slice per row, then a per-two-pixel write of the C's two
-        // adjacent `uint32_t` stores, in the C's order (#3111).
+        // One output row at a time through the platform row kernel. The C
+        // interleaves the two rows' stores, so they only land the same way
+        // when the rows do not overlap; a shorter `out_linesize` keeps the
+        // C's per-pair order.
         let width_d2 = width_d2 as usize;
         let luma0 = lum.bytes(lum0, width_d2 * 2);
         let luma1 = lum.bytes(lum1, width_d2 * 2);
         let u_row = u.bytes(chroma0, width_d2);
         let v_row = v.bytes(chroma1, width_d2);
 
-        for x in 0..width_d2 {
-            let out = u32::from(u_row[x]) << 8 | u32::from(v_row[x]);
-            let pixel = |l| u32::from(l) << 16 | out;
-            output.write(output0 + 8 * x, pair(luma0, 2 * x, pixel));
-            output.write(output1 + 8 * x, pair(luma1, 2 * x, pixel));
+        if out_linesize as usize >= width_d2 * 8 {
+            let row = output.bytes_mut(output0, width_d2 * 8);
+            convert(luma0, u_row, v_row, row);
+            let row = output.bytes_mut(output1, width_d2 * 8);
+            convert(luma1, u_row, v_row, row);
+        } else {
+            for x in 0..width_d2 {
+                let out = u32::from(u_row[x]) << 8 | u32::from(v_row[x]);
+                output.write_u32(output0 + 8 * x, u32::from(luma0[2 * x]) << 16 | out);
+                output.write_u32(output0 + 8 * x + 4, u32::from(luma0[2 * x + 1]) << 16 | out);
+                output.write_u32(output1 + 8 * x, u32::from(luma1[2 * x]) << 16 | out);
+                output.write_u32(output1 + 8 * x + 4, u32::from(luma1[2 * x + 1]) << 16 | out);
+            }
         }
     }
 }
@@ -339,6 +474,7 @@ pub fn decompress_nv12<S, D>(
 {
     let [lum, uv] = input;
     let width_d2 = in_linesize[0].min(out_linesize) / 2;
+    let convert = crate::platform::decompress_nv12_row(width_d2 as usize);
     for y in start_y / 2..end_y / 2 {
         let chroma = y.wrapping_mul(in_linesize[1]) as usize;
         let lum0 = y.wrapping_mul(2).wrapping_mul(in_linesize[0]) as usize;
@@ -352,13 +488,24 @@ pub fn decompress_nv12<S, D>(
         let width_d2 = width_d2 as usize;
         let luma0 = lum.bytes(lum0, width_d2 * 2);
         let luma1 = lum.bytes(lum1, width_d2 * 2);
-        let chroma_row = uv.bytes(chroma, width_d2 * 2);
+        let uv_row = uv.bytes(chroma, width_d2 * 2);
 
-        for x in 0..width_d2 {
-            let uv_pair = u16::from_ne_bytes([chroma_row[2 * x], chroma_row[2 * x + 1]]);
-            let out = u32::from(uv_pair) << 8;
-            output.write(output0 + 8 * x, pair(luma0, 2 * x, |l| u32::from(l) | out));
-            output.write(output1 + 8 * x, pair(luma1, 2 * x, |l| u32::from(l) | out));
+        // As `decompress_420`: whole rows through the row kernel unless a
+        // short `out_linesize` overlaps them, where the C's per-pair order
+        // decides the result.
+        if out_linesize as usize >= width_d2 * 8 {
+            let row = output.bytes_mut(output0, width_d2 * 8);
+            convert(luma0, uv_row, row);
+            let row = output.bytes_mut(output1, width_d2 * 8);
+            convert(luma1, uv_row, row);
+        } else {
+            for x in 0..width_d2 {
+                let out = u32::from(u16::from_ne_bytes([uv_row[2 * x], uv_row[2 * x + 1]])) << 8;
+                output.write_u32(output0 + 8 * x, u32::from(luma0[2 * x]) | out);
+                output.write_u32(output0 + 8 * x + 4, u32::from(luma0[2 * x + 1]) | out);
+                output.write_u32(output1 + 8 * x, u32::from(luma1[2 * x]) | out);
+                output.write_u32(output1 + 8 * x + 4, u32::from(luma1[2 * x + 1]) | out);
+            }
         }
     }
 }
@@ -384,6 +531,7 @@ pub fn decompress_422<S, D>(
     D: Sink + ?Sized,
 {
     let width_d2 = in_linesize.min(out_linesize) / 4;
+    let convert = crate::platform::decompress_422_row(width_d2 as usize, leading_lum);
     for y in start_y..end_y {
         let input32 = y.wrapping_mul(in_linesize) as usize;
         let output32 = y.wrapping_mul(out_linesize) as usize;
@@ -392,20 +540,8 @@ pub fn decompress_422<S, D>(
         }
 
         let width_d2 = width_d2 as usize;
-        let row = input.bytes(input32, width_d2 * 4);
-        for i in 0..width_d2 {
-            let at = 4 * i;
-            let dw = u32::from_ne_bytes([row[at], row[at + 1], row[at + 2], row[at + 3]]);
-            let dup = if leading_lum {
-                (dw & 0xFFFF_FF00) | ((dw >> 16) & 0xFF)
-            } else {
-                (dw & 0xFFFF_00FF) | ((dw >> 16) & 0xFF00)
-            };
-            let (low, high) = (dw.to_ne_bytes(), dup.to_ne_bytes());
-            let mut bytes = [0u8; 8];
-            bytes[..4].copy_from_slice(&low);
-            bytes[4..].copy_from_slice(&high);
-            output.write(output32 + 8 * i, bytes);
-        }
+        let input_row = input.bytes(input32, width_d2 * 4);
+        let out = output.bytes_mut(output32, width_d2 * 8);
+        convert(input_row, out);
     }
 }

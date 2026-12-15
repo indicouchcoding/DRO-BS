@@ -28,8 +28,9 @@ use obs_callback::ffi::calldata::calldata;
 use obs_callback::ffi::signal::{signal_handler, signal_handler_signal};
 
 use crate::source_profiler::{
-    AsyncCounters, AudioCounters, AudioFilterCounters, Fill, Handle, Host, ProfilerResult,
-    RangeData, SourceLabel, SourceProfiler, results_json, status_json,
+    AsyncCounters, AudioCounters, AudioFilterCounters, EncoderSample, Fill, GpuOwner, Handle, Host,
+    OutputSample, ProfilerResult, RangeData, SettingsCall, SettingsObject, SourceLabel,
+    SourceProfiler, results_json, status_json,
 };
 
 /// `LOG_WARNING` in `util/base.h`.
@@ -118,6 +119,84 @@ struct AudioFilterCountersC {
     max_ns: u32,
 }
 
+/// `struct obs_encoder_profiler_info` (obs-internal.h, #6046).
+#[repr(C)]
+struct EncoderProfilerInfoC {
+    serial: u64,
+    name: *const c_char,
+    plugin: *const c_char,
+    video: bool,
+    ns: u32,
+    calls: u32,
+    max_ns: u32,
+}
+
+type EncoderProfilerCb =
+    unsafe extern "C" fn(param: *mut c_void, info: *const EncoderProfilerInfoC);
+
+/// The walk's callback: one encoder into the `Vec<EncoderSample>` behind
+/// `param`, its strings copied (they live only during the call).
+///
+/// # Safety
+/// `param` is the `Vec` [`LibobsHost::encoders`] passes, `info` NULL or a
+/// live info whose strings are NULL or NUL-terminated.
+unsafe extern "C" fn encoder_list_add(param: *mut c_void, info: *const EncoderProfilerInfoC) {
+    // SAFETY: the caller's contract.
+    let (list, info) = unsafe { (&mut *param.cast::<Vec<EncoderSample>>(), info.as_ref()) };
+    let Some(info) = info else {
+        return;
+    };
+    list.push(EncoderSample {
+        serial: info.serial,
+        // SAFETY: the info's strings, live for this call.
+        name: unsafe { owned(info.name) }.unwrap_or_default(),
+        // SAFETY: as above.
+        plugin: unsafe { owned(info.plugin) },
+        video: info.video,
+        ns: info.ns,
+        calls: info.calls,
+        max_ns: info.max_ns,
+    });
+}
+
+/// `struct obs_output_profiler_info` (obs-internal.h, #6057).
+#[repr(C)]
+struct OutputProfilerInfoC {
+    serial: u64,
+    name: *const c_char,
+    plugin: *const c_char,
+    encoded: bool,
+    ns: u32,
+    calls: u32,
+    max_ns: u32,
+}
+
+type OutputProfilerCb = unsafe extern "C" fn(param: *mut c_void, info: *const OutputProfilerInfoC);
+
+/// The output walk's callback, as [`encoder_list_add`].
+///
+/// # Safety
+/// `param` is the `Vec` [`LibobsHost::outputs`] passes, `info` NULL or a
+/// live info whose strings are NULL or NUL-terminated.
+unsafe extern "C" fn output_list_add(param: *mut c_void, info: *const OutputProfilerInfoC) {
+    // SAFETY: the caller's contract.
+    let (list, info) = unsafe { (&mut *param.cast::<Vec<OutputSample>>(), info.as_ref()) };
+    let Some(info) = info else {
+        return;
+    };
+    list.push(OutputSample {
+        serial: info.serial,
+        // SAFETY: the info's strings, live for this call.
+        name: unsafe { owned(info.name) }.unwrap_or_default(),
+        // SAFETY: as above.
+        plugin: unsafe { owned(info.plugin) },
+        encoded: info.encoded,
+        ns: info.ns,
+        calls: info.calls,
+        max_ns: info.max_ns,
+    });
+}
+
 /// `struct obs_source_audio_counters` (obs-internal.h, #5996).
 #[repr(C)]
 #[derive(Debug, Default, Clone, Copy)]
@@ -156,6 +235,8 @@ unsafe extern "C" {
         source: *mut c_void,
         out: *mut AudioFilterCountersC,
     ) -> bool;
+    fn obs_encoder_profiler_enum(cb: EncoderProfilerCb, param: *mut c_void);
+    fn obs_output_profiler_enum(cb: OutputProfilerCb, param: *mut c_void);
     fn obs_get_audio() -> *mut c_void;
     fn audio_output_get_sample_rate(audio: *const c_void) -> u32;
     fn obs_source_get_name(source: *const c_void) -> *const c_char;
@@ -282,6 +363,18 @@ impl Host for LibobsHost {
             calls: out.calls,
             max_ns: out.max_ns,
         })
+    }
+    fn encoders(&self, out: &mut Vec<EncoderSample>) {
+        out.clear();
+        // SAFETY: the walk calls encoder_list_add with `out` under
+        // encoders_mutex and returns before `out` is used again.
+        unsafe { obs_encoder_profiler_enum(encoder_list_add, ptr::from_mut(out).cast()) };
+    }
+    fn outputs(&self, out: &mut Vec<OutputSample>) {
+        out.clear();
+        // SAFETY: the walk calls output_list_add with `out` under
+        // outputs_mutex and returns before `out` is used again.
+        unsafe { obs_output_profiler_enum(output_list_add, ptr::from_mut(out).cast()) };
     }
     fn audio_counters(&self, source: Handle) -> Option<AudioCounters> {
         // SAFETY: as is_async_video.
@@ -453,6 +546,45 @@ pub extern "C" fn source_profiler_measures_filters() -> bool {
     PROFILER.measures_filters()
 }
 
+/// Same contract as C `source_profiler_settings_call` (#6085): `call` is
+/// `SOURCE_PROFILER_SETTINGS_UPDATE` (0) or `_PROPERTIES` (1); `object` is
+/// `SOURCE_PROFILER_SETTINGS_SOURCE` (0), `_ENCODER` (1) or `_OUTPUT` (2).
+/// Any thread.
+///
+/// # Safety
+/// `name` and `plugin` are NULL or NUL-terminated and live for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn source_profiler_settings_call(
+    call: c_int,
+    object: c_int,
+    name: *const c_char,
+    plugin: *const c_char,
+    ns: u64,
+) {
+    if !PROFILER.measures_filters() {
+        return;
+    }
+    let call = if call == 0 {
+        SettingsCall::Update
+    } else {
+        SettingsCall::Properties
+    };
+    let object = match object {
+        1 => SettingsObject::Encoder,
+        2 => SettingsObject::Output,
+        _ => SettingsObject::Source,
+    };
+    // SAFETY: the caller's contract.
+    let (name, plugin) = unsafe { (owned(name), owned(plugin)) };
+    PROFILER.settings_call(
+        call,
+        object,
+        name.as_deref().unwrap_or(""),
+        plugin.as_deref(),
+        ns,
+    );
+}
+
 /// Same contract as C `source_profiler_async_frame_received`.
 #[unsafe(no_mangle)]
 pub extern "C" fn source_profiler_async_frame_received(source: *mut c_void) {
@@ -518,6 +650,45 @@ pub unsafe extern "C" fn source_profiler_remove_source(source: *mut c_void) {
     }
     // SAFETY: a static task; the source pointer is only a key to it.
     unsafe { obs_queue_task(OBS_TASK_GRAPHICS, task_delete_source, source, false) };
+}
+
+/// Same contract as C `source_profiler_gpu_create` (#6087): libobs made
+/// the GPU resource `resource` of `bytes` for the source `owner` (named
+/// `name`, of the plugin `plugin`), or for itself with `owner` NULL. Any
+/// thread, also while the profiler is off.
+///
+/// # Safety
+/// `name` and `plugin` are NULL or NUL-terminated and live for the call;
+/// `resource` and `owner` are only keys.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn source_profiler_gpu_create(
+    resource: *const c_void,
+    owner: *const c_void,
+    name: *const c_char,
+    plugin: *const c_char,
+    bytes: u64,
+) {
+    // SAFETY: the caller's contract.
+    let (name, plugin) = unsafe { (owned(name), owned(plugin)) };
+    let owner = (!owner.is_null()).then(|| GpuOwner {
+        source: handle(owner),
+        name: name.as_deref().unwrap_or(""),
+        plugin: plugin.as_deref(),
+    });
+    PROFILER.gpu_create(handle(resource), owner, bytes);
+}
+
+/// Same contract as C `source_profiler_gpu_destroy` (#6087). Any thread.
+#[unsafe(no_mangle)]
+pub extern "C" fn source_profiler_gpu_destroy(resource: *const c_void) {
+    PROFILER.gpu_destroy(handle(resource));
+}
+
+/// Same contract as C `source_profiler_gpu_owner_gone` (#6087): the source
+/// `source` is destroyed. Any thread.
+#[unsafe(no_mangle)]
+pub extern "C" fn source_profiler_gpu_owner_gone(source: *const c_void) {
+    PROFILER.gpu_owner_gone(handle(source));
 }
 
 /// Same contract as C `source_profiler_fill_result`.

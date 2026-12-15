@@ -53,6 +53,48 @@ function(_obs_architecture_matches architecture result_var)
 endfunction()
 
 # set_target_properties_obs: Set target properties for use in obs-studio
+# The install component a target's files belong to. The browser source and
+# its Chromium runtime are a separate installer feature (BrowserSource, about
+# 310 MB), so a PC that never uses web overlays or browser docks can skip it.
+function(_obs_install_component target result_var)
+  if(target MATCHES "^obs-browser(-helper)?$")
+    set(${result_var} BrowserSource PARENT_SCOPE)
+  else()
+    set(${result_var} Runtime PARENT_SCOPE)
+  endif()
+endfunction()
+
+# Chromium locale packs the browser source ships. Chromium uses en-US for any
+# language whose pack is missing; its own strings only show in a browser
+# dock's context menus and error pages. "ALL" ships every pack (~49 MB).
+set(
+  OBS_CEF_LOCALES
+  "en-US"
+  CACHE STRING
+  "Chromium locale packs to ship with the browser source (list of names such as en-US;de, or ALL)"
+)
+
+# cef_locale_files: the locale .pak files in locales_dir that OBS_CEF_LOCALES selects.
+function(obs_cef_locale_files result_var locales_dir)
+  if(OBS_CEF_LOCALES STREQUAL "ALL")
+    file(GLOB files "${locales_dir}/*.pak")
+  else()
+    set(files "")
+    set(locales ${OBS_CEF_LOCALES})
+    if(NOT "en-US" IN_LIST locales)
+      list(APPEND locales "en-US")
+    endif()
+    foreach(locale IN LISTS locales)
+      file(GLOB matched "${locales_dir}/${locale}.pak" "${locales_dir}/${locale}_*.pak")
+      if(NOT matched)
+        message(FATAL_ERROR "OBS_CEF_LOCALES: no Chromium locale pack '${locale}' in ${locales_dir}")
+      endif()
+      list(APPEND files ${matched})
+    endforeach()
+  endif()
+  set(${result_var} ${files} PARENT_SCOPE)
+endfunction()
+
 function(set_target_properties_obs target)
   set(options "")
   set(oneValueArgs "")
@@ -162,6 +204,7 @@ function(set_target_properties_obs target)
         if(imported_location)
           cmake_path(GET imported_location PARENT_PATH cef_location)
           cmake_path(GET cef_location PARENT_PATH cef_root_location)
+          obs_cef_locale_files(cef_locale_files "${cef_root_location}/Resources/locales")
           add_custom_command(
             TARGET ${target}
             POST_BUILD
@@ -175,8 +218,9 @@ function(set_target_properties_obs target)
               "${CMAKE_COMMAND}" -E copy_if_different "${cef_root_location}/Resources/chrome_100_percent.pak"
               "${cef_root_location}/Resources/chrome_200_percent.pak" "${cef_root_location}/Resources/icudtl.dat"
               "${cef_root_location}/Resources/resources.pak" "${OBS_OUTPUT_DIR}/$<CONFIG>/${target_destination}/"
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "${OBS_OUTPUT_DIR}/$<CONFIG>/${target_destination}/locales"
             COMMAND
-              "${CMAKE_COMMAND}" -E copy_directory "${cef_root_location}/Resources/locales"
+              "${CMAKE_COMMAND}" -E copy_if_different ${cef_locale_files}
               "${OBS_OUTPUT_DIR}/$<CONFIG>/${target_destination}/locales"
             COMMENT ""
           )
@@ -193,15 +237,10 @@ function(set_target_properties_obs target)
               "${cef_root_location}/Resources/icudtl.dat"
               "${cef_root_location}/Resources/resources.pak"
             DESTINATION "${target_destination}"
-            COMPONENT Runtime
+            COMPONENT BrowserSource
           )
 
-          install(
-            DIRECTORY "${cef_root_location}/Resources/locales"
-            DESTINATION "${target_destination}"
-            USE_SOURCE_PERMISSIONS
-            COMPONENT Runtime
-          )
+          install(FILES ${cef_locale_files} DESTINATION "${target_destination}/locales" COMPONENT BrowserSource)
         endif()
       endif()
     endif()
@@ -228,6 +267,7 @@ endfunction()
 
 # _target_install_obs: Helper function to install build artifacts to rundir and install location
 function(_target_install_obs target)
+  _obs_install_component(${target} _obs_component)
   set(options "x86" "x64")
   set(oneValueArgs "DESTINATION" "LIBRARY_DESTINATION" "HEADER_DESTINATION")
   set(multiValueArgs "")
@@ -251,7 +291,7 @@ function(_target_install_obs target)
     install(
       FILES "${32bit_project_path}/$<CONFIG>/${target}32.${suffix}"
       DESTINATION "${_TIO_DESTINATION}"
-      COMPONENT Runtime
+      COMPONENT ${_obs_component}
       OPTIONAL
     )
   elseif(_TIO_x64)
@@ -272,7 +312,7 @@ function(_target_install_obs target)
     install(
       FILES "${64bit_project_path}/$<CONFIG>/${target}64.${suffix}"
       DESTINATION "${_TIO_DESTINATION}"
-      COMPONENT Runtime
+      COMPONENT ${_obs_component}
       OPTIONAL
     )
   else()
@@ -282,7 +322,7 @@ function(_target_install_obs target)
 
     get_target_property(target_type ${target} TYPE)
     if(target_type STREQUAL EXECUTABLE)
-      install(TARGETS ${target} RUNTIME DESTINATION "${_TIO_DESTINATION}" COMPONENT Runtime)
+      install(TARGETS ${target} RUNTIME DESTINATION "${_TIO_DESTINATION}" COMPONENT ${_obs_component})
     elseif(target_type STREQUAL SHARED_LIBRARY)
       if(NOT _TIO_LIBRARY_DESTINATION)
         set(_TIO_LIBRARY_DESTINATION ${_TIO_DESTINATION})
@@ -293,13 +333,13 @@ function(_target_install_obs target)
       install(
         TARGETS ${target}
         RUNTIME DESTINATION "${_TIO_DESTINATION}"
-        LIBRARY DESTINATION "${_TIO_LIBRARY_DESTINATION}" COMPONENT Runtime EXCLUDE_FROM_ALL
+        LIBRARY DESTINATION "${_TIO_LIBRARY_DESTINATION}" COMPONENT ${_obs_component} EXCLUDE_FROM_ALL
         PUBLIC_HEADER DESTINATION "${_TIO_HEADER_DESTINATION}" COMPONENT Development EXCLUDE_FROM_ALL
       )
     elseif(target_type STREQUAL MODULE_LIBRARY)
       install(
         TARGETS ${target}
-        LIBRARY DESTINATION "${_TIO_DESTINATION}" COMPONENT Runtime NAMELINK_COMPONENT Development
+        LIBRARY DESTINATION "${_TIO_DESTINATION}" COMPONENT ${_obs_component} NAMELINK_COMPONENT Development
       )
     endif()
   endif()
@@ -321,7 +361,7 @@ function(_target_install_obs target)
     FILES ${target_pdb_file}
     CONFIGURATIONS RelWithDebInfo Debug Release
     DESTINATION "${_TIO_DESTINATION}"
-    COMPONENT Runtime
+    COMPONENT ${_obs_component}
     OPTIONAL
   )
 endfunction()
@@ -346,6 +386,7 @@ endfunction()
 
 # Helper function to add resources into bundle
 function(target_install_resources target)
+  _obs_install_component(${target} _obs_component)
   message(DEBUG "Installing resources for target ${target}...")
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/data")
     file(GLOB_RECURSE data_files "${CMAKE_CURRENT_SOURCE_DIR}/data/*")
@@ -373,7 +414,7 @@ function(target_install_resources target)
       DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/data/"
       DESTINATION "${target_destination}"
       USE_SOURCE_PERMISSIONS
-      COMPONENT Runtime
+      COMPONENT ${_obs_component}
     )
 
     add_custom_command(
@@ -392,6 +433,7 @@ endfunction()
 
 # Helper function to add a specific resource to a bundle
 function(target_add_resource target resource)
+  _obs_install_component(${target} _obs_component)
   get_target_property(target_type ${target} TYPE)
   if(ARGN)
     set(target_destination "${ARGN}")
@@ -405,7 +447,7 @@ function(target_add_resource target resource)
 
   message(DEBUG "Add resource '${resource}' to target ${target} at destination '${target_destination}'...")
 
-  install(FILES "${resource}" DESTINATION "${target_destination}" COMPONENT Runtime)
+  install(FILES "${resource}" DESTINATION "${target_destination}" COMPONENT ${_obs_component})
 
   add_custom_command(
     TARGET ${target}

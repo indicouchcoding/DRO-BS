@@ -7,6 +7,10 @@
 
 /* widgets/AudioMixer.cpp */
 #include "frontend/widgets/AudioMixer.hpp"
+#include "frontend/utility/MixerLayoutPolicy.hpp"
+
+#include <functional>
+#include <string_view>
 
 #include <components/MenuCheckBox.hpp>
 #include <dialogs/NameDialog.hpp>
@@ -18,6 +22,7 @@
 
 #include <QAction>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QHBoxLayout>
 #include <QMenu>
 #include <QPointer>
@@ -58,6 +63,7 @@
 #endif
 #include <dialogs/OBSAbout.hpp>
 #include <dialogs/OBSBasicAdvAudio.hpp>
+#include <dialogs/OBSBasicAudioOutputs.hpp>
 #include <dialogs/OBSBasicFilters.hpp>
 #include <dialogs/OBSBasicInteraction.hpp>
 #include <dialogs/OBSBasicProperties.hpp>
@@ -74,9 +80,11 @@
 #if defined(_WIN32) || defined(WHATSNEW_ENABLED)
 #include <utility/WhatsNewInfoThread.hpp>
 #endif
+#include <utility/AudioBackendInfo.hpp>
 #include <utility/CameraBusy.hpp>
 #include <utility/FallbackWarning.hpp>
 #include <utility/GpuStatus.hpp>
+#include <utility/GpuStatusTimerPolicy.hpp>
 #include <utility/product-name.h>
 #include <utility/profile-activate.h>
 #include <widgets/AudioMixer.hpp>

@@ -177,6 +177,16 @@ static uint64_t frame_interval = 0;
 static uint64_t late_window = 0;
 static uint64_t collected = 0;
 
+/* GPU memory (#6087): bytes and resources live now (an active run) or at
+ * the end; the highest live bytes; the creates and destroys */
+struct gpu_total {
+	uint64_t bytes;
+	uint64_t peak_bytes;
+	uint64_t resources;
+	uint64_t creates;
+	uint64_t destroys;
+};
+
 /* Each plugin's totals since the start or the last source_profiler_free()
  * (#5936): the self time of its sources' render passes and their ticks
  * summed over the frames, the highest render sum of one frame, and the
@@ -213,7 +223,32 @@ struct plugin_total {
 	uint64_t audio_filter_ns;
 	uint64_t audio_filter_calls;
 	uint64_t audio_filter_max_ns;
-	/* A sample of the plugin was collected: it gets a line */
+	/* The time in its encoders' encode calls (#6046): an encoder had
+	 * calls, the ns and the calls summed, the slowest call */
+	bool has_encode;
+	uint64_t encode_ns;
+	uint64_t encode_calls;
+	uint64_t encode_max_ns;
+	/* The time in its outputs' data calls (#6057), as the encoder time */
+	bool has_output;
+	uint64_t output_ns;
+	uint64_t output_calls;
+	uint64_t output_max_ns;
+	/* The time in its objects' update and get_properties calls (#6085):
+	 * the ns and the calls summed, the slowest call; a callback with
+	 * calls has fields */
+	uint64_t update_ns;
+	uint64_t update_calls;
+	uint64_t update_max_ns;
+	uint64_t properties_ns;
+	uint64_t properties_calls;
+	uint64_t properties_max_ns;
+	/* The GPU memory of its sources, or of libobs for core (#6087) */
+	bool has_gpu_memory;
+	struct gpu_total gpu_memory;
+	/* A sample of the plugin was collected, one of its encoders or
+	 * outputs had calls, or one of its objects had a settings call: it
+	 * gets a line */
 	bool seen;
 	/* The sums of the frame being collected */
 	uint64_t frame_render;
@@ -294,8 +329,115 @@ static uint64_t run_fps_den = 0;
 static struct totals_set run_totals;
 static DARRAY(struct run_source) run_sources;
 static struct run_handle *run_handles = NULL;
+
+/* A list of objects whose calls the profiler counts: encoders (#6046) and
+ * outputs (#6057). The kind picks the plugin total the calls add to. */
+enum call_kind {
+	CALL_ENCODER,
+	CALL_OUTPUT,
+};
+
+/* An object as obs_encoder_profiler_enum() or obs_output_profiler_enum()
+ * reported it at this collection, its strings copied: the list is read
+ * before any lock. flag is the kind's flag (an encoder: video; an output:
+ * encoded). */
+struct call_item {
+	uint64_t serial;
+	struct dstr name;
+	struct dstr plugin;
+	bool has_plugin;
+	bool flag;
+	uint32_t ns;
+	uint32_t calls;
+	uint32_t max_ns;
+};
+
+/* An object as the profiler knows it: its label and flag from the
+ * collection that first saw it, its plugin's slot, its totals at the last
+ * read, and the collection that last saw it. */
+struct call_state {
+	uint64_t serial;
+	char *name;
+	char *plugin;
+	bool flag;
+	size_t plugin_slot;
+	uint32_t last_ns;
+	uint32_t last_calls;
+	uint64_t seen;
+	UT_hash_handle hh;
+};
+
+/* An object with calls in a run, with the name and plugin it had when the
+ * run first saw a call */
+struct run_call {
+	char *name;
+	char *plugin;
+	bool flag;
+	uint64_t ns;
+	uint64_t calls;
+	uint64_t max_ns;
+	/* The object was destroyed during the run */
+	bool removed;
+};
+
+/* The run row of each object that is not destroyed, by serial number */
+struct run_call_handle {
+	uint64_t serial;
+	size_t idx;
+	UT_hash_handle hh;
+};
+
+/* One list: the collection's read (kept so a collection allocates only when
+ * the list grows; only the collection uses it), the states, and the run's
+ * rows (under run_mutex) */
+struct call_list {
+	enum call_kind kind;
+	DARRAY(struct call_item) items;
+	size_t num;
+	struct call_state *states;
+	DARRAY(struct run_call) run_rows;
+	struct run_call_handle *run_handles;
+};
+
+static struct call_list encoder_calls = {.kind = CALL_ENCODER};
+static struct call_list output_calls = {.kind = CALL_OUTPUT};
+
+/* One settings callback's calls (#6085): the ns summed, the calls, the
+ * slowest call */
+struct settings_time {
+	uint64_t ns;
+	uint64_t calls;
+	uint64_t max_ns;
+};
+
+/* A plugin's settings calls (#6085). They come from any thread, so they are
+ * kept apart from the collection's totals (the video thread's), under
+ * run_mutex, and merged into the plugin lists when those are written. */
+struct settings_plugin {
+	char *plugin;
+	struct settings_time update;
+	struct settings_time properties;
+};
+
+/* An object with settings calls in a run (#6085), by kind, name and plugin */
+struct run_settings {
+	enum source_profiler_settings_object object;
+	char *name;
+	char *plugin;
+	struct settings_time update;
+	struct settings_time properties;
+};
+
+/* The session's and the run's plugins, and the run's objects, under
+ * run_mutex */
+static DARRAY(struct settings_plugin) settings_session;
+static DARRAY(struct settings_plugin) settings_run;
+static DARRAY(struct run_settings) run_settings_rows;
 static void run_clear(void);
+static void call_states_clear(struct call_list *list);
+static void call_items_free(struct call_list *list);
 static void run_log_ended(const char *how, uint64_t frames);
+static void gpu_clear(void);
 
 /* What the setting asks for (source_profiler_enable and _gpu_enable), and
  * what an active run asks for (#5939). The profiler is on while either
@@ -450,6 +592,13 @@ static void profiler_shutdown(void)
 	}
 	pthread_rwlock_unlock(&hm_rwlock);
 
+	/* A new start reads each encoder's and output's counters as its start
+	 * (#6046, #6057) */
+	call_states_clear(&encoder_calls);
+	call_items_free(&encoder_calls);
+	call_states_clear(&output_calls);
+	call_items_free(&output_calls);
+
 	reset_gpu_timers();
 }
 
@@ -464,6 +613,7 @@ void source_profiler_free(void)
 	if (was_active)
 		run_log_ended("stopped at shutdown", frames);
 	plugin_totals_write();
+	gpu_clear();
 	/* A run ends, and its strings are freed (#5939) */
 	pthread_mutex_lock(&run_mutex);
 	run_clear();
@@ -540,6 +690,442 @@ void source_profiler_render_end(void)
 bool source_profiler_measures_filters(void)
 {
 	return os_atomic_load_bool(&enable_next);
+}
+
+static void settings_time_add(struct settings_time *time, uint64_t ns)
+{
+	time->ns += ns;
+	time->calls++;
+	if (ns > time->max_ns)
+		time->max_ns = ns;
+}
+
+/* The plugin's entry in a list of settings_plugin, created at its first
+ * call (#6085) */
+static struct settings_plugin *settings_plugin_slot(void *plugins_darray, const char *plugin)
+{
+	DARRAY(struct settings_plugin) *plugins = plugins_darray;
+	for (size_t i = 0; i < plugins->num; i++) {
+		if (strcmp(plugins->array[i].plugin, plugin) == 0)
+			return &plugins->array[i];
+	}
+	struct settings_plugin *slot = da_push_back_new(*plugins);
+	slot->plugin = bstrdup(plugin);
+	return slot;
+}
+
+/* One update or get_properties call of an object took ns (#6085). While the
+ * profiler measures, it goes to the plugin's session totals and to the
+ * active run. Any thread. */
+void source_profiler_settings_call(enum source_profiler_settings_call call, enum source_profiler_settings_object object,
+				   const char *name, const char *plugin, uint64_t ns)
+{
+	if (!source_profiler_measures_filters())
+		return;
+	const char *mod = plugin ? plugin : "core";
+	const char *label = name ? name : "";
+	const bool update = call == SOURCE_PROFILER_SETTINGS_UPDATE;
+
+	pthread_mutex_lock(&run_mutex);
+	struct settings_plugin *total = settings_plugin_slot(&settings_session, mod);
+	settings_time_add(update ? &total->update : &total->properties, ns);
+	if (run_is_active) {
+		total = settings_plugin_slot(&settings_run, mod);
+		settings_time_add(update ? &total->update : &total->properties, ns);
+		struct run_settings *row = NULL;
+		for (size_t i = 0; i < run_settings_rows.num && !row; i++) {
+			struct run_settings *r = &run_settings_rows.array[i];
+			if (r->object == object && strcmp(r->name, label) == 0 && strcmp(r->plugin, mod) == 0)
+				row = r;
+		}
+		if (!row) {
+			row = da_push_back_new(run_settings_rows);
+			row->object = object;
+			row->name = bstrdup(label);
+			row->plugin = bstrdup(mod);
+		}
+		settings_time_add(update ? &row->update : &row->properties, ns);
+	}
+	pthread_mutex_unlock(&run_mutex);
+}
+
+/* GPU memory (#6087). The table of live GPU resources runs from startup to
+ * source_profiler_free(): each resource's owner (a source, or libobs as
+ * core) and size, each owner's and plugin's live value, the session's
+ * totals and a run's. In its own lock: gs_* creates and destroys come from
+ * any thread and never wait on the collection. */
+struct gpu_live {
+	uint64_t bytes;
+	uint64_t resources;
+};
+
+/* The source (or libobs, is_source false) that made GPU resources. It stays
+ * while it has live resources, also after the source is gone. Owner 0 is
+ * libobs. */
+struct gpu_owner {
+	uint64_t id;
+	bool is_source;
+	char *name;
+	char *plugin;
+	struct gpu_live live;
+	bool gone;
+	UT_hash_handle hh;
+};
+
+struct gpu_resource {
+	uintptr_t key;
+	uint64_t owner;
+	uint64_t bytes;
+	UT_hash_handle hh;
+};
+
+/* The owner of each source that is alive */
+struct gpu_source {
+	uintptr_t key;
+	uint64_t owner;
+	UT_hash_handle hh;
+};
+
+/* A plugin's live value, session totals and run totals */
+struct gpu_plugin {
+	char *plugin;
+	struct gpu_live live;
+	bool has_session;
+	struct gpu_total session;
+	bool has_run;
+	struct gpu_total run;
+};
+
+/* A source's row in a run */
+struct gpu_run_row {
+	uint64_t owner;
+	char *name;
+	char *plugin;
+	struct gpu_total total;
+	bool removed;
+};
+
+#define GPU_CORE_OWNER 0
+
+static pthread_mutex_t gpu_mutex = PTHREAD_MUTEX_INITIALIZER;
+static struct gpu_owner *gpu_owners = NULL;
+static struct gpu_resource *gpu_resources = NULL;
+static struct gpu_source *gpu_sources_alive = NULL;
+static uint64_t gpu_next_owner = GPU_CORE_OWNER + 1;
+static DARRAY(struct gpu_plugin) gpu_plugins;
+static bool gpu_run_is_active = false;
+static DARRAY(struct gpu_run_row) gpu_run_rows;
+
+static void gpu_live_add(struct gpu_live *live, uint64_t bytes, bool created)
+{
+	if (created) {
+		live->bytes = bytes > UINT64_MAX - live->bytes ? UINT64_MAX : live->bytes + bytes;
+		if (live->resources != UINT64_MAX)
+			live->resources++;
+	} else {
+		live->bytes = bytes > live->bytes ? 0 : live->bytes - bytes;
+		if (live->resources)
+			live->resources--;
+	}
+}
+
+/* A total that starts from a live value: no calls yet */
+static struct gpu_total gpu_total_start(struct gpu_live live)
+{
+	return (struct gpu_total){.bytes = live.bytes, .peak_bytes = live.bytes, .resources = live.resources};
+}
+
+/* Moves a total to the live value after one create or destroy */
+static void gpu_total_change(struct gpu_total *total, struct gpu_live live, bool created)
+{
+	total->bytes = live.bytes;
+	total->resources = live.resources;
+	if (live.bytes > total->peak_bytes)
+		total->peak_bytes = live.bytes;
+	if (created) {
+		if (total->creates != UINT64_MAX)
+			total->creates++;
+	} else if (total->destroys != UINT64_MAX) {
+		total->destroys++;
+	}
+}
+
+static struct gpu_plugin *gpu_plugin_slot(const char *plugin)
+{
+	for (size_t i = 0; i < gpu_plugins.num; i++) {
+		if (strcmp(gpu_plugins.array[i].plugin, plugin) == 0)
+			return &gpu_plugins.array[i];
+	}
+	struct gpu_plugin *slot = da_push_back_new(gpu_plugins);
+	slot->plugin = bstrdup(plugin);
+	return slot;
+}
+
+static struct gpu_owner *gpu_owner_find(uint64_t id)
+{
+	struct gpu_owner *owner = NULL;
+	HASH_FIND(hh, gpu_owners, &id, sizeof(id), owner);
+	return owner;
+}
+
+/* The owner of a create: the source's, made at its first resource */
+static struct gpu_owner *gpu_owner_for(const void *source, const char *name, const char *plugin)
+{
+	if (!source) {
+		struct gpu_owner *core = gpu_owner_find(GPU_CORE_OWNER);
+		if (!core) {
+			core = bzalloc(sizeof(*core));
+			core->id = GPU_CORE_OWNER;
+			core->name = bstrdup("");
+			core->plugin = bstrdup("core");
+			HASH_ADD(hh, gpu_owners, id, sizeof(core->id), core);
+		}
+		return core;
+	}
+	const uintptr_t key = (uintptr_t)source;
+	struct gpu_source *alive = NULL;
+	HASH_FIND(hh, gpu_sources_alive, &key, sizeof(key), alive);
+	if (alive)
+		return gpu_owner_find(alive->owner);
+
+	struct gpu_owner *owner = bzalloc(sizeof(*owner));
+	owner->id = gpu_next_owner++;
+	if (gpu_next_owner == GPU_CORE_OWNER)
+		gpu_next_owner++;
+	owner->is_source = true;
+	owner->name = bstrdup(name ? name : "");
+	owner->plugin = bstrdup(plugin ? plugin : "core");
+	HASH_ADD(hh, gpu_owners, id, sizeof(owner->id), owner);
+	alive = bzalloc(sizeof(*alive));
+	alive->key = key;
+	alive->owner = owner->id;
+	HASH_ADD(hh, gpu_sources_alive, key, sizeof(alive->key), alive);
+	return owner;
+}
+
+static void gpu_owner_free(struct gpu_owner *owner)
+{
+	HASH_DEL(gpu_owners, owner);
+	bfree(owner->name);
+	bfree(owner->plugin);
+	bfree(owner);
+}
+
+/* Forgets a gone owner without live resources */
+static void gpu_owner_drop_if_done(struct gpu_owner *owner)
+{
+	if (owner && owner->gone && !owner->live.resources)
+		gpu_owner_free(owner);
+}
+
+/* One create or destroy of bytes for an owner: its live value, its
+ * plugin's, the session totals and the run, under gpu_mutex */
+static void gpu_change(struct gpu_owner *owner, uint64_t bytes, bool created)
+{
+	gpu_live_add(&owner->live, bytes, created);
+	struct gpu_plugin *plugin = gpu_plugin_slot(owner->plugin);
+	gpu_live_add(&plugin->live, bytes, created);
+	plugin->has_session = true;
+	gpu_total_change(&plugin->session, plugin->live, created);
+	if (!gpu_run_is_active)
+		return;
+	plugin->has_run = true;
+	gpu_total_change(&plugin->run, plugin->live, created);
+	if (!owner->is_source)
+		return;
+	struct gpu_run_row *row = NULL;
+	for (size_t i = 0; i < gpu_run_rows.num && !row; i++) {
+		if (gpu_run_rows.array[i].owner == owner->id)
+			row = &gpu_run_rows.array[i];
+	}
+	if (!row) {
+		row = da_push_back_new(gpu_run_rows);
+		row->owner = owner->id;
+		row->name = bstrdup(owner->name);
+		row->plugin = bstrdup(owner->plugin);
+		row->removed = owner->gone;
+	}
+	gpu_total_change(&row->total, owner->live, created);
+}
+
+static void gpu_destroy_locked(uintptr_t key)
+{
+	struct gpu_resource *resource = NULL;
+	HASH_FIND(hh, gpu_resources, &key, sizeof(key), resource);
+	if (!resource)
+		return;
+	HASH_DEL(gpu_resources, resource);
+	struct gpu_owner *owner = gpu_owner_find(resource->owner);
+	if (owner) {
+		gpu_change(owner, resource->bytes, false);
+		gpu_owner_drop_if_done(owner);
+	}
+	bfree(resource);
+}
+
+/* libobs made the GPU resource `resource` of `bytes` for the source `owner`
+ * (named `name`, of the plugin `plugin`), or for itself with `owner` NULL.
+ * Always counted, so a run sees the resources made before it; a resource
+ * that is still live (its destroy was missed) is replaced. Any thread. */
+void source_profiler_gpu_create(const void *resource, const void *owner, const char *name, const char *plugin,
+				uint64_t bytes)
+{
+	const uintptr_t key = (uintptr_t)resource;
+	pthread_mutex_lock(&gpu_mutex);
+	gpu_destroy_locked(key);
+	struct gpu_owner *o = gpu_owner_for(owner, name, plugin);
+	struct gpu_resource *r = bzalloc(sizeof(*r));
+	r->key = key;
+	r->owner = o->id;
+	r->bytes = bytes;
+	HASH_ADD(hh, gpu_resources, key, sizeof(r->key), r);
+	gpu_change(o, bytes, true);
+	pthread_mutex_unlock(&gpu_mutex);
+}
+
+/* libobs destroyed `resource`: credited to its owner at create. An unknown
+ * resource is ignored. Any thread. */
+void source_profiler_gpu_destroy(const void *resource)
+{
+	pthread_mutex_lock(&gpu_mutex);
+	gpu_destroy_locked((uintptr_t)resource);
+	pthread_mutex_unlock(&gpu_mutex);
+}
+
+/* The source is destroyed: its live resources stay with it, marked removed
+ * (a leak), and a new source at the same address is a new owner. */
+void source_profiler_gpu_owner_gone(const void *source)
+{
+	const uintptr_t key = (uintptr_t)source;
+	pthread_mutex_lock(&gpu_mutex);
+	struct gpu_source *alive = NULL;
+	HASH_FIND(hh, gpu_sources_alive, &key, sizeof(key), alive);
+	if (alive) {
+		const uint64_t id = alive->owner;
+		HASH_DEL(gpu_sources_alive, alive);
+		bfree(alive);
+		struct gpu_owner *owner = gpu_owner_find(id);
+		if (owner)
+			owner->gone = true;
+		for (size_t i = 0; i < gpu_run_rows.num; i++) {
+			if (gpu_run_rows.array[i].owner == id)
+				gpu_run_rows.array[i].removed = true;
+		}
+		gpu_owner_drop_if_done(owner);
+	}
+	pthread_mutex_unlock(&gpu_mutex);
+}
+
+/* The run's rows and plugin totals, under gpu_mutex */
+static void gpu_run_clear(void)
+{
+	for (size_t i = 0; i < gpu_run_rows.num; i++) {
+		bfree(gpu_run_rows.array[i].name);
+		bfree(gpu_run_rows.array[i].plugin);
+	}
+	da_free(gpu_run_rows);
+	for (size_t i = 0; i < gpu_plugins.num; i++) {
+		gpu_plugins.array[i].has_run = false;
+		memset(&gpu_plugins.array[i].run, 0, sizeof(gpu_plugins.array[i].run));
+	}
+}
+
+/* A run starts from what is live now */
+static void gpu_run_start(void)
+{
+	pthread_mutex_lock(&gpu_mutex);
+	gpu_run_clear();
+	gpu_run_is_active = true;
+	struct gpu_owner *owner, *tmp;
+	HASH_ITER (hh, gpu_owners, owner, tmp) {
+		if (!owner->is_source || !owner->live.resources)
+			continue;
+		struct gpu_run_row *row = da_push_back_new(gpu_run_rows);
+		row->owner = owner->id;
+		row->name = bstrdup(owner->name);
+		row->plugin = bstrdup(owner->plugin);
+		row->total = gpu_total_start(owner->live);
+		row->removed = owner->gone;
+	}
+	for (size_t i = 0; i < gpu_plugins.num; i++) {
+		struct gpu_plugin *plugin = &gpu_plugins.array[i];
+		if (!plugin->live.resources)
+			continue;
+		plugin->has_run = true;
+		plugin->run = gpu_total_start(plugin->live);
+	}
+	pthread_mutex_unlock(&gpu_mutex);
+}
+
+static void gpu_run_end(void)
+{
+	pthread_mutex_lock(&gpu_mutex);
+	gpu_run_is_active = false;
+	pthread_mutex_unlock(&gpu_mutex);
+}
+
+/* Everything: the table, the owners, the plugins and the run, at
+ * source_profiler_free() (libobs frees its own resources later in
+ * shutdown; the next startup starts a new table) */
+static void gpu_clear(void)
+{
+	pthread_mutex_lock(&gpu_mutex);
+	gpu_run_clear();
+	gpu_run_is_active = false;
+	struct gpu_resource *resource, *rtmp;
+	HASH_ITER (hh, gpu_resources, resource, rtmp) {
+		HASH_DEL(gpu_resources, resource);
+		bfree(resource);
+	}
+	struct gpu_source *alive, *atmp;
+	HASH_ITER (hh, gpu_sources_alive, alive, atmp) {
+		HASH_DEL(gpu_sources_alive, alive);
+		bfree(alive);
+	}
+	struct gpu_owner *owner, *otmp;
+	HASH_ITER (hh, gpu_owners, owner, otmp) {
+		gpu_owner_free(owner);
+	}
+	for (size_t i = 0; i < gpu_plugins.num; i++)
+		bfree(gpu_plugins.array[i].plugin);
+	da_free(gpu_plugins);
+	gpu_next_owner = GPU_CORE_OWNER + 1;
+	pthread_mutex_unlock(&gpu_mutex);
+}
+
+/* A merged set's slots with the GPU memory of each plugin (#6087), the
+ * session's or the run's, under gpu_mutex: a plugin with GPU memory is
+ * seen, also without sources. The slots borrow the strings. */
+static void gpu_merge(struct totals_set *out, bool run)
+{
+	for (size_t i = 0; i < gpu_plugins.num; i++) {
+		const struct gpu_plugin *gpu = &gpu_plugins.array[i];
+		if (run ? !gpu->has_run : !gpu->has_session)
+			continue;
+		struct plugin_total *total = NULL;
+		for (size_t j = 0; j < out->slots.num && !total; j++) {
+			if (out->slots.array[j].seen && strcmp(out->slots.array[j].plugin, gpu->plugin) == 0)
+				total = &out->slots.array[j];
+		}
+		if (!total) {
+			total = da_push_back_new(out->slots);
+			total->plugin = gpu->plugin;
+		}
+		total->seen = true;
+		total->has_gpu_memory = true;
+		total->gpu_memory = run ? gpu->run : gpu->session;
+	}
+}
+
+/* Highest peak first, then by name and plugin */
+static bool gpu_run_row_before(const struct gpu_run_row *a, const struct gpu_run_row *b)
+{
+	if (a->total.peak_bytes != b->total.peak_bytes)
+		return a->total.peak_bytes > b->total.peak_bytes;
+	const int name = strcmp(a->name, b->name);
+	if (name)
+		return name < 0;
+	return strcmp(a->plugin, b->plugin) < 0;
 }
 
 void source_profiler_frame_begin(void)
@@ -782,6 +1368,15 @@ static void totals_set_clear(struct totals_set *set)
 	set->frames = 0;
 }
 
+/* A list of settings_plugin, freed (#6085) */
+static void settings_plugins_free(void *plugins_darray)
+{
+	DARRAY(struct settings_plugin) *plugins = plugins_darray;
+	for (size_t i = 0; i < plugins->num; i++)
+		bfree(plugins->array[i].plugin);
+	da_free(*plugins);
+}
+
 /* The run's data, under run_mutex */
 static void run_clear(void)
 {
@@ -796,6 +1391,26 @@ static void run_clear(void)
 		HASH_DEL(run_handles, handle);
 		bfree(handle);
 	}
+	struct call_list *lists[] = {&encoder_calls, &output_calls};
+	for (size_t l = 0; l < sizeof(lists) / sizeof(*lists); l++) {
+		struct call_list *list = lists[l];
+		for (size_t i = 0; i < list->run_rows.num; i++) {
+			bfree(list->run_rows.array[i].name);
+			bfree(list->run_rows.array[i].plugin);
+		}
+		da_free(list->run_rows);
+		struct run_call_handle *call, *ctmp;
+		HASH_ITER (hh, list->run_handles, call, ctmp) {
+			HASH_DEL(list->run_handles, call);
+			bfree(call);
+		}
+	}
+	settings_plugins_free(&settings_run);
+	for (size_t i = 0; i < run_settings_rows.num; i++) {
+		bfree(run_settings_rows.array[i].name);
+		bfree(run_settings_rows.array[i].plugin);
+	}
+	da_free(run_settings_rows);
 }
 
 /* The session totals and the run (the oracle's reset calls this too) */
@@ -803,12 +1418,14 @@ static void plugin_totals_clear(void)
 {
 	totals_set_clear(&session_totals);
 	pthread_mutex_lock(&run_mutex);
+	settings_plugins_free(&settings_session);
 	run_clear();
 	run_is_active = false;
 	run_with_gpu = false;
 	run_target = 0;
 	run_fps_num = run_fps_den = 0;
 	pthread_mutex_unlock(&run_mutex);
+	gpu_clear();
 }
 
 /* The run's plugin slot of a session slot, under run_mutex */
@@ -903,6 +1520,185 @@ static void run_source_add(size_t idx, const uint64_t times[2], bool late, bool 
 	}
 }
 
+static void call_item_add(struct call_list *list, uint64_t serial, const char *name, const char *plugin, bool flag,
+			  uint32_t ns, uint32_t calls, uint32_t max_ns)
+{
+	if (list->num == list->items.num)
+		da_push_back_new(list->items);
+	struct call_item *item = &list->items.array[list->num++];
+	item->serial = serial;
+	dstr_copy(&item->name, name ? name : "");
+	item->has_plugin = plugin != NULL;
+	dstr_copy(&item->plugin, plugin ? plugin : "");
+	item->flag = flag;
+	item->ns = ns;
+	item->calls = calls;
+	item->max_ns = max_ns;
+}
+
+static void encoder_list_add(void *param, const struct obs_encoder_profiler_info *info)
+{
+	call_item_add(param, info->serial, info->name, info->plugin, info->video, info->ns, info->calls, info->max_ns);
+}
+
+static void output_list_add(void *param, const struct obs_output_profiler_info *info)
+{
+	call_item_add(param, info->serial, info->name, info->plugin, info->encoded, info->ns, info->calls,
+		      info->max_ns);
+}
+
+/* The encoder and output lists of a collection, read before any lock and
+ * outside the graphics context: the walks take the lists' mutexes (#6046,
+ * #6057). */
+static void lists_read(void)
+{
+	encoder_calls.num = 0;
+	obs_encoder_profiler_enum(encoder_list_add, &encoder_calls);
+	output_calls.num = 0;
+	obs_output_profiler_enum(output_list_add, &output_calls);
+}
+
+static void call_state_free(struct call_state *state)
+{
+	bfree(state->name);
+	bfree(state->plugin);
+	bfree(state);
+}
+
+static void call_states_clear(struct call_list *list)
+{
+	struct call_state *state, *tmp;
+	HASH_ITER (hh, list->states, state, tmp) {
+		HASH_DEL(list->states, state);
+		call_state_free(state);
+	}
+}
+
+static void call_items_free(struct call_list *list)
+{
+	for (size_t i = 0; i < list->items.num; i++) {
+		dstr_free(&list->items.array[i].name);
+		dstr_free(&list->items.array[i].plugin);
+	}
+	da_free(list->items);
+	list->num = 0;
+}
+
+/* One collection's time of an object: the ns and the calls since the read
+ * before, and the slowest call since then */
+struct call_frame {
+	uint64_t ns;
+	uint64_t calls;
+	uint64_t max_ns;
+};
+
+static void plugin_totals_add_calls(struct totals_set *set, size_t slot, enum call_kind kind,
+				    const struct call_frame *f)
+{
+	if (slot >= set->slots.num)
+		return;
+	struct plugin_total *total = &set->slots.array[slot];
+	total->seen = true;
+	bool *has = kind == CALL_ENCODER ? &total->has_encode : &total->has_output;
+	uint64_t *ns = kind == CALL_ENCODER ? &total->encode_ns : &total->output_ns;
+	uint64_t *calls = kind == CALL_ENCODER ? &total->encode_calls : &total->output_calls;
+	uint64_t *max_ns = kind == CALL_ENCODER ? &total->encode_max_ns : &total->output_max_ns;
+	*has = true;
+	*ns += f->ns;
+	*calls += f->calls;
+	if (f->max_ns > *max_ns)
+		*max_ns = f->max_ns;
+}
+
+/* The run row of an object, created at its first call in the run, under
+ * run_mutex */
+static size_t run_call_slot(struct call_list *list, const struct call_state *state)
+{
+	struct run_call_handle *handle = NULL;
+	HASH_FIND(hh, list->run_handles, &state->serial, sizeof(uint64_t), handle);
+	if (handle)
+		return handle->idx;
+
+	struct run_call *row = da_push_back_new(list->run_rows);
+	row->name = bstrdup(state->name);
+	row->plugin = bstrdup(state->plugin ? state->plugin : "core");
+	row->flag = state->flag;
+	handle = bzalloc(sizeof(*handle));
+	handle->serial = state->serial;
+	handle->idx = list->run_rows.num - 1;
+	HASH_ADD(hh, list->run_handles, serial, sizeof(uint64_t), handle);
+	return handle->idx;
+}
+
+/* A destroyed object keeps its row, marked removed, under run_mutex */
+static void run_call_remove(struct call_list *list, uint64_t serial)
+{
+	struct run_call_handle *handle = NULL;
+	HASH_FIND(hh, list->run_handles, &serial, sizeof(uint64_t), handle);
+	if (!handle)
+		return;
+	if (handle->idx < list->run_rows.num)
+		list->run_rows.array[handle->idx].removed = true;
+	HASH_DEL(list->run_handles, handle);
+	bfree(handle);
+}
+
+/* Counts one list of one collection, under run_mutex: the differences to
+ * each object's last read (the totals wrap at 2^32; an object's first read
+ * is its start) go to its plugin's session totals and to the active run,
+ * when it had calls. An object that left the list was destroyed: its run
+ * row is marked removed, and its state goes. */
+static void collect_calls(struct call_list *list)
+{
+	for (size_t i = 0; i < list->num; i++) {
+		const struct call_item *item = &list->items.array[i];
+		struct call_state *state = NULL;
+		HASH_FIND(hh, list->states, &item->serial, sizeof(uint64_t), state);
+		if (!state) {
+			state = bzalloc(sizeof(*state));
+			state->serial = item->serial;
+			state->name = bstrdup(item->name.array ? item->name.array : "");
+			state->plugin = item->has_plugin ? bstrdup(item->plugin.array ? item->plugin.array : "") : NULL;
+			state->flag = item->flag;
+			state->plugin_slot = plugin_slot(state->plugin);
+			state->last_ns = item->ns;
+			state->last_calls = item->calls;
+			HASH_ADD(hh, list->states, serial, sizeof(uint64_t), state);
+		}
+		const struct call_frame f = {
+			.ns = (uint32_t)(item->ns - state->last_ns),
+			.calls = (uint32_t)(item->calls - state->last_calls),
+			.max_ns = item->max_ns,
+		};
+		state->last_ns = item->ns;
+		state->last_calls = item->calls;
+		state->seen = collected;
+		if (!f.calls)
+			continue;
+		plugin_totals_add_calls(&session_totals, state->plugin_slot, list->kind, &f);
+		if (run_is_active) {
+			plugin_totals_add_calls(&run_totals, run_plugin_slot(state->plugin_slot), list->kind, &f);
+			const size_t idx = run_call_slot(list, state);
+			if (idx < list->run_rows.num) {
+				struct run_call *row = &list->run_rows.array[idx];
+				row->ns += f.ns;
+				row->calls += f.calls;
+				if (f.max_ns > row->max_ns)
+					row->max_ns = f.max_ns;
+			}
+		}
+	}
+
+	struct call_state *state, *tmp;
+	HASH_ITER (hh, list->states, state, tmp) {
+		if (state->seen == collected)
+			continue;
+		run_call_remove(list, state->serial);
+		HASH_DEL(list->states, state);
+		call_state_free(state);
+	}
+}
+
 /* Highest render sum first, then by name */
 static bool plugin_total_before(const struct plugin_total *a, const struct plugin_total *b)
 {
@@ -936,26 +1732,109 @@ static void sorted_plugins(const struct totals_set *set, void *order_darray)
 	}
 }
 
+/* A set's slots with a list of settings_plugin merged in by plugin
+ * (#6085): a plugin with settings calls is seen, also without sources. The
+ * slots borrow the strings; free them with da_free(out->slots). */
+static void settings_merge(const struct totals_set *set, const void *plugins_darray, struct totals_set *out)
+{
+	const DARRAY(struct settings_plugin) *plugins = plugins_darray;
+	out->frames = set->frames;
+	da_copy(out->slots, set->slots);
+	for (size_t i = 0; i < plugins->num; i++) {
+		const struct settings_plugin *settings = &plugins->array[i];
+		struct plugin_total *total = NULL;
+		for (size_t j = 0; j < out->slots.num && !total; j++) {
+			if (strcmp(out->slots.array[j].plugin, settings->plugin) == 0)
+				total = &out->slots.array[j];
+		}
+		if (!total) {
+			total = da_push_back_new(out->slots);
+			total->plugin = settings->plugin;
+		}
+		total->seen = true;
+		total->update_ns = settings->update.ns;
+		total->update_calls = settings->update.calls;
+		total->update_max_ns = settings->update.max_ns;
+		total->properties_ns = settings->properties.ns;
+		total->properties_calls = settings->properties.calls;
+		total->properties_max_ns = settings->properties.max_ns;
+	}
+}
+
 /* Milliseconds with two decimals, rounded down */
 #define TOTALS_MS(ns) ((ns) / 10000) / 100, ((ns) / 10000) % 100
+
+/* The settings part of a totals line (#6085): calls and the slowest call,
+ * not per frame; each callback only when it had calls */
+static void settings_part(char *out, size_t size, const struct plugin_total *total)
+{
+	out[0] = 0;
+	char update[64] = "";
+	char properties[64] = "";
+	if (total->update_calls)
+		snprintf(update, sizeof(update), "update %" PRIu64 " call%s, max %" PRIu64 ".%02" PRIu64 " ms",
+			 total->update_calls, total->update_calls == 1 ? "" : "s", TOTALS_MS(total->update_max_ns));
+	if (total->properties_calls)
+		snprintf(properties, sizeof(properties),
+			 "properties %" PRIu64 " call%s, max %" PRIu64 ".%02" PRIu64 " ms", total->properties_calls,
+			 total->properties_calls == 1 ? "" : "s", TOTALS_MS(total->properties_max_ns));
+	if (update[0] || properties[0])
+		snprintf(out, size, ", settings: %s%s%s", update, update[0] && properties[0] ? "; " : "", properties);
+}
+
+/* Megabytes (1,000,000 bytes) with two decimals, rounded down */
+#define TOTALS_MB(bytes) ((bytes) / 10000) / 100, ((bytes) / 10000) % 100
+
+/* The GPU memory part of a totals line (#6087): the session peak, and the
+ * resources of the plugin's sources that are still alive. libobs' own
+ * (core) are freed later in shutdown and not reported. */
+static void gpu_memory_part(char *out, size_t size, const struct plugin_total *total)
+{
+	out[0] = 0;
+	if (!total->has_gpu_memory)
+		return;
+	const struct gpu_total *m = &total->gpu_memory;
+	char leaked[80] = "";
+	if (strcmp(total->plugin, "core") != 0 && m->resources)
+		snprintf(leaked, sizeof(leaked), ", %" PRIu64 " resource%s (%" PRIu64 ".%02" PRIu64 " MB) not freed",
+			 m->resources, m->resources == 1 ? "" : "s", TOTALS_MB(m->bytes));
+	snprintf(out, size, ", gpu memory: peak %" PRIu64 ".%02" PRIu64 " MB%s", TOTALS_MB(m->peak_bytes), leaked);
+}
+
+#undef TOTALS_MB
 
 /* The totals block, one blog() per line, then the totals are cleared. */
 static void plugin_totals_write(void)
 {
+	/* The settings calls (#6085), taken under run_mutex: they come from
+	 * any thread */
+	DARRAY(struct settings_plugin) settings = {0};
+	pthread_mutex_lock(&run_mutex);
+	settings.da = settings_session.da;
+	memset(&settings_session, 0, sizeof(settings_session));
+	pthread_mutex_unlock(&run_mutex);
+
 	const uint64_t frames = session_totals.frames;
 	if (!frames) {
+		settings_plugins_free(&settings);
 		totals_set_clear(&session_totals);
 		return;
 	}
 
+	struct totals_set merged = {0};
+	settings_merge(&session_totals, &settings, &merged);
+	/* The GPU memory (#6087): gpu_clear() frees it after this block */
+	pthread_mutex_lock(&gpu_mutex);
+	gpu_merge(&merged, false);
+	pthread_mutex_unlock(&gpu_mutex);
 	DARRAY(const struct plugin_total *) order = {0};
-	sorted_plugins(&session_totals, &order);
+	sorted_plugins(&merged, &order);
 
 	bool any_gpu = false;
 	for (size_t i = 0; i < order.num; i++)
 		any_gpu = any_gpu || order.array[i]->gpu_frames;
 
-	char line[960];
+	char line[1408];
 	snprintf(line, sizeof(line), "Source profiler: plugin totals over %" PRIu64 " profiled frame%s (CPU time%s)",
 		 frames, frames == 1 ? "" : "s", any_gpu ? ", GPU time where measured" : "");
 	blog(LOG_INFO, "%s", line);
@@ -994,14 +1873,36 @@ static void plugin_totals_write(void)
 				 ", audio filters: %" PRIu64 ".%02" PRIu64 " ms per frame (max %" PRIu64 ".%02" PRIu64
 				 " ms)",
 				 TOTALS_MS(total->audio_filter_ns / frames), TOTALS_MS(total->audio_filter_max_ns));
+		/* The encoder time (#6046), when an encoder had calls */
+		char encoders[96] = "";
+		if (total->has_encode && total->encode_calls)
+			snprintf(encoders, sizeof(encoders),
+				 ", encoders: %" PRIu64 ".%02" PRIu64 " ms per frame (max %" PRIu64 ".%02" PRIu64
+				 " ms)",
+				 TOTALS_MS(total->encode_ns / frames), TOTALS_MS(total->encode_max_ns));
+		/* The output time (#6057), when an output had calls */
+		char outputs[96] = "";
+		if (total->has_output && total->output_calls)
+			snprintf(outputs, sizeof(outputs),
+				 ", outputs: %" PRIu64 ".%02" PRIu64 " ms per frame (max %" PRIu64 ".%02" PRIu64 " ms)",
+				 TOTALS_MS(total->output_ns / frames), TOTALS_MS(total->output_max_ns));
+		/* The settings calls (#6085), when an object had one */
+		char settings_text[160];
+		settings_part(settings_text, sizeof(settings_text), total);
+		/* The GPU memory (#6087) */
+		char gpu_memory[128];
+		gpu_memory_part(gpu_memory, sizeof(gpu_memory), total);
 		snprintf(line, sizeof(line),
 			 "  %s: render %" PRIu64 ".%02" PRIu64 " ms per frame (max %" PRIu64 ".%02" PRIu64
-			 " ms)%s, tick %" PRIu64 ".%02" PRIu64 " ms per frame, %" PRIu64 " late frame%s%s%s%s",
+			 " ms)%s, tick %" PRIu64 ".%02" PRIu64 " ms per frame, %" PRIu64 " late frame%s%s%s%s%s%s%s%s",
 			 total->plugin, TOTALS_MS(render), TOTALS_MS(total->render_max), gpu, TOTALS_MS(tick),
-			 total->late_frames, total->late_frames == 1 ? "" : "s", queue, audio, filters);
+			 total->late_frames, total->late_frames == 1 ? "" : "s", queue, audio, filters, encoders,
+			 outputs, settings_text, gpu_memory);
 		blog(LOG_INFO, "%s", line);
 	}
 	da_free(order);
+	da_free(merged.slots);
+	settings_plugins_free(&settings);
 	totals_set_clear(&session_totals);
 }
 
@@ -1101,6 +2002,65 @@ static void json_cat_audio_filter(struct dstr *out, uint64_t ns, uint64_t frames
 	json_cat_u64(out, ",\"audio_filter_calls\":", calls);
 }
 
+/* The encoder fields (#6046): the time per profiled frame, the slowest call
+ * in ns, and the calls */
+static void json_cat_encode(struct dstr *out, uint64_t ns, uint64_t frames, uint64_t max_ns, uint64_t calls)
+{
+	json_cat_u64(out, ",\"encode_ns\":", frames ? ns / frames : 0);
+	json_cat_u64(out, ",\"encode_max_ns\":", max_ns);
+	json_cat_u64(out, ",\"encode_calls\":", calls);
+}
+
+/* The output fields (#6057): the time per profiled frame, the slowest call
+ * in ns, and the calls */
+static void json_cat_output(struct dstr *out, uint64_t ns, uint64_t frames, uint64_t max_ns, uint64_t calls)
+{
+	json_cat_u64(out, ",\"output_ns\":", frames ? ns / frames : 0);
+	json_cat_u64(out, ",\"output_max_ns\":", max_ns);
+	json_cat_u64(out, ",\"output_calls\":", calls);
+}
+
+/* One settings callback's fields (#6085): the time in ns over the run (not
+ * per frame: the calls are rare), the slowest call, and the calls */
+static void json_cat_settings(struct dstr *out, const char *prefix, uint64_t ns, uint64_t max_ns, uint64_t calls)
+{
+	char key[48];
+	snprintf(key, sizeof(key), ",\"%s_ns\":", prefix);
+	json_cat_u64(out, key, ns);
+	snprintf(key, sizeof(key), ",\"%s_max_ns\":", prefix);
+	json_cat_u64(out, key, max_ns);
+	snprintf(key, sizeof(key), ",\"%s_calls\":", prefix);
+	json_cat_u64(out, key, calls);
+}
+
+/* Highest time in both callbacks first, then by name, plugin and kind
+ * (#6085) */
+static bool run_settings_before(const struct run_settings *a, const struct run_settings *b)
+{
+	const uint64_t a_ns = a->update.ns + a->properties.ns;
+	const uint64_t b_ns = b->update.ns + b->properties.ns;
+	if (a_ns != b_ns)
+		return a_ns > b_ns;
+	const int name = strcmp(a->name, b->name);
+	if (name)
+		return name < 0;
+	const int plugin = strcmp(a->plugin, b->plugin);
+	if (plugin)
+		return plugin < 0;
+	return a->object < b->object;
+}
+
+/* Highest time first, then by name and plugin (#6046, #6057) */
+static bool run_call_before(const struct run_call *a, const struct run_call *b)
+{
+	if (a->ns != b->ns)
+		return a->ns > b->ns;
+	const int name = strcmp(a->name, b->name);
+	if (name)
+		return name < 0;
+	return strcmp(a->plugin, b->plugin) < 0;
+}
+
 static void json_cat_bool(struct dstr *out, const char *key, bool value)
 {
 	dstr_cat(out, key);
@@ -1156,6 +2116,8 @@ bool source_profiler_run_start(bool gpu, uint32_t seconds)
 	run_fps_num = video_fps_num;
 	run_fps_den = video_fps_den;
 	pthread_mutex_unlock(&run_mutex);
+	/* The GPU memory starts from the resources that are live (#6087) */
+	gpu_run_start();
 
 	run_gpu = gpu;
 	run_active = true;
@@ -1171,6 +2133,7 @@ void source_profiler_run_stop(void)
 	const uint64_t frames = run_totals.frames;
 	run_is_active = false;
 	pthread_mutex_unlock(&run_mutex);
+	gpu_run_end();
 	run_active = false;
 	update_next();
 	if (was_active)
@@ -1195,6 +2158,125 @@ char *source_profiler_run_status_json(void)
 	return json.array;
 }
 
+/* A list's rows (#6046, #6057), sorted, under run_mutex; nothing without
+ * a row */
+static void json_cat_calls(struct dstr *json, const struct call_list *list, uint64_t frames)
+{
+	if (!list->run_rows.num)
+		return;
+	const bool encoder = list->kind == CALL_ENCODER;
+	dstr_cat(json, encoder ? ",\"encoders\":[" : ",\"outputs\":[");
+	DARRAY(const struct run_call *) rows = {0};
+	for (size_t i = 0; i < list->run_rows.num; i++) {
+		const struct run_call *row = &list->run_rows.array[i];
+		size_t at = rows.num;
+		while (at > 0 && run_call_before(row, rows.array[at - 1]))
+			at--;
+		da_insert(rows, at, &row);
+	}
+	for (size_t i = 0; i < rows.num; i++) {
+		const struct run_call *row = rows.array[i];
+		if (i)
+			dstr_cat_ch(json, ',');
+		dstr_cat(json, "{\"name\":");
+		json_cat_string(json, row->name);
+		dstr_cat(json, ",\"plugin\":");
+		json_cat_string(json, row->plugin);
+		if (encoder) {
+			dstr_cat(json, row->flag ? ",\"type\":\"video\"" : ",\"type\":\"audio\"");
+			json_cat_encode(json, row->ns, frames, row->max_ns, row->calls);
+		} else {
+			dstr_cat(json, row->flag ? ",\"type\":\"encoded\"" : ",\"type\":\"raw\"");
+			json_cat_output(json, row->ns, frames, row->max_ns, row->calls);
+		}
+		json_cat_bool(json, ",\"removed\":", row->removed);
+		dstr_cat_ch(json, '}');
+	}
+	da_free(rows);
+	dstr_cat_ch(json, ']');
+}
+
+/* The objects with settings calls in the run (#6085), sorted, under
+ * run_mutex; nothing without one */
+static void json_cat_settings_rows(struct dstr *json)
+{
+	static const char *const kinds[] = {"source", "encoder", "output"};
+	if (!run_settings_rows.num)
+		return;
+	DARRAY(const struct run_settings *) rows = {0};
+	for (size_t i = 0; i < run_settings_rows.num; i++) {
+		const struct run_settings *row = &run_settings_rows.array[i];
+		size_t at = rows.num;
+		while (at > 0 && run_settings_before(row, rows.array[at - 1]))
+			at--;
+		da_insert(rows, at, &row);
+	}
+	dstr_cat(json, ",\"settings\":[");
+	for (size_t i = 0; i < rows.num; i++) {
+		const struct run_settings *row = rows.array[i];
+		if (i)
+			dstr_cat_ch(json, ',');
+		dstr_cat(json, "{\"name\":");
+		json_cat_string(json, row->name);
+		dstr_cat(json, ",\"plugin\":");
+		json_cat_string(json, row->plugin);
+		dstr_cat(json, ",\"type\":\"");
+		dstr_cat(json, kinds[row->object]);
+		dstr_cat_ch(json, '"');
+		json_cat_settings(json, "update", row->update.ns, row->update.max_ns, row->update.calls);
+		json_cat_settings(json, "properties", row->properties.ns, row->properties.max_ns,
+				  row->properties.calls);
+		dstr_cat_ch(json, '}');
+	}
+	da_free(rows);
+	dstr_cat_ch(json, ']');
+}
+
+/* A plugin's GPU memory fields (#6087) */
+static void json_cat_gpu_memory(struct dstr *json, const struct gpu_total *total)
+{
+	json_cat_u64(json, ",\"gpu_mem_bytes\":", total->bytes);
+	json_cat_u64(json, ",\"gpu_mem_peak_bytes\":", total->peak_bytes);
+	json_cat_u64(json, ",\"gpu_mem_resources\":", total->resources);
+	json_cat_u64(json, ",\"gpu_mem_creates\":", total->creates);
+	json_cat_u64(json, ",\"gpu_mem_destroys\":", total->destroys);
+}
+
+/* The sources with GPU memory in the run (#6087), sorted, under gpu_mutex;
+ * nothing without one */
+static void json_cat_gpu_rows(struct dstr *json)
+{
+	if (!gpu_run_rows.num)
+		return;
+	DARRAY(const struct gpu_run_row *) rows = {0};
+	for (size_t i = 0; i < gpu_run_rows.num; i++) {
+		const struct gpu_run_row *row = &gpu_run_rows.array[i];
+		size_t at = rows.num;
+		while (at > 0 && gpu_run_row_before(row, rows.array[at - 1]))
+			at--;
+		da_insert(rows, at, &row);
+	}
+	dstr_cat(json, ",\"gpu_memory\":[");
+	for (size_t i = 0; i < rows.num; i++) {
+		const struct gpu_run_row *row = rows.array[i];
+		if (i)
+			dstr_cat_ch(json, ',');
+		dstr_cat(json, "{\"name\":");
+		json_cat_string(json, row->name);
+		dstr_cat(json, ",\"plugin\":");
+		json_cat_string(json, row->plugin);
+		json_cat_u64(json, ",\"bytes\":", row->total.bytes);
+		json_cat_u64(json, ",\"peak_bytes\":", row->total.peak_bytes);
+		json_cat_u64(json, ",\"resources\":", row->total.resources);
+		json_cat_u64(json, ",\"creates\":", row->total.creates);
+		json_cat_u64(json, ",\"destroys\":", row->total.destroys);
+		json_cat_bool(json, ",\"removed\":", row->removed);
+		dstr_cat_ch(json, '}');
+	}
+	da_free(rows);
+	dstr_cat_ch(json, ']');
+}
+
 char *source_profiler_run_results_json(void)
 {
 	struct dstr json = {0};
@@ -1204,8 +2286,13 @@ char *source_profiler_run_results_json(void)
 	json_cat_u64(&json, ",\"frames\":", frames);
 	dstr_cat(&json, ",\"plugins\":[");
 
+	/* With the run's settings calls (#6085) and GPU memory (#6087) */
+	struct totals_set merged = {0};
+	settings_merge(&run_totals, &settings_run, &merged);
+	pthread_mutex_lock(&gpu_mutex);
+	gpu_merge(&merged, true);
 	DARRAY(const struct plugin_total *) plugins = {0};
-	sorted_plugins(&run_totals, &plugins);
+	sorted_plugins(&merged, &plugins);
 	for (size_t i = 0; i < plugins.num; i++) {
 		const struct plugin_total *total = plugins.array[i];
 		if (i)
@@ -1228,9 +2315,21 @@ char *source_profiler_run_results_json(void)
 		if (total->has_audio_filter)
 			json_cat_audio_filter(&json, total->audio_filter_ns, frames, total->audio_filter_max_ns,
 					      total->audio_filter_calls);
+		if (total->has_encode)
+			json_cat_encode(&json, total->encode_ns, frames, total->encode_max_ns, total->encode_calls);
+		if (total->has_output)
+			json_cat_output(&json, total->output_ns, frames, total->output_max_ns, total->output_calls);
+		if (total->update_calls)
+			json_cat_settings(&json, "update", total->update_ns, total->update_max_ns, total->update_calls);
+		if (total->properties_calls)
+			json_cat_settings(&json, "properties", total->properties_ns, total->properties_max_ns,
+					  total->properties_calls);
+		if (total->has_gpu_memory)
+			json_cat_gpu_memory(&json, &total->gpu_memory);
 		dstr_cat_ch(&json, '}');
 	}
 	da_free(plugins);
+	da_free(merged.slots);
 
 	dstr_cat(&json, "],\"sources\":[");
 	DARRAY(const struct run_source *) sources = {0};
@@ -1267,8 +2366,17 @@ char *source_profiler_run_results_json(void)
 		dstr_cat_ch(&json, '}');
 	}
 	da_free(sources);
+	dstr_cat_ch(&json, ']');
+
+	/* The encoders (#6046) and the outputs (#6057), each only when one had
+	 * calls in the run */
+	json_cat_calls(&json, &encoder_calls, frames);
+	json_cat_calls(&json, &output_calls, frames);
+	json_cat_settings_rows(&json);
+	json_cat_gpu_rows(&json);
+	pthread_mutex_unlock(&gpu_mutex);
 	pthread_mutex_unlock(&run_mutex);
-	dstr_cat(&json, "]}");
+	dstr_cat_ch(&json, '}');
 	return json.array;
 }
 
@@ -1399,6 +2507,8 @@ void source_profiler_frame_collect(void)
 		return;
 
 	profile_start(source_profiler_frame_collect_name);
+	/* Before any lock and outside the graphics context (#6046) */
+	lists_read();
 	bool gpu_disjoint = false;
 	bool gpu_ready = false;
 	uint64_t freq = 0;
@@ -1537,6 +2647,8 @@ void source_profiler_frame_collect(void)
 
 		smps = smps->hh.next;
 	}
+	collect_calls(&encoder_calls);
+	collect_calls(&output_calls);
 	plugin_totals_end_frame(&session_totals, collected_any);
 	if (run_is_active) {
 		plugin_totals_end_frame(&run_totals, collected_any);
@@ -1546,6 +2658,8 @@ void source_profiler_frame_collect(void)
 		}
 	}
 	pthread_mutex_unlock(&run_mutex);
+	if (run_finished)
+		gpu_run_end();
 
 	pthread_rwlock_unlock(&hm_rwlock);
 
@@ -1914,3 +3028,4 @@ profiler_result_t *source_profiler_get_result(obs_source_t *source)
 #undef FRAME_BUFFER_SIZE
 #undef LATE_WINDOW_SECONDS
 #undef NO_PASS
+#undef GPU_CORE_OWNER

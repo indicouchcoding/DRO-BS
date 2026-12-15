@@ -30,6 +30,10 @@ WARNING_SHADOWING_FIX_CLIENT = "96e724b2c948c8500a263320520f971f3f6565c2"
 # (C4458 `script` in browser-panel-client.cpp, `url` in browser-panel.cpp).
 WARNING_SHADOWING_FIX_PANEL = "463e16b468ba607dfea2cc8bfcc1a0204b441ed3"
 
+# DROBS: indicouchcoding/obs-browser drobs-main, obs_browser_set_frame_rate_cap
+# (low-spec mode caps browser sources at 30 fps).
+FRAME_RATE_CAP = "5b3088f9d358f8bce945ab31f6a0fa0a344523a9"
+
 
 def git(*args: str, cwd: Path = ROOT) -> subprocess.CompletedProcess:
     return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=False)
@@ -66,6 +70,23 @@ class BrowserSubmoduleTest(unittest.TestCase):
 
     def test_pointer_keeps_the_panel_renames(self) -> None:
         self._assert_pointer_at_least(WARNING_SHADOWING_FIX_PANEL, "the panel shadowing renames (#17)")
+
+    def test_pointer_keeps_the_frame_rate_cap(self) -> None:
+        self._assert_pointer_at_least(FRAME_RATE_CAP, "the frame-rate cap low-spec mode uses (DROBS)")
+
+    def test_frame_rate_cap_without_cef(self) -> None:
+        sub = ROOT / SUBMODULE
+        if not (sub / ".git").exists():
+            self.skipTest("browser submodule is not checked out")
+        compiler = shutil.which("c++")
+        if not compiler:
+            self.skipTest("C++ compiler is not available")
+        with tempfile.TemporaryDirectory(prefix="obs-browser-fps-") as output:
+            result = subprocess.run(
+                ["python3", str(sub / "tests/frame_rate_cap.py"), "--compiler", compiler, "--output-dir", output],
+                cwd=ROOT, capture_output=True, text=True, timeout=60,
+            )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_startup_handshake_without_cef(self) -> None:
         sub = ROOT / SUBMODULE

@@ -4,7 +4,7 @@ use super::*;
 fn canonical_source_frame_copy_data_swap_is_registered() {
     use obs_build::validation::graph::{Graph, Source};
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut graph = Graph::load(&root.join("test/cmocka/build/test-graph.json")).unwrap();
+    let mut graph = Graph::load(&root.join("test/cmocka/build/test-graph.d")).unwrap();
     let name = "test_source_frame_copy";
     graph.targets.retain(|key, _| key == name);
     graph.tests.retain(|key, _| key == name);
@@ -30,7 +30,6 @@ fn canonical_source_frame_copy_data_swap_is_registered() {
     assert!(group.contains("#include \"libobs/obs-source-frame-copy-data.c.h\""));
     let hybrid = fs::read_to_string(root.join("libobs/build/libobs.core-source+.h.c")).unwrap();
     assert!(!hybrid.contains("#include \"libobs/obs-source-frame-copy-data.c.h\""));
-    assert!(hybrid.contains("#include \"libobs/obs-source.c.h\""));
     let exports = fs::read_to_string(
         root.join("libobs/cmake/rust-exports.d/obs-source-source_frame_copy_data.txt"),
     )

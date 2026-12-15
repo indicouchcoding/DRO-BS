@@ -93,14 +93,18 @@ Rank what is left:
 4. The next unit in the port order (testing-policy.md, the trackers on #4).
 
 **Batch compatible candidates using the
-[shared defaults](../../../docs/rust-port/coordination.md#4-pull-requests).**
-Pick the highest-ranked issue first, then compatible candidates that also
-qualify. Claim each with its own `Claiming:` comment naming the others;
-keep its focused validation, RED then GREEN commits where required, and PR
-reference distinct. Preserve independent review and revert boundaries.
-Large issues and rank-1 breakage go alone. If an item becomes blocked or
-larger than expected, ship the ready work and release that claim with the
-reason. Never add unrelated work to fill a batch.
+[shared defaults](../../../docs/rust-port/coordination.md#4-pull-requests) and
+the [attested-draft + stack-of-5 strategy](../obs-worker/SKILL.md#7a-attested-draft--stack-of-5-strategy-default-for-compatible-work).**
+Pick the highest-ranked issue first, then compatible candidates that share the
+same area/crate/unity group. For each unit (one subagent/branch at a time in
+the warm checkout), claim the issue, validate RED -> GREEN, and publish an
+attested draft PR with `./push --draft`. Once 5 similar attested draft PRs are
+ready, combine them into one stacked batch PR, attest and push via `./push`,
+chaperone and fix it through the merge queue until merged, and close the 5
+superseded draft PRs with links to the merged stack PR. Preserve independent
+review and revert boundaries. Large issues and rank-1 breakage go alone. If an
+item becomes blocked or larger than expected, ship the ready work and release
+that claim with the reason. Never add unrelated work to fill a batch.
 
 Close a tracker whose children are all closed while you are there.
 
@@ -146,10 +150,9 @@ A claim past its window (48 h, 8 h on `critical`, 7 days with
 
 ## 5. Security
 
-Apply the two tiers in [SECURITY.md](../../../SECURITY.md) exactly as
-obs-worker §2 says. A bug that a remote party can reach goes to a private
-advisory, never a public issue, PR or branch, including the follow-up issues
-you file during the loop.
+Apply [SECURITY.md](../../../SECURITY.md#two-tiers) as obs-worker §2 says.
+Only an anonymous remote exploit goes to a private advisory; everything
+else, memory bugs included, is a normal public issue and PR.
 
 ## 6. Report
 

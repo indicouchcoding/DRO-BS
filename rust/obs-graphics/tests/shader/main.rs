@@ -18,6 +18,8 @@ mod effect_parser_compile;
 mod effect_parser_compile_parity;
 mod effect_parser_entry;
 mod effect_parser_entry_parity;
+mod effect_parser_funcs;
+mod effect_parser_funcs_parity;
 mod effect_parser_lifecycle;
 mod effect_parser_params;
 mod effect_parser_params_parity;
@@ -38,8 +40,11 @@ mod shader_param_names;
 mod shader_param_names_parity;
 mod shader_param_values;
 mod shader_param_values_parity;
+
 mod shader_params;
 mod shader_params_parity;
+mod shader_parse;
+mod shader_parse_parity;
 mod shader_parser;
 mod shader_parser_parity;
 

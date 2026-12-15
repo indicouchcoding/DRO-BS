@@ -8,6 +8,8 @@
  * source of the late_source_stub module, whose video_render busy-waits for
  * 45 ms. The case starts and shuts libobs down itself, so it can check the
  * lines that obs_shutdown() writes. The log handler keeps the info lines.
+ * The stub's GPU source (#6087) keeps a texture until it is destroyed, so
+ * the stub's line has a GPU memory peak and nothing not freed.
  *
  * Core video needs a graphics module, and libobs needs an X display on Linux,
  * so the case skips without one (run under xvfb-run).
@@ -101,8 +103,13 @@ static void ticker_tick(void *data, float seconds)
 	os_event_signal(tick_event);
 }
 
+/* Waits for `frames` ticks that come after the call. tick_event is an auto
+ * event that every tick signals, so a tick nobody waited for (one between
+ * cases, say) leaves it set; clear that first, or the first wait returns at
+ * once without a frame having passed (#6043, #6047). */
 static void wait_frames(int frames)
 {
+	os_event_reset(tick_event);
 	for (int i = 0; i < frames; i++) {
 		if (os_event_timedwait(tick_event, TIMEOUT_MS) != 0) {
 			fprintf(stderr, "no video tick within %d ms\n", TIMEOUT_MS);
@@ -177,12 +184,15 @@ static void shutdown_writes_the_plugin_totals(void **state)
 
 	obs_source_t *ticker = obs_source_create(TICKER_ID, "totals ticker", NULL, NULL);
 	obs_source_t *slow = obs_source_create("late_stub_slow", "totals slow item", NULL, NULL);
+	obs_source_t *gpu = obs_source_create("late_stub_gpu", "totals gpu item", NULL, NULL);
 	obs_scene_t *scene = obs_scene_create("totals scene");
 	assert_non_null(ticker);
 	assert_non_null(slow);
+	assert_non_null(gpu);
 	assert_non_null(scene);
 	obs_scene_add(scene, ticker);
 	obs_scene_add(scene, slow);
+	obs_scene_add(scene, gpu);
 	obs_set_output_source(0, obs_scene_get_source(scene));
 
 	source_profiler_enable(true);
@@ -192,6 +202,7 @@ static void shutdown_writes_the_plugin_totals(void **state)
 	obs_set_output_source(0, NULL);
 	obs_scene_release(scene);
 	obs_wait_for_destroy_queue();
+	obs_source_release(gpu);
 	obs_source_release(slow);
 	obs_source_release(ticker);
 	obs_wait_for_destroy_queue();
@@ -225,6 +236,14 @@ static void shutdown_writes_the_plugin_totals(void **state)
 	 * frame (#6008). */
 	assert_true(number_after(core, "render ") * 4.0 < number_after(stub, "render "));
 	assert_true(late_frames(core) < stub_late);
+
+	/* GPU memory (#6087): the GPU source's 64 x 64 RGBA texture and more,
+	 * all freed when it was destroyed; core never reports not freed. */
+	const char *stub_end = strchr(stub, '\n');
+	const char *gpu_part = strstr(stub, ", gpu memory: peak ");
+	assert_true(gpu_part && gpu_part < stub_end);
+	assert_true(number_after(gpu_part, ", gpu memory: peak ") >= 0.01);
+	assert_null(strstr(got, "not freed"));
 }
 
 int main(void)

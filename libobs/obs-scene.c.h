@@ -47,19 +47,6 @@ typedef DARRAY(struct obs_scene_item *) obs_scene_item_ptr_array_t;
  * mutexes, but not after.
  */
 
-static const char *obs_scene_signals[] = {
-	"void item_add(ptr scene, ptr item)",
-	"void item_remove(ptr scene, ptr item)",
-	"void reorder(ptr scene)",
-	"void refresh(ptr scene)",
-	"void item_visible(ptr scene, ptr item, bool visible)",
-	"void item_select(ptr scene, ptr item)",
-	"void item_deselect(ptr scene, ptr item)",
-	"void item_transform(ptr scene, ptr item)",
-	"void item_locked(ptr scene, ptr item, bool locked)",
-	NULL,
-};
-
 static inline void signal_item_remove(struct obs_scene *parent, struct obs_scene_item *item)
 {
 	struct calldata params;
@@ -71,17 +58,10 @@ static inline void signal_item_remove(struct obs_scene *parent, struct obs_scene
 	signal_parent(parent, "item_remove", &params);
 }
 
-static const char *scene_getname(void *unused)
-{
-	UNUSED_PARAMETER(unused);
-	return "Scene";
-}
-
-static const char *group_getname(void *unused)
-{
-	UNUSED_PARAMETER(unused);
-	return "Group";
-}
+/* The get_name and create callbacks, in obs-scene-type-create.c.h (#6291). */
+const char *scene_getname(void *unused);
+const char *group_getname(void *unused);
+void *scene_create(obs_data_t *settings, struct obs_source *source);
 
 static inline uint32_t scene_load_cx(const struct obs_scene *scene)
 {
@@ -97,39 +77,6 @@ static inline void scene_store_size(struct obs_scene *scene, uint32_t cx, uint32
 {
 	os_atomic_store_long(&scene->cx, (long)cx);
 	os_atomic_store_long(&scene->cy, (long)cy);
-}
-
-static void *scene_create(obs_data_t *settings, struct obs_source *source)
-{
-	struct obs_scene *scene = bzalloc(sizeof(struct obs_scene));
-	scene->source = source;
-
-	if (strcmp(source->info.id, group_info.id) == 0) {
-		scene->is_group = true;
-		os_atomic_store_bool(&scene->custom_size, true);
-	}
-
-	signal_handler_add_array(obs_source_get_signal_handler(source), obs_scene_signals);
-
-	if (pthread_mutex_init_recursive(&scene->audio_mutex) != 0) {
-		blog(LOG_ERROR, "scene_create: Couldn't initialize audio "
-				"mutex");
-		goto fail;
-	}
-	if (pthread_mutex_init_recursive(&scene->video_mutex) != 0) {
-		blog(LOG_ERROR, "scene_create: Couldn't initialize video "
-				"mutex");
-		goto fail;
-	}
-
-	scene->absolute_coordinates = obs_data_get_bool(obs->data.private_data, "AbsoluteCoordinates");
-
-	UNUSED_PARAMETER(settings);
-	return scene;
-
-fail:
-	bfree(scene);
-	return NULL;
 }
 
 #define audio_lock(scene) pthread_mutex_lock(&scene->audio_mutex)
@@ -240,56 +187,6 @@ static inline bool scene_transition_active(obs_source_t *transition)
 			      os_atomic_load_bool(&transition->transitioning_video));
 }
 
-static void scene_enum_sources(void *data, obs_source_enum_proc_t enum_callback, void *param, bool active)
-{
-	struct obs_scene *scene = data;
-	struct obs_scene_item *item;
-	struct obs_scene_item *next;
-
-	full_lock(scene);
-	item = scene->first_item;
-
-	while (item) {
-		next = item->next;
-
-		obs_sceneitem_addref(item);
-		if (active) {
-			/* A running item transition is an active child of the
-			 * scene (obs_sceneitem_do_transition), whatever the
-			 * item's visibility: hiding a group starts the hide
-			 * transitions of children that stay visible. */
-			if (scene_transition_active(item->show_transition))
-				enum_callback(scene->source, item->show_transition, param);
-			else if (scene_transition_active(item->hide_transition))
-				enum_callback(scene->source, item->hide_transition, param);
-			if (os_atomic_load_long(&item->active_refs) > 0)
-				enum_callback(scene->source, item->source, param);
-		} else {
-			if (item->show_transition)
-				enum_callback(scene->source, item->show_transition, param);
-			if (item->hide_transition)
-				enum_callback(scene->source, item->hide_transition, param);
-			enum_callback(scene->source, item->source, param);
-		}
-
-		obs_sceneitem_release(item);
-
-		item = next;
-	}
-
-	full_unlock(scene);
-}
-
-static void scene_enum_active_sources(void *data, obs_source_enum_proc_t enum_callback, void *param)
-{
-	scene_enum_sources(data, enum_callback, param, true);
-}
-
-static void scene_enum_all_sources(void *data, obs_source_enum_proc_t enum_callback, void *param)
-{
-	scene_enum_sources(data, enum_callback, param, false);
-}
-
 static inline void detach_sceneitem(struct obs_scene_item *item)
 {
 	if (item->prev)
@@ -321,8 +218,9 @@ static inline void attach_sceneitem(struct obs_scene *parent, struct obs_scene_i
 	}
 }
 
-static uint32_t scene_getwidth(void *data);
-static uint32_t scene_getheight(void *data);
+/* The get_width and get_height callbacks, in obs-scene-size.c.h (#6289). */
+uint32_t scene_getwidth(void *data);
+uint32_t scene_getheight(void *data);
 static uint32_t canvas_getwidth(obs_weak_canvas_t *weak);
 static uint32_t canvas_getheight(obs_weak_canvas_t *weak);
 
@@ -426,180 +324,6 @@ static inline void item_relative_scale(struct vec2 *dst, const struct vec2 *v, c
 	float x, y;
 	get_scene_dimensions(item, &x, &y);
 	obs_scene_item_relative_scale(dst, v, y, item->scale_ref.y);
-}
-
-static void calculate_bounds_data(struct obs_scene_item *item, struct vec2 *origin, struct vec2 *scale, uint32_t *cx,
-				  uint32_t *cy)
-{
-	struct vec2 bounds;
-	if (item->absolute_coordinates)
-		vec2_copy(&bounds, &item->bounds);
-	else
-		size_to_absolute(&bounds, &item->bounds, item);
-
-	obs_bounds_place(item->bounds_type, &bounds, origin, scale, cx, cy, item->bounds_align, item->crop_to_bounds,
-			 &item->bounds_crop);
-}
-
-static inline uint32_t calc_cx(const struct obs_scene_item *item, uint32_t width)
-{
-	return obs_scene_cropped_size(width, item->crop.left, item->crop.right, item->bounds_crop.left,
-				      item->bounds_crop.right);
-}
-
-static inline uint32_t calc_cy(const struct obs_scene_item *item, uint32_t height)
-{
-	return obs_scene_cropped_size(height, item->crop.top, item->crop.bottom, item->bounds_crop.top,
-				      item->bounds_crop.bottom);
-}
-
-#ifdef DEBUG_TRANSFORM
-static inline void log_matrix(const struct matrix4 *mat, const char *name)
-{
-	blog(LOG_DEBUG,
-	     "Matrix \"%s\":\n"
-	     "┏ %9.4f %9.4f %9.4f %9.4f ┓\n"
-	     "┃ %9.4f %9.4f %9.4f %9.4f ┃\n"
-	     "┃ %9.4f %9.4f %9.4f %9.4f ┃\n"
-	     "┗ %9.4f %9.4f %9.4f %9.4f ┛",
-	     name, mat->x.x, mat->x.y, mat->x.z, mat->x.w, mat->y.x, mat->y.y, mat->y.z, mat->y.w, mat->z.x, mat->z.y,
-	     mat->z.z, mat->z.w, mat->t.x, mat->t.y, mat->t.z, mat->t.w);
-}
-#endif
-
-/* Needs the parent's video lock: the graphics thread reads the results.
- * The composition is obs-scene-item-transform.c.h, in steps; each
- * get_scene_dimensions() read and each float-to-integer cast stays here,
- * between them. */
-static void compute_item_transform(struct obs_scene_item *item, uint32_t width, uint32_t height, bool update_tex)
-{
-	struct obs_scene_item_transform_size size;
-	uint32_t cx;
-	uint32_t cy;
-	struct vec2 base_origin;
-	struct vec2 origin;
-	struct vec2 scale;
-	struct vec2 position;
-
-	/* Reset bounds crop, adjust crop on nested scenes (if any) */
-	size = obs_scene_item_transform_prepare(&item->crop, &item->bounds_crop, &item->last_width, &item->last_height,
-						width, height, update_tex && item->is_scene);
-	cx = size.cx;
-	cy = size.cy;
-
-	width = cx;
-	height = cy;
-
-	vec2_zero(&base_origin);
-	vec2_zero(&origin);
-
-	if (!item->absolute_coordinates) {
-		item_canvas_scale(&scale, item);
-		pos_to_absolute(&position, &item->pos, item);
-	} else {
-		scale = item->scale;
-		position = item->pos;
-	}
-
-	/* ----------------------- */
-
-	if (obs_scene_item_transform_bounded((int)item->bounds_type)) {
-		calculate_bounds_data(item, &origin, &scale, &cx, &cy);
-	} else {
-		/* Keep the scaled size signed: a flipped item's product is
-		 * negative, and converting a negative float straight to uint32_t
-		 * is undefined in C (x86-64 wraps it, arm64 saturates it to 0,
-		 * which placed the item half or all of its size away there;
-		 * #2637). Truncating through int32_t is defined for the sizes a
-		 * scene item has and gives x86-64's placement on every
-		 * architecture. */
-		cx = (uint32_t)(int32_t)((float)cx * scale.x);
-		cy = (uint32_t)(int32_t)((float)cy * scale.y);
-	}
-
-	add_alignment(&origin, item->align, (int)cx, (int)cy);
-
-	obs_scene_item_transform_matrix(&item->draw_transform, &scale, &origin, item->rot, &position);
-
-#ifdef DEBUG_TRANSFORM
-	blog(LOG_DEBUG, "Transform updated for \"%s\":", obs_source_get_name(item->source));
-	log_matrix(&item->draw_transform, "draw_transform");
-#endif
-
-	item->output_scale = scale;
-
-	/* ----------------------- */
-
-	if (obs_scene_item_transform_bounded((int)item->bounds_type)) {
-		if (!item->absolute_coordinates)
-			size_to_absolute(&scale, &item->bounds, item);
-		else
-			vec2_copy(&scale, &item->bounds);
-	} else {
-		obs_scene_item_transform_box_scale(&scale, width, height);
-	}
-
-	item->box_scale = scale;
-
-	add_alignment(&base_origin, item->align, (int)scale.x, (int)scale.y);
-
-	obs_scene_item_transform_matrix(&item->box_transform, &scale, &base_origin, item->rot, &position);
-
-#ifdef DEBUG_TRANSFORM
-	log_matrix(&item->draw_transform, "box_transform");
-#endif
-}
-
-/* Setters call this on their own thread while the graphics thread renders,
- * so the transform is computed under the parent's video lock (recursive: the
- * render path already holds it). The source size is read before locking, as
- * get_width can reach plugin code, and item_transform is sent after
- * unlocking, as its handlers can enter graphics, which the render thread
- * holds while it takes the video lock (#2115). */
-static void update_item_transform(struct obs_scene_item *item, bool update_tex)
-{
-	struct calldata params;
-	uint8_t stack[128];
-
-	if (os_atomic_load_long(&item->defer_update) > 0)
-		return;
-
-	uint32_t width = obs_source_get_width(item->source);
-	uint32_t height = obs_source_get_height(item->source);
-
-	obs_scene_t *scene = item->parent;
-	if (scene)
-		video_lock(scene);
-	compute_item_transform(item, width, height, update_tex);
-	if (scene)
-		video_unlock(scene);
-
-	calldata_init_fixed(&params, stack, sizeof(stack));
-	calldata_set_ptr(&params, "item", item);
-	signal_parent(item->parent, "item_transform", &params);
-
-	if (!update_tex)
-		return;
-
-	os_atomic_set_bool(&item->update_transform, false);
-}
-
-/* Whether the item's transform is computed again on this walk
- * (obs_scene_transform_update_item()). The source size is read only when the
- * update_transform flag is clear, as the original || stopped at the flag. */
-static inline bool item_needs_transform_update(struct obs_scene_item *item, bool scene_size_changed)
-{
-	bool update_transform = os_atomic_load_bool(&item->update_transform);
-	uint32_t width = 0;
-	uint32_t height = 0;
-
-	if (!update_transform) {
-		width = obs_source_get_width(item->source);
-		height = obs_source_get_height(item->source);
-	}
-
-	return obs_scene_transform_update_item(update_transform, item->last_width, item->last_height, width, height,
-					       scene_size_changed);
 }
 
 /* obs-scene-render-plan.h mirrors these values, so it needs no core header. */
@@ -754,11 +478,12 @@ static void render_item_texture(struct obs_scene_item *item, enum gs_color_space
 
 	gs_blend_state_push();
 
-	gs_blend_function_separate(obs_blend_mode_params[item->blend_type].src_color,
-				   obs_blend_mode_params[item->blend_type].dst_color,
-				   obs_blend_mode_params[item->blend_type].src_alpha,
-				   obs_blend_mode_params[item->blend_type].dst_alpha);
-	gs_blend_op(obs_blend_mode_params[item->blend_type].op);
+	/* The row: obs_scene_render_blend_row(), Normal for a mode outside the
+	 * table (#6770). */
+	const struct obs_blend_mode_param *blend =
+		&obs_blend_mode_params[obs_scene_render_blend_row((int)item->blend_type)];
+	gs_blend_function_separate(blend->src_color, blend->dst_color, blend->src_alpha, blend->dst_alpha);
+	gs_blend_op(blend->op);
 
 	while (gs_effect_loop(effect, tech_name))
 		obs_source_draw(tex, 0, 0, 0, 0, 0);
@@ -982,14 +707,6 @@ static void update_transforms_and_prune_sources(obs_scene_t *scene, obs_scene_it
 
 	if (rebuild_group && group_sceneitem)
 		resize_group(group_sceneitem, scene_size_changed);
-}
-
-static inline bool scene_size_changed(obs_scene_t *scene)
-{
-	uint32_t width = scene_getwidth(scene);
-	uint32_t height = scene_getheight(scene);
-
-	return obs_scene_transform_update_scene_size(&scene->last_width, &scene->last_height, width, height);
 }
 
 static void scene_video_render(void *data, gs_effect_t *effect)
@@ -1357,30 +1074,6 @@ static uint32_t canvas_getheight(obs_weak_canvas_t *weak)
 	return height;
 }
 
-static uint32_t scene_getwidth(void *data)
-{
-	obs_scene_t *scene = data;
-	if (os_atomic_load_bool(&scene->custom_size))
-		return scene_load_cx(scene);
-	if (scene->source->canvas)
-		return canvas_getwidth(scene->source->canvas);
-	if (obs->data.main_canvas->mix)
-		return obs->data.main_canvas->mix->ovi.base_width;
-	return 0;
-}
-
-static uint32_t scene_getheight(void *data)
-{
-	obs_scene_t *scene = data;
-	if (os_atomic_load_bool(&scene->custom_size))
-		return scene_load_cy(scene);
-	if (scene->source->canvas)
-		return canvas_getheight(scene->source->canvas);
-	if (obs->data.main_canvas->mix)
-		return obs->data.main_canvas->mix->ovi.base_height;
-	return 0;
-}
-
 /* apply_scene_item_audio_actions(), apply_scene_item_volume() and
  * process_all_audio_actions() are in obs-scene-item-audio-actions.c. */
 
@@ -1529,6 +1222,10 @@ static bool scene_audio_render(void *data, uint64_t *ts_out, struct obs_source_a
 	return true;
 }
 
+/* The enum_active_sources and enum_all_sources callbacks, in
+ * obs-scene-enum-sources.c.h (#6071). */
+void scene_enum_active_sources(void *data, obs_source_enum_proc_t enum_callback, void *param);
+void scene_enum_all_sources(void *data, obs_source_enum_proc_t enum_callback, void *param);
 enum gs_color_space scene_video_get_color_space(void *data, size_t count, const enum gs_color_space *preferred_spaces);
 
 const struct obs_source_info scene_info = {
@@ -1581,56 +1278,6 @@ static inline obs_scene_t *create_private_id(obs_canvas_t *canvas, const char *i
 {
 	struct obs_source *source = obs_source_create_private_with_canvas(canvas, id, name, NULL);
 	return source->context.data;
-}
-
-static obs_source_t *get_child_at_idx(obs_scene_t *scene, size_t idx)
-{
-	struct obs_scene_item *item = scene->first_item;
-
-	while (item && idx--)
-		item = item->next;
-	return item ? item->source : NULL;
-}
-
-static inline obs_source_t *dup_child(obs_scene_item_ptr_array_t *old_items, obs_source_t *const *copies, size_t idx,
-				      obs_scene_t *new_scene, bool private)
-{
-	obs_source_t *source;
-
-	source = old_items->array[idx]->source;
-
-	/* if the old item is referenced more than once in the old scene,
-	 * make sure they're referenced similarly in the new scene to reduce
-	 * load times */
-	for (size_t i = 0; i < idx; i++) {
-		struct obs_scene_item *item = old_items->array[i];
-		int reuse = obs_scene_duplicate_reuse(item->source, source, copies[i] != NULL);
-		if (reuse == OBS_SCENE_DUPLICATE_REUSE_AT_INDEX) {
-			source = get_child_at_idx(new_scene, i);
-			return obs_source_get_ref(source);
-		} else if (reuse == OBS_SCENE_DUPLICATE_REUSE_COPY) {
-			return obs_source_get_ref(copies[i]);
-		}
-	}
-
-	return obs_source_duplicate(
-		source, obs_scene_duplicate_keeps_name(private) ? obs_source_get_name(source) : NULL, private);
-}
-
-/* A group is copied with the duplicate type asked for, so that a private copy
- * of a scene (Studio Mode with "Duplicate Sources") also gets private copies of
- * the sources inside its groups. The copy is named after the group: a public
- * copy then gets a unique name ("G 2"), not "__unnamedNNNN"
- * (obsproject/obs-studio#14145). */
-static inline obs_source_t *dup_group(obs_source_t *group, enum obs_scene_duplicate_type type)
-{
-	obs_scene_t *new_group = obs_scene_duplicate(obs_group_from_source(group), obs_source_get_name(group), type);
-	return obs_scene_get_source(new_group);
-}
-
-static inline obs_source_t *new_ref(obs_source_t *source)
-{
-	return obs_source_get_ref(source);
 }
 
 static inline void duplicate_item_data(struct obs_scene_item *dst, struct obs_scene_item *src,
@@ -1708,167 +1355,10 @@ static inline void duplicate_item_data(struct obs_scene_item *dst, struct obs_sc
 	obs_data_apply(dst->private_settings, src->private_settings);
 }
 
-obs_scene_t *obs_scene_duplicate(obs_scene_t *scene, const char *name, enum obs_scene_duplicate_type type)
-{
-	bool make_unique = obs_scene_duplicate_unique((int)type);
-	bool make_private = obs_scene_duplicate_private((int)type);
-	obs_scene_item_ptr_array_t items;
-	/* the new source of each old item, NULL where none was added; each one
-	 * is held until the end, as a handler of the new scene's signals can
-	 * remove its item before a later item reuses it */
-	DARRAY(obs_source_t *) copies;
-	struct obs_scene *new_scene;
-	struct obs_scene_item *item;
-	struct obs_source *source;
-
-	da_init(items);
-	da_init(copies);
-
-	if (!obs_ptr_valid(scene, "obs_scene_duplicate"))
-		return NULL;
-
-	/* --------------------------------- */
-
-	full_lock(scene);
-
-	item = scene->first_item;
-	while (item) {
-		da_push_back(items, &item);
-		obs_sceneitem_addref(item);
-		item = item->next;
-	}
-
-	full_unlock(scene);
-
-	/* --------------------------------- */
-
-	obs_canvas_t *canvas = obs_weak_canvas_get_canvas(scene->source->canvas);
-	new_scene = make_private ? create_private_id(canvas, scene->source->info.id, name)
-				 : create_id(canvas, scene->source->info.id, name);
-	obs_canvas_release(canvas);
-
-	new_scene->is_group = scene->is_group;
-	scene_store_size(new_scene, scene_load_cx(scene), scene_load_cy(scene));
-	os_atomic_store_bool(&new_scene->custom_size, os_atomic_load_bool(&scene->custom_size));
-	new_scene->absolute_coordinates = scene->absolute_coordinates;
-	new_scene->last_width = scene->last_width;
-	new_scene->last_height = scene->last_height;
-
-	obs_source_copy_filters(new_scene->source, scene->source);
-
-	obs_data_apply(new_scene->source->private_settings, scene->source->private_settings);
-
-	/* A group's sub-items are copied only for a private copy (Studio Mode
-	 * with "Duplicate Sources"), which must not share sources with the
-	 * scene being edited. A public copy of a group keeps its sources. */
-	make_unique = obs_scene_duplicate_keeps_unique(make_unique, scene->is_group, (int)type);
-
-	for (size_t i = 0; i < items.num; i++) {
-		obs_source_t *copy = NULL;
-
-		item = items.array[i];
-		int route = obs_scene_duplicate_item_route(item->is_group, make_unique);
-		if (route == OBS_SCENE_DUPLICATE_ITEM_GROUP)
-			source = dup_group(item->source, type);
-		else if (route == OBS_SCENE_DUPLICATE_ITEM_CHILD)
-			source = dup_child(&items, copies.array, i, new_scene, make_private);
-		else
-			source = new_ref(item->source);
-
-		if (source) {
-			struct obs_scene_item *new_item = obs_scene_add(new_scene, source);
-
-			if (!new_item) {
-				obs_source_release(source);
-				da_push_back(copies, &copy);
-				continue;
-			}
-
-			duplicate_item_data(new_item, item, false, false);
-
-			copy = obs_source_get_ref(source);
-			obs_source_release(source);
-		}
-
-		da_push_back(copies, &copy);
-	}
-
-	for (size_t i = 0; i < items.num; i++)
-		obs_sceneitem_release(items.array[i]);
-
-	if (obs_scene_duplicate_resizes(new_scene->is_group))
-		resize_scene(new_scene);
-
-	for (size_t i = 0; i < copies.num; i++)
-		obs_source_release(copies.array[i]);
-
-	da_free(copies);
-	da_free(items);
-	return new_scene;
-}
-
 static inline void obs_scene_addref(obs_scene_t *scene)
 {
 	if (scene)
 		obs_source_addref(scene->source);
-}
-
-/* Must be called with the scene locked. Only compares pointers and follows the
- * links of items that are in the scene, which the scene lock protects. An item
- * that left the scene may be changed by whoever holds its new scene's lock, so
- * its fields must not be read here. */
-static bool scene_has_item(const struct obs_scene *scene, const struct obs_scene_item *item)
-{
-	for (const struct obs_scene_item *cur = scene->first_item; cur; cur = cur->next) {
-		if (cur == item)
-			return true;
-	}
-	return false;
-}
-
-void obs_scene_enum_items(obs_scene_t *scene, bool (*callback)(obs_scene_t *, obs_sceneitem_t *, void *), void *param)
-{
-	struct obs_scene_item *item;
-	obs_scene_item_ptr_array_t items;
-
-	if (!scene || !callback)
-		return;
-
-	da_init(items);
-
-	full_lock(scene);
-
-	/* The callback may remove items other than the current one, or move them
-	 * to another scene (a group), so walk a snapshot that holds a reference
-	 * to every item and skip the ones that are no longer in this scene.
-	 * Membership is decided by the scene's own item list, which the scene
-	 * lock we hold protects; the fields of an item that has left the scene
-	 * are not read. An item being removed stays in the list until it is
-	 * detached, but it is already marked removed (also while its removal
-	 * signals run), and its removal needs this scene's lock. */
-	item = scene->first_item;
-	while (item) {
-		obs_sceneitem_addref(item);
-		da_push_back(items, &item);
-		item = item->next;
-	}
-
-	for (size_t i = 0; i < items.num; i++) {
-		item = items.array[i];
-
-		if (!scene_has_item(scene, item) || item->removed)
-			continue;
-
-		if (!callback(scene, item, param))
-			break;
-	}
-
-	for (size_t i = 0; i < items.num; i++)
-		obs_sceneitem_release(items.array[i]);
-
-	da_free(items);
-
-	full_unlock(scene);
 }
 
 static void init_hotkeys(obs_scene_t *scene, obs_sceneitem_t *item, const char *name)
@@ -2023,55 +1513,6 @@ release_source_and_fail:
 	return NULL;
 }
 
-obs_sceneitem_t *obs_scene_add(obs_scene_t *scene, obs_source_t *source)
-{
-	obs_sceneitem_t *item = obs_scene_add_internal(scene, source, NULL, 0);
-	struct calldata params;
-	uint8_t stack[128];
-
-	if (!item)
-		return NULL;
-
-	calldata_init_fixed(&params, stack, sizeof(stack));
-	calldata_set_ptr(&params, "scene", scene);
-	calldata_set_ptr(&params, "item", item);
-	signal_handler_signal(scene->source->context.signals, "item_add", &params);
-	return item;
-}
-
-static void obs_sceneitem_destroy(obs_sceneitem_t *item)
-{
-	if (item) {
-		if (item->item_render) {
-			obs_enter_graphics();
-			gs_texrender_destroy(item->item_render);
-			obs_leave_graphics();
-		}
-		obs_data_release(item->private_settings);
-		obs_hotkey_pair_unregister(item->toggle_visibility);
-		pthread_mutex_destroy(&item->actions_mutex);
-		signal_handler_disconnect(obs_source_get_signal_handler(item->source), "rename",
-					  obs_sceneitem_hotkey_renamed, item);
-		if (item->show_transition)
-			obs_source_release(item->show_transition);
-		if (item->hide_transition)
-			obs_source_release(item->hide_transition);
-		if (item->source)
-			obs_source_release(item->source);
-		da_free(item->audio_actions);
-		bfree(item);
-	}
-}
-
-void obs_sceneitem_release(obs_sceneitem_t *item)
-{
-	if (!item)
-		return;
-
-	if (os_atomic_dec_long(&item->ref) == 0)
-		obs_sceneitem_destroy(item);
-}
-
 static void obs_sceneitem_remove_internal(obs_sceneitem_t *item)
 {
 	obs_scene_t *parent = item->parent;
@@ -2085,42 +1526,6 @@ static void obs_sceneitem_remove_internal(obs_sceneitem_t *item)
 
 	obs_sceneitem_set_transition(item, true, NULL);
 	obs_sceneitem_set_transition(item, false, NULL);
-}
-
-void obs_sceneitem_remove(obs_sceneitem_t *item)
-{
-	obs_scene_t *scene;
-
-	if (!item || item->removed)
-		return;
-
-	scene = item->parent;
-
-	assert(scene != NULL);
-	assert(scene->source != NULL);
-
-	full_lock(scene);
-	obs_sceneitem_remove_internal(item);
-	full_unlock(scene);
-
-	obs_sceneitem_release(item);
-}
-
-void obs_sceneitem_save(obs_sceneitem_t *item, obs_data_array_t *arr)
-{
-	scene_save_item(arr, item, NULL);
-}
-
-void sceneitem_restore(obs_data_t *data, void *vp);
-void sceneitem_restore(obs_data_t *data, void *vp)
-{
-	obs_scene_t *scene = (obs_scene_t *)vp;
-	scene_load_item(scene, data);
-}
-
-void obs_sceneitems_add(obs_scene_t *scene, obs_data_array_t *data)
-{
-	obs_data_array_enum(data, sceneitem_restore, scene);
 }
 
 static void signal_parent(obs_scene_t *parent, const char *command, calldata_t *params)
@@ -2141,44 +1546,6 @@ static void signal_parent(obs_scene_t *parent, const char *command, calldata_t *
 static void scene_item_bounds_update_transform(obs_sceneitem_t *item)
 {
 	do_update_transform(item);
-}
-
-void obs_sceneitem_set_pos(obs_sceneitem_t *item, const struct vec2 *pos)
-{
-	if (item) {
-		obs_scene_t *scene = item_fields_lock(item);
-		if (!item->absolute_coordinates)
-			pos_from_absolute(&item->pos, pos, item);
-		else
-			vec2_copy(&item->pos, pos);
-		item_fields_unlock(scene);
-
-		do_update_transform(item);
-	}
-}
-
-void obs_sceneitem_set_rot(obs_sceneitem_t *item, float rot)
-{
-	if (item) {
-		obs_scene_t *scene = item_fields_lock(item);
-		item->rot = rot;
-		item_fields_unlock(scene);
-		do_update_transform(item);
-	}
-}
-
-void obs_sceneitem_set_scale(obs_sceneitem_t *item, const struct vec2 *scale)
-{
-	if (item) {
-		obs_scene_t *scene = item_fields_lock(item);
-		if (!item->absolute_coordinates)
-			item_relative_scale(&item->scale, scale, item);
-		else
-			vec2_copy(&item->scale, scale);
-		item_fields_unlock(scene);
-
-		do_update_transform(item);
-	}
 }
 
 static inline void signal_reorder(struct obs_scene_item *item)
@@ -2211,185 +1578,6 @@ _Static_assert(OBS_ORDER_MOVE_DOWN == 1, "OBS_ORDER_MOVE_DOWN");
 _Static_assert(OBS_ORDER_MOVE_TOP == 2, "OBS_ORDER_MOVE_TOP");
 _Static_assert(OBS_ORDER_MOVE_BOTTOM == 3, "OBS_ORDER_MOVE_BOTTOM");
 _Static_assert(sizeof(struct obs_sceneitem_order_info) == 2 * sizeof(void *), "struct obs_sceneitem_order_info");
-
-void obs_sceneitem_set_order_position(obs_sceneitem_t *item, int position)
-{
-	if (!item)
-		return;
-
-	struct obs_scene *scene = obs_scene_get_ref(item->parent);
-
-	if (!scene)
-		return;
-
-	full_lock(scene);
-
-	detach_sceneitem(item);
-
-	size_t steps = 0;
-	if (obs_scene_item_order_position(position, scene->first_item != NULL, &steps)) {
-		attach_sceneitem(scene, item, NULL);
-	} else {
-		struct obs_scene_item *next = scene->first_item;
-
-		for (size_t i = steps; i > 0; --i) {
-			if (next->next == NULL)
-				break;
-			next = next->next;
-		}
-
-		attach_sceneitem(scene, item, next);
-	}
-
-	full_unlock(scene);
-
-	signal_reorder(item);
-	obs_scene_release(scene);
-}
-
-static inline void scene_item_set_info_internal(obs_sceneitem_t *item, const struct obs_transform_info *info)
-{
-	if (!item->absolute_coordinates) {
-		pos_from_absolute(&item->pos, &info->pos, item);
-		size_from_absolute(&item->bounds, &info->bounds, item);
-		if (isfinite(info->scale.x) && isfinite(info->scale.y)) {
-			item_relative_scale(&item->scale, &info->scale, item);
-		}
-	} else {
-		item->pos = info->pos;
-		item->bounds = info->bounds;
-		if (isfinite(info->scale.x) && isfinite(info->scale.y)) {
-			item->scale = info->scale;
-		}
-	}
-
-	item->rot = info->rot;
-	item->align = info->alignment;
-	item->bounds_type = valid_bounds_type(info->bounds_type);
-	item->bounds_align = info->bounds_alignment;
-}
-
-void obs_sceneitem_set_info2(obs_sceneitem_t *item, const struct obs_transform_info *info)
-{
-	if (item && info) {
-		obs_scene_t *scene = item_fields_lock(item);
-		scene_item_set_info_internal(item, info);
-		item->crop_to_bounds = info->crop_to_bounds;
-		item_fields_unlock(scene);
-		do_update_transform(item);
-	}
-}
-
-static bool group_item_transition(obs_scene_t *scene, obs_sceneitem_t *item, void *param)
-{
-	if (!param || !item)
-		return true;
-	const bool visible = *(bool *)param;
-	if (obs_sceneitem_visible(item))
-		obs_sceneitem_do_transition(item, visible);
-	UNUSED_PARAMETER(scene);
-	return true;
-}
-
-bool obs_sceneitem_set_visible(obs_sceneitem_t *item, bool visible)
-{
-	struct calldata cd;
-	uint8_t stack[256];
-	struct item_action action = {.visible = visible, .timestamp = os_gettime_ns()};
-
-	if (!item)
-		return false;
-
-	if (os_atomic_load_bool(&item->user_visible) == visible)
-		return false;
-
-	if (!item->parent)
-		return false;
-
-	obs_sceneitem_do_transition(item, visible);
-	if (obs_sceneitem_is_group(item))
-		obs_sceneitem_group_enum_items(item, group_item_transition, &visible);
-
-	os_atomic_set_bool(&item->user_visible, visible);
-
-	if (visible) {
-		if (os_atomic_inc_long(&item->active_refs) == 1) {
-			if (!obs_source_add_active_child(item->parent->source, item->source)) {
-				os_atomic_dec_long(&item->active_refs);
-				return false;
-			}
-		}
-	}
-
-	calldata_init_fixed(&cd, stack, sizeof(stack));
-	calldata_set_ptr(&cd, "item", item);
-	calldata_set_bool(&cd, "visible", visible);
-
-	signal_parent(item->parent, "item_visible", &cd);
-
-	if (source_has_audio(item->source)) {
-		pthread_mutex_lock(&item->actions_mutex);
-		da_push_back(item->audio_actions, &action);
-		pthread_mutex_unlock(&item->actions_mutex);
-	} else {
-		obs_sceneitem_set_visibility(item, visible);
-	}
-	return true;
-}
-
-static bool sceneitems_match(obs_scene_t *scene, obs_sceneitem_t *const *items, size_t size, bool *order_matches)
-{
-	obs_sceneitem_t *item = scene->first_item;
-
-	size_t count = 0;
-	while (item) {
-		if (!obs_scene_item_order_match_item(items, size, item, count, order_matches))
-			return false;
-
-		item = item->next;
-		count += 1;
-	}
-
-	return count == size;
-}
-
-bool obs_scene_reorder_items(obs_scene_t *scene, obs_sceneitem_t *const *item_order, size_t item_order_size)
-{
-	if (!scene || !item_order_size)
-		return false;
-
-	scene = obs_scene_get_ref(scene);
-	if (!scene)
-		return false;
-
-	full_lock(scene);
-
-	bool order_matches = true;
-	if (!sceneitems_match(scene, item_order, item_order_size, &order_matches) || order_matches) {
-		full_unlock(scene);
-		obs_scene_release(scene);
-		return false;
-	}
-
-	scene->first_item = item_order[0];
-
-	obs_sceneitem_t *prev = NULL;
-	for (size_t i = 0; i < item_order_size; i++) {
-		item_order[i]->prev = prev;
-		item_order[i]->next = NULL;
-
-		if (prev)
-			prev->next = item_order[i];
-
-		prev = item_order[i];
-	}
-
-	full_unlock(scene);
-
-	signal_reorder(scene->first_item);
-	obs_scene_release(scene);
-	return true;
-}
 
 /* The matrix math is obs-scene-group-transform.c.h. The scene still reads
  * the item, still converts absolute and relative coordinates, and still
@@ -2601,219 +1789,6 @@ static void resize_group(obs_sceneitem_t *group, bool scene_resize)
 	update_item_transform(group, false);
 }
 
-obs_sceneitem_t *obs_scene_add_group(obs_scene_t *scene, const char *name)
-{
-	return obs_scene_insert_group(scene, name, NULL, 0);
-}
-
-obs_sceneitem_t *obs_scene_add_group2(obs_scene_t *scene, const char *name, bool signal)
-{
-	return obs_scene_insert_group2(scene, name, NULL, 0, signal);
-}
-
-obs_sceneitem_t *obs_scene_insert_group(obs_scene_t *scene, const char *name, obs_sceneitem_t **items, size_t count)
-{
-	if (!scene)
-		return NULL;
-
-	/* don't allow groups or sub-items of other groups */
-	for (size_t i = count; i > 0; i--) {
-		obs_sceneitem_t *item = items[i - 1];
-		if (item->parent != scene || item->is_group)
-			return NULL;
-	}
-
-	obs_canvas_t *canvas = obs_weak_canvas_get_canvas(scene->source->canvas);
-	obs_scene_t *sub_scene = create_id(canvas, group_info.id, name);
-	obs_canvas_release(canvas);
-
-	obs_sceneitem_t *last_item = items && count ? items[count - 1] : NULL;
-	obs_sceneitem_t *item = obs_scene_add_internal(scene, sub_scene->source, last_item, 0);
-
-	if (!items || !count) {
-		obs_scene_release(sub_scene);
-		return item;
-	}
-
-	/* ------------------------- */
-
-	full_lock(scene);
-	full_lock(sub_scene);
-	sub_scene->first_item = items[0];
-
-	for (size_t i = count; i > 0; i--) {
-		size_t idx = i - 1;
-		remove_group_transform(item, items[idx]);
-		detach_sceneitem(items[idx]);
-	}
-	for (size_t i = 0; i < count; i++) {
-		size_t idx = i;
-		if (idx != (count - 1)) {
-			size_t next_idx = idx + 1;
-			items[idx]->next = items[next_idx];
-			items[next_idx]->prev = items[idx];
-		} else {
-			items[idx]->next = NULL;
-		}
-		items[idx]->parent = sub_scene;
-		move_active_child(scene, sub_scene, items[idx]);
-		apply_group_transform(items[idx], item);
-	}
-	items[0]->prev = NULL;
-	resize_group(item, false);
-	full_unlock(sub_scene);
-	full_unlock(scene);
-
-	struct calldata params;
-	uint8_t stack[128];
-
-	calldata_init_fixed(&params, stack, sizeof(stack));
-	calldata_set_ptr(&params, "scene", scene);
-	calldata_set_ptr(&params, "item", item);
-	signal_handler_signal(scene->source->context.signals, "item_add", &params);
-
-	/* ------------------------- */
-
-	obs_scene_release(sub_scene);
-	return item;
-}
-
-obs_sceneitem_t *obs_scene_insert_group2(obs_scene_t *scene, const char *name, obs_sceneitem_t **items, size_t count,
-					 bool signal)
-{
-	obs_sceneitem_t *item = obs_scene_insert_group(scene, name, items, count);
-	if (signal && item)
-		signal_refresh(scene);
-	return item;
-}
-
-void obs_sceneitem_group_ungroup(obs_sceneitem_t *item)
-{
-	if (!item || !item->is_group)
-		return;
-
-	obs_scene_t *scene = item->parent;
-	obs_scene_t *subscene = item->source->context.data;
-	obs_sceneitem_t *insert_after = item;
-	obs_sceneitem_t *first;
-	obs_sceneitem_t *last;
-
-	signal_item_remove(scene, item);
-
-	full_lock(scene);
-
-	/* ------------------------- */
-
-	full_lock(subscene);
-	first = subscene->first_item;
-	last = first;
-	while (last) {
-		obs_sceneitem_t *dst;
-
-		remove_group_transform(item, last);
-		dst = obs_scene_add_internal(scene, last->source, insert_after, 0);
-		duplicate_item_data(dst, last, true, true);
-		apply_group_transform(last, item);
-
-		if (!last->next)
-			break;
-
-		insert_after = dst;
-		last = last->next;
-	}
-	full_unlock(subscene);
-
-	/* ------------------------- */
-
-	detach_sceneitem(item);
-	full_unlock(scene);
-
-	obs_sceneitem_release(item);
-}
-
-void obs_sceneitem_group_ungroup2(obs_sceneitem_t *item, bool signal)
-{
-	if (!obs_scene_item_order_item_attached(item != NULL, item && item->parent))
-		return;
-
-	obs_scene_t *scene = item->parent;
-	obs_sceneitem_group_ungroup(item);
-	if (signal)
-		signal_refresh(scene);
-}
-
-void obs_sceneitem_group_add_item(obs_sceneitem_t *group, obs_sceneitem_t *item)
-{
-	if (!group || !group->is_group || !item)
-		return;
-
-	obs_scene_t *scene = group->parent;
-	obs_scene_t *groupscene = group->source->context.data;
-
-	if (!obs_scene_item_order_add_item_allowed(item->parent, scene, groupscene))
-		return;
-
-	if (move_would_recurse(groupscene, item)) {
-		blog(LOG_WARNING, "Not adding '%s' to group '%s': it contains the group",
-		     obs_source_get_name(item->source), obs_source_get_name(group->source));
-		return;
-	}
-
-	/* ------------------------- */
-
-	full_lock(scene);
-	full_lock(groupscene);
-
-	remove_group_transform(group, item);
-
-	detach_sceneitem(item);
-	attach_sceneitem(groupscene, item, NULL);
-	move_active_child(scene, groupscene, item);
-
-	apply_group_transform(item, group);
-
-	resize_group(group, false);
-
-	full_unlock(groupscene);
-	full_unlock(scene);
-
-	/* ------------------------- */
-
-	signal_refresh(scene);
-}
-
-void obs_sceneitem_group_remove_item(obs_sceneitem_t *group, obs_sceneitem_t *item)
-{
-	if (!item || !group || !group->is_group)
-		return;
-
-	obs_scene_t *groupscene = item->parent;
-	obs_scene_t *scene = group->parent;
-
-	if (!obs_scene_item_order_remove_item_allowed(item->parent == group->source->context.data))
-		return;
-
-	/* ------------------------- */
-
-	full_lock(scene);
-	full_lock(groupscene);
-
-	remove_group_transform(group, item);
-
-	detach_sceneitem(item);
-	attach_sceneitem(scene, item, NULL);
-	move_active_child(groupscene, scene, item);
-
-	resize_group(group, false);
-
-	full_unlock(groupscene);
-	full_unlock(scene);
-
-	/* ------------------------- */
-
-	signal_refresh(scene);
-}
-
 static void build_current_order_info(obs_scene_t *scene, struct obs_sceneitem_order_info **items_out, size_t *size_out)
 {
 	DARRAY(struct obs_sceneitem_order_info) items;
@@ -2900,199 +1875,8 @@ static void obs_sceneitem_move_hotkeys(obs_scene_t *parent, obs_sceneitem_t *ite
 	obs_data_array_release(data1);
 }
 
-bool obs_scene_reorder_items2(obs_scene_t *scene, struct obs_sceneitem_order_info *item_order, size_t item_order_size)
-{
-	if (!scene || !item_order_size || !item_order)
-		return false;
-
-	for (size_t i = 0; i < item_order_size; i++) {
-		struct obs_sceneitem_order_info *info = &item_order[i];
-		if (!info->group || !info->item || !info->group->is_group)
-			continue;
-
-		obs_scene_t *sub_scene = info->group->source->context.data;
-		if (info->item->parent != sub_scene && move_would_recurse(sub_scene, info->item)) {
-			blog(LOG_WARNING, "Not reordering: '%s' cannot go into group '%s', which it contains",
-			     obs_source_get_name(info->item->source), obs_source_get_name(info->group->source));
-			return false;
-		}
-	}
-
-	scene = obs_scene_get_ref(scene);
-	if (!scene)
-		return false;
-
-	full_lock(scene);
-
-	if (sceneitems_check2(scene, item_order, item_order_size) != OBS_SCENE_ITEM_ORDER_APPLY) {
-		full_unlock(scene);
-		obs_scene_release(scene);
-		return false;
-	}
-
-	for (size_t i = 0; i < item_order_size; i++) {
-		struct obs_sceneitem_order_info *info = &item_order[i];
-		if (!info->item->is_group) {
-			obs_sceneitem_t *group = get_sceneitem_parent_group(scene, info->item);
-			remove_group_transform(group, info->item);
-		}
-	}
-
-	scene->first_item = item_order[0].item;
-
-	obs_sceneitem_t *prev = NULL;
-	for (size_t i = 0; i < item_order_size; i++) {
-		struct obs_sceneitem_order_info *info = &item_order[i];
-		obs_sceneitem_t *item = info->item;
-
-		if (info->item->is_group) {
-			obs_sceneitem_t *sub_prev = NULL;
-			obs_scene_t *sub_scene = info->item->source->context.data;
-			size_t head = i;
-
-			sub_scene->first_item = NULL;
-
-			obs_scene_addref(sub_scene);
-			full_lock(sub_scene);
-
-			for (i++; obs_scene_item_order_in_group_run(item_order, item_order_size, head, i); i++) {
-				struct obs_sceneitem_order_info *sub_info = &item_order[i];
-				obs_sceneitem_t *sub_item = sub_info->item;
-
-				if (!sub_scene->first_item)
-					sub_scene->first_item = sub_item;
-
-				/* Move hotkeys into group */
-				obs_sceneitem_move_hotkeys(sub_scene, sub_item);
-
-				sub_item->prev = sub_prev;
-				sub_item->next = NULL;
-				move_active_child(sub_item->parent, sub_scene, sub_item);
-				sub_item->parent = sub_scene;
-
-				if (sub_prev)
-					sub_prev->next = sub_item;
-
-				apply_group_transform(sub_info->item, sub_info->group);
-
-				sub_prev = sub_item;
-			}
-			i--;
-
-			resize_group(info->item, false);
-			full_unlock(sub_scene);
-			obs_scene_release(sub_scene);
-		}
-
-		/* Move item hotkeys out of group */
-		if (item->parent && obs_scene_is_group(item->parent))
-			obs_sceneitem_move_hotkeys(scene, item);
-
-		item->prev = prev;
-		item->next = NULL;
-		move_active_child(item->parent, scene, item);
-		item->parent = scene;
-
-		if (prev)
-			prev->next = item;
-
-		prev = item;
-	}
-
-	full_unlock(scene);
-
-	signal_reorder(scene->first_item);
-	obs_scene_release(scene);
-	return true;
-}
-
-void obs_sceneitem_force_update_transform(obs_sceneitem_t *item)
-{
-	if (!item)
-		return;
-
-	if (os_atomic_set_bool(&item->update_transform, false))
-		update_item_transform(item, false);
-}
-
-void obs_sceneitem_transition_stop(void *data, calldata_t *calldata);
-void obs_sceneitem_transition_stop(void *data, calldata_t *calldata)
-{
-	obs_source_t *parent = data;
-	obs_source_t *transition;
-	calldata_get_ptr(calldata, "source", &transition);
-	obs_source_remove_active_child(parent, transition);
-	signal_handler_t *sh = obs_source_get_signal_handler(transition);
-	if (sh)
-		signal_handler_disconnect(sh, "transition_stop", obs_sceneitem_transition_stop, parent);
-}
-
-/* Stop a running item transition for good. The transition_stop signal takes it
- * out of the scene's active children while it still holds its sources; the
- * transition must then stop running too, or the scene's active tree would
- * still list it and deactivate it a second time. */
-static void stop_item_transition(obs_source_t *transition)
-{
-	if (!scene_transition_active(transition))
-		return;
-	obs_transition_force_stop(transition);
-	obs_transition_clear(transition);
-}
-
-void obs_sceneitem_do_transition(obs_sceneitem_t *item, bool visible)
-{
-	if (!item)
-		return;
-
-	stop_item_transition(item->show_transition);
-	stop_item_transition(item->hide_transition);
-
-	obs_source_t *transition = obs_sceneitem_get_transition(item, visible);
-	if (!transition)
-		return;
-
-	uint32_t duration = obs_sceneitem_get_transition_duration(item, visible);
-
-	const uint32_t cx = obs_source_get_width(item->source);
-	const uint32_t cy = obs_source_get_height(item->source);
-	obs_transition_set_size(transition, cx, cy);
-	obs_transition_set_alignment(transition, OBS_ALIGN_CENTER);
-	obs_transition_set_scale_type(transition, OBS_TRANSITION_SCALE_ASPECT);
-
-	if (duration == 0)
-		duration = 300;
-
-	obs_scene_t *scene = obs_sceneitem_get_scene(item);
-	obs_source_t *parent = obs_scene_get_source(scene);
-	obs_source_add_active_child(parent, transition);
-
-	signal_handler_t *sh = obs_source_get_signal_handler(transition);
-	if (sh)
-		signal_handler_connect(sh, "transition_stop", obs_sceneitem_transition_stop, parent);
-
-	if (!visible) {
-		obs_transition_set(transition, item->source);
-		obs_transition_start(transition, OBS_TRANSITION_MODE_AUTO, duration, NULL);
-	} else {
-		obs_transition_set(transition, NULL);
-		obs_transition_start(transition, OBS_TRANSITION_MODE_AUTO, duration, item->source);
-	}
-}
-
-void obs_scene_prune_sources(obs_scene_t *scene)
-{
-	obs_scene_item_ptr_array_t remove_items;
-	da_init(remove_items);
-
-	video_lock(scene);
-	update_transforms_and_prune_sources(scene, &remove_items, NULL, false);
-	video_unlock(scene);
-
-	for (size_t i = 0; i < remove_items.num; i++)
-		obs_sceneitem_release(remove_items.array[i]);
-
-	da_free(remove_items);
-}
+/* stop_item_transition() and obs_sceneitem_do_transition() are in
+ * obs-sceneitem-do-transition.c.h (#6037). */
 
 /* File-local macros (BUILD.md): out of the next file in the unity group. */
 #undef audio_lock

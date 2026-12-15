@@ -68,6 +68,16 @@ class SoldrCacheTest(unittest.TestCase):
         for cmd, env in self.cargo_calls(local_gate.lane_rust_test, {"OBS_GATE_ZCCACHE": "1"}):
             self.assertNotEqual((env or {}).get("SOLDR_RUSTC_WRAPPER"), "none", " ".join(cmd))
 
+    def test_soldr_env_leaves_soldr_jobs_to_soldr(self):
+        # soldr 0.9.65+ throttles compile concurrency automatically from cgroup
+        # and host memory headroom/pressure (forge-ci/soldr#4520, #4526), so the
+        # gate does not inject SOLDR_JOBS (closes #6033).
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("SOLDR_JOBS", None)
+            self.assertNotIn("SOLDR_JOBS", local_gate.soldr_env())
+        with mock.patch.dict(os.environ, {"SOLDR_JOBS": "3"}, clear=False):
+            self.assertEqual(local_gate.soldr_env().get("SOLDR_JOBS"), "3")
+
     def host_test_links(self, linux, env=None):
         """The `SOLDR_LINKER` each native `soldr cargo test` link step gets."""
         base = {"OBS_LINKER": "", "SOLDR_LINKER": ""}
@@ -88,9 +98,10 @@ class SoldrCacheTest(unittest.TestCase):
             self.assertEqual(linker, "reld", cmd)
 
     def test_reld_is_linux_only_and_can_be_declined(self):
-        # soldr links Windows MSVC through lld-link and macOS through ld64.lld
-        # whatever SOLDR_LINKER says; reld's COFF engine needs libllvm_ld.so,
-        # which soldr's managed install omits (forge-ci/soldr#4281).
+        # native_linker_env() enables reld for native Linux host tests only;
+        # macOS Mach-O is a bridge to ld64.lld, and Windows cross-links do not
+        # opt in even though soldr 0.9.65 installs libllvm_ld.so on glibc >= 2.39
+        # hosts (forge-ci/soldr#4281, forge-ci/reld#255).
         self.assertEqual(set(self.host_test_links(linux=False).values()), {""})
         self.assertEqual(set(self.host_test_links(linux=True, env={"OBS_LINKER": "default"}).values()), {""})
         self.assertEqual(set(self.host_test_links(linux=True, env={"SOLDR_LINKER": "mold"}).values()), {"mold"})
@@ -375,19 +386,19 @@ class ClientLanesTest(unittest.TestCase):
                         self.assertIn("obs-c-oracle", command)
             self.assertFalse(any(c[:3] == ["soldr", "cargo", "test"] for c in calls))
 
-    def test_host_features_and_dedicated_dylint_are_preserved(self):
+    def test_host_features_and_shared_dylint_are_preserved(self):
         with mock.patch.object(local_gate, "host_target", return_value=self.TARGETS[0], create=True), \
                 mock.patch.object(local_gate, "lane_lint") as lint, \
-                mock.patch.object(local_gate, "lane_dylint") as dylint, \
+                mock.patch.object(local_gate, "soldr_dylint") as dylint, \
                 mock.patch.object(local_gate, "cross_lint") as cross:
             local_gate.LANES["client-lint"](False)
         lint.assert_called_once_with(False, self_tests=False)
-        dylint.assert_called_once_with(False)
+        dylint.assert_called_once_with(["--all", "--", "--workspace", "--lib", "--bins"])
         cross.assert_called_once_with(self.TARGETS[1:], link=False)
 
     def test_failed_target_fails_client_lane(self):
         with mock.patch.object(local_gate, "host_target", return_value=self.TARGETS[0], create=True), \
-                mock.patch.object(local_gate, "lane_lint"), mock.patch.object(local_gate, "lane_dylint"), \
+                mock.patch.object(local_gate, "lane_lint"), mock.patch.object(local_gate, "soldr_dylint"), \
                 mock.patch.object(local_gate, "add_target"), \
                 mock.patch.object(local_gate, "soldr_cargo", side_effect=subprocess.CalledProcessError(1, "clippy")):
             with self.assertRaises(subprocess.CalledProcessError):
@@ -481,6 +492,40 @@ class ClangFormatScopeTest(unittest.TestCase):
             and not local_gate.excluded(f, local_gate.CLANG_EXCLUDE)
         ]
         self.assertEqual(checked, files)
+
+
+class NativeRegistrationRustfmtTest(unittest.TestCase):
+    """Cargo fmt cannot follow the OUT_DIR include used for module discovery,
+    so the lane rustfmt-checks the registration tree itself. That tree is 370
+    files and 33 067 characters of command line, and Windows stops at 32 767
+    (WinError 206, #6378)."""
+
+    WINDOWS_COMMAND_LIMIT = 32_767
+
+    def commands(self, fix: bool) -> list[list[str]]:
+        calls: list[list[str]] = []
+
+        def fake_run(cmd, **kw):
+            calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0)
+
+        with mock.patch.object(local_gate, "run", side_effect=fake_run):
+            local_gate.native_registration_fmt(fix)
+        return calls
+
+    def test_every_command_fits_a_windows_command_line(self):
+        for fix in (False, True):
+            for cmd in self.commands(fix):
+                with self.subTest(fix=fix, length=len(" ".join(cmd))):
+                    self.assertLess(len(" ".join(cmd)), self.WINDOWS_COMMAND_LIMIT)
+
+    def test_the_commands_cover_every_registration_source(self):
+        directory = local_gate.ROOT / "rust/obs-build/tests/native/registration"
+        expected = sorted(
+            str(path.relative_to(local_gate.ROOT)).replace("\\", "/") for path in directory.rglob("*.rs")
+        )
+        sent = [arg for cmd in self.commands(False) for arg in cmd if arg.endswith(".rs")]
+        self.assertEqual(sorted(arg.replace("\\", "/") for arg in sent), expected)
 
 
 class FormatScopeTest(unittest.TestCase):

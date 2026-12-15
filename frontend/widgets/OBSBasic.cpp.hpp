@@ -212,6 +212,15 @@ OBSBasic::OBSBasic(QWidget *parent) : OBSMainWindow(parent), undo_s(ui), ui(new 
 	statsDock->setFloating(true);
 	statsDock->resize(700, 200);
 
+	portraitCanvasDock = new OBSDock();
+	portraitCanvasDock->setObjectName(QStringLiteral("portraitCanvasDock"));
+	portraitCanvasDock->setFeatures(DockFeatures(false));
+	portraitCanvasDock->setWindowTitle(QTStr("Basic.PortraitCanvas.Title"));
+	addDockWidget(Qt::RightDockWidgetArea, portraitCanvasDock);
+	portraitCanvasDock->setVisible(false);
+	portraitCanvasDock->setFloating(true);
+	portraitCanvasDock->resize(320, 560);
+
 	copyActionsDynamicProperties();
 
 	qRegisterMetaType<int64_t>("int64_t");
@@ -869,6 +878,8 @@ void OBSBasic::OBSInit()
 	steps.Mark("video and graphics");
 
 	GpuStatus::Init();
+	AudioBackendInfo::SetConfiguredBackend(config_get_string(activeConfiguration, "Audio", "Backend"));
+	AudioBackendInfo::RegisterProc(App()->InputAudioSource());
 
 	/* load audio monitoring */
 	if (obs_audio_monitoring_available()) {
@@ -903,6 +914,7 @@ void OBSBasic::OBSInit()
 
 	App()->loadAppModules();
 	steps.Mark("plugins");
+	InitLowLatencyAudioOutputsMenu();
 
 #ifdef BROWSER_AVAILABLE
 	cef = obs_browser_init_panel();
@@ -1085,6 +1097,9 @@ void OBSBasic::OBSInit()
 	statsDock->setWidget(statsDlg);
 	steps.Mark("stats dock");
 
+	/* setup companion portrait / landscape canvas dock (#6368) */
+	InitPortraitCanvasDock();
+
 	/* ----------------------------- */
 	/* add custom browser docks      */
 #if defined(BROWSER_AVAILABLE) && defined(YOUTUBE_ENABLED)
@@ -1113,8 +1128,11 @@ void OBSBasic::OBSInit()
 #endif
 
 	/* The layout and the sizes the user gave its docks
-	 * (obs-rust/obs-studio#5230); none saved or not valid: the default. */
-	if (!dockLayout->Load(App()->GetUserConfig(), "BasicWindow")) {
+	 * (obs-rust/obs-studio#5230); none saved or not valid: the default.
+	 * A save from before this version restored its docks kept them all
+	 * hidden with no sizes for that layout (logged by the check): it is
+	 * not a layout the user chose, so it gets the default too (#5230). */
+	if (!dockLayout->Load(App()->GetUserConfig(), "BasicWindow") || dockLayout->NeedsDefaultLayout()) {
 		on_resetDocks_triggered(true);
 	}
 	steps.Mark("YouTube dock and dock layout");
@@ -1557,6 +1575,7 @@ int OBSBasic::ResetVideo()
 
 		emit CanvasResized(ovi.base_width, ovi.base_height);
 		emit OutputResized(ovi.output_width, ovi.output_height);
+		SyncPortraitCanvasVideo();
 	}
 
 	return ret;
@@ -1956,6 +1975,7 @@ void OBSBasic::closeWindow()
 
 	/* Clear all scene data (dialogs, widgets, widget sub-items, scenes,
 	 * sources, etc) so that all references are released before shutdown */
+	ShutdownLowLatencyAudioOutputs();
 	ClearSceneData();
 
 	OnEvent(OBS_FRONTEND_EVENT_EXIT);
@@ -2135,6 +2155,24 @@ void OBSBasic::SetDisplayAffinity(QWindow *window)
 
 void OBSBasic::OnEvent(enum obs_frontend_event event)
 {
+	switch (event) {
+	case OBS_FRONTEND_EVENT_SCENE_CHANGED:
+	case OBS_FRONTEND_EVENT_STUDIO_MODE_ENABLED:
+	case OBS_FRONTEND_EVENT_STUDIO_MODE_DISABLED:
+		UpdatePortraitCanvasSource();
+		break;
+	case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGED:
+	case OBS_FRONTEND_EVENT_PROFILE_CHANGED:
+		SyncPortraitCanvasFromProfile();
+		break;
+	case OBS_FRONTEND_EVENT_RECORDING_STARTED:
+	case OBS_FRONTEND_EVENT_RECORDING_STOPPED:
+		UpdatePortraitCanvasDockUI();
+		break;
+	default:
+		break;
+	}
+
 	if (api) {
 		api->on_event(event);
 	}
@@ -2179,6 +2217,36 @@ OBSPromptResult OBSBasic::PromptForName(const OBSPromptRequest &request, const O
 	}
 
 	return result;
+}
+
+void OBSBasic::InitLowLatencyAudioOutputsMenu()
+{
+	const bool hasPipeWire = obs_output_get_display_name("pipewire_audio_output") != nullptr;
+	const bool hasJack = obs_output_get_display_name("jack_output") != nullptr;
+	const auto options = AudioOutputsPolicy::AvailableOutputs(hasPipeWire, hasJack);
+	if (options.empty() || !ui || !ui->menuTools) {
+		return;
+	}
+
+	ui->menuTools->setEnabled(true);
+	QAction *action = ui->menuTools->addAction(QTStr("Basic.Tools.LowLatencyAudioOutputs"));
+	connect(action, &QAction::triggered, this, [this, options]() {
+		if (!lowLatencyAudioOutputs) {
+			lowLatencyAudioOutputs = new OBSBasicAudioOutputsDialog(this, activeConfiguration, options);
+		}
+		lowLatencyAudioOutputs->show();
+		lowLatencyAudioOutputs->raise();
+		lowLatencyAudioOutputs->activateWindow();
+	});
+}
+
+void OBSBasic::ShutdownLowLatencyAudioOutputs()
+{
+	if (auto *dlg = static_cast<OBSBasicAudioOutputsDialog *>(lowLatencyAudioOutputs.data())) {
+		dlg->ShutdownOutput();
+		dlg->close();
+	}
+	lowLatencyAudioOutputs = nullptr;
 }
 
 void OBSBasic::on_actionOpenPluginManager_triggered()

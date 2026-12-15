@@ -22,6 +22,7 @@ obs-fallback-warning = { path = "../obs-fallback-warning" }
 obs-hardware-profile = { path = "../obs-hardware-profile" }
 obs-chat = { path = "../obs-chat" }
 obs-multistream = { path = "../obs-multistream" }
+obs-output-filename = { path = "../obs-output-filename" }
 
 [lib]
 test = false

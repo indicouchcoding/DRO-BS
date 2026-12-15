@@ -1,6 +1,7 @@
 # Consumer of the native test graph shared with obs-build. Paths in the graph
 # are repository-relative; runtime substitutions are deliberately limited.
 include_guard(GLOBAL)
+include("${CMAKE_CURRENT_LIST_DIR}/native-test-graph-fragments.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/native-test-groups.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/qt-runtime.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/native-test-configured-headers.cmake")
@@ -77,6 +78,8 @@ function(_obs_test_graph_requirement output json)
       host_options
       ENABLE_WAYLAND
       HAVE_X11_DISPLAY
+      HAVE_HAPPY_EYEBALLS
+      HAVE_HAPPY_EYEBALLS_C_REFERENCE
       HAVE_QT_CORE_TEST_OWNER
       HAVE_CRASH_LOG_TEST_OWNER
       HAVE_QT_WIDGETS_TEST_OWNER
@@ -439,6 +442,12 @@ function(obs_native_test_graph path root)
   if(TARGET OBS::happy-eyeballs)
     set(HAVE_HAPPY_EYEBALLS TRUE)
   endif()
+  # The unchanged C tests also run against the explicit C object in the
+  # hybrid test build, so Tier 2 covers both implementations.
+  set(HAVE_HAPPY_EYEBALLS_C_REFERENCE FALSE)
+  if(OBS_LIBOBS_BACKEND STREQUAL HYBRID AND OBS_BUILD_C_REFERENCE AND TARGET OBS::happy-eyeballs-c-reference)
+    set(HAVE_HAPPY_EYEBALLS_C_REFERENCE TRUE)
+  endif()
   set(HAVE_LIBOBS_RUST_STATIC FALSE)
   if(TARGET libobs_rust-static)
     set(HAVE_LIBOBS_RUST_STATIC TRUE)
@@ -460,8 +469,7 @@ function(obs_native_test_graph path root)
       set(HAVE_PORTAL_TEST_GIO TRUE)
     endif()
   endif()
-  file(READ "${path}" graph)
-  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${path}")
+  obs_read_test_graph(graph "${path}")
   _obs_test_graph_fields("${graph}" "" "schema;targets;tests")
   string(JSON schema GET "${graph}" schema)
   if(NOT schema EQUAL 1)

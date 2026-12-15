@@ -338,53 +338,10 @@ bool WHIPOutput::Setup()
 }
 
 // Given a Link header extract URL/Username/Credential and create rtc::IceServer
-// <turn:turn.example.net>; username="user"; credential="myPassword";
-//
-// https://www.ietf.org/archive/id/draft-ietf-wish-whip-13.html#section-4.4
+// (the parsing is in whip-link-header.h).
 void WHIPOutput::ParseLinkHeader(std::string val, std::vector<rtc::IceServer> &iceServers)
 {
-	std::string url, username, password;
-
-	auto extractUrl = [](std::string input) -> std::string {
-		auto head = input.find("<") + 1;
-		auto tail = input.find(">");
-
-		if (head == std::string::npos || tail == std::string::npos) {
-			return "";
-		}
-		return input.substr(head, tail - head);
-	};
-
-	auto extractValue = [](std::string input) -> std::string {
-		auto head = input.find("\"") + 1;
-		auto tail = input.find_last_of("\"");
-
-		if (head == std::string::npos || tail == std::string::npos) {
-			return "";
-		}
-		return input.substr(head, tail - head);
-	};
-
-	while (true) {
-		std::string token = val;
-		auto pos = token.find(";");
-		if (pos != std::string::npos) {
-			token = val.substr(0, pos);
-		}
-
-		if ((token.find("<stun:", 0) == 0) || (token.find("<turn:", 0) == 0)) {
-			url = extractUrl(token);
-		} else if (token.find("username=") != std::string::npos) {
-			username = extractValue(token);
-		} else if (token.find("credential=") != std::string::npos) {
-			password = extractValue(token);
-		}
-
-		if (pos == std::string::npos) {
-			break;
-		}
-		val.erase(0, pos + 1);
-	}
+	auto [url, username, password] = whip_parse_link_header(val);
 
 	try {
 		auto iceServer = rtc::IceServer(url);
@@ -701,8 +658,6 @@ void WHIPOutput::Send(void *data, uintptr_t size, uint32_t timestamp, std::share
 		return;
 	}
 
-	std::vector<rtc::byte> sample{(rtc::byte *)data, (rtc::byte *)data + size};
-
 	auto rtp_config = rtcp_sr_reporter->rtpConfig;
 
 	rtp_config->timestamp = timestamp;
@@ -718,8 +673,9 @@ void WHIPOutput::Send(void *data, uintptr_t size, uint32_t timestamp, std::share
 #endif
 
 	try {
-		track->send(sample);
-		total_bytes_sent += sample.size();
+		/* Avoid per-packet std::vector<rtc::byte> heap allocation + copy (#6574). */
+		track->send(reinterpret_cast<const rtc::byte *>(data), static_cast<size_t>(size));
+		total_bytes_sent += static_cast<size_t>(size);
 	} catch (const std::exception &e) {
 		do_log(LOG_ERROR, "error: %s ", e.what());
 	}

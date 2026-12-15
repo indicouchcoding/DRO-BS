@@ -22,7 +22,7 @@ static __declspec(thread) struct reroute_fixture *reroute_current;
 static _Thread_local struct reroute_fixture *reroute_current;
 #endif
 
-/* Stand-in for the initializer's thread-local permission in obs-encoder.c.h:
+/* Stand-in for the initializer's thread-local permission in obs-encoder-initialize.c.h:
  * only a running fixture on this thread with bit 0 set allows a reroute. */
 bool obs_encoder_reroute_allowed(void)
 {
@@ -30,8 +30,12 @@ bool obs_encoder_reroute_allowed(void)
 }
 
 void *oracle_obs_encoder_create_rerouted(obs_encoder_t *encoder, const char *reroute_id);
+/* The original queries look types up with the original find_encoder() (oracle/info_lookup.c). */
+struct obs_encoder_info *oracle_find_encoder(const char *id);
+#define find_encoder oracle_find_encoder
 #define obs_encoder_create_rerouted oracle_obs_encoder_create_rerouted
 #include "libobs/obs-encoder-reroute.c.h"
+#undef find_encoder
 #undef obs_encoder_create_rerouted
 
 typedef void *(*reroute_fn)(obs_encoder_t *, const char *);

@@ -195,12 +195,29 @@ def cache_env(work: Path, tools: Path | None = None) -> dict[str, str]:
     # and policy are ephemeral. The installer re-verifies its pinned binary.
     binary = tier2_front_cache.install(tools or work)
     config = work / "ccache.conf"
-    config.write_text("")
+    config.write_text(tier2_front_cache.CCACHE_CONF)
     env = {key: value for key, value in local_gate.soldr_env().items() if not key.startswith("CCACHE_")}
     env.update(CCACHE_CONFIGPATH=str(config), CCACHE_DIR=str(work / "objects"),
                CCACHE_MAXSIZE="512M", CCACHE_COMPILERCHECK="content",
                CMAKE_C_COMPILER_LAUNCHER=str(binary), CMAKE_CXX_COMPILER_LAUNCHER=str(binary))
     return env
+
+
+def windows_plugin_targets(reply: Path) -> list[str]:
+    """The Windows plugin OBJECT targets the win-x64 cross link must compile.
+
+    `cmake/cross/CMakeLists.txt` defines one OBJECT library per Windows plugin
+    unity group; building it compiles the group without linking. The cross
+    project only configures Windows targets for win-x64, so every `-cross`
+    OBJECT target here is Windows-only.
+    """
+    try:
+        targets = configured_targets(reply)
+    except FileNotFoundError:
+        # A unit test with no configured tree has no reply to read.
+        return []
+    return sorted(t["name"] for t in targets
+                  if t["name"].endswith("-cross") and t["type"] == "OBJECT_LIBRARY")
 
 
 def build_targets(alias: str, work: Path, jobs: int, env: dict[str, str], all_tests: bool = False) -> None:
@@ -213,6 +230,11 @@ def build_targets(alias: str, work: Path, jobs: int, env: dict[str, str], all_te
         # LLD and native LINK resolve late archive members differently. Enforce
         # the component boundary even when LLD happens to accept an import mix.
         validate_msvc_providers(reply)
+        if not all_tests:
+            # Compile every Windows plugin unity group the cross project
+            # defines, so a Windows-only compile break fails the PR lane
+            # instead of the nightly (#6213).
+            targets = [*targets, *windows_plugin_targets(reply)]
     if alias == "mac-arm64":
         targets = [*targets, *MAC_CLOSURE_TARGETS]
     (work / "link-targets.json").write_text(json.dumps(targets, indent=2) + "\n")
@@ -227,6 +249,16 @@ def build_targets(alias: str, work: Path, jobs: int, env: dict[str, str], all_te
 
 
 def link(alias: str, work: Path, jobs: int, all_tests: bool = False) -> None:
+    persist = os.environ.get("OBS_CMOCKA_CCACHE_DIR", "").strip()
+    if persist:
+        cache_root = Path(persist) / alias
+        cache_root.mkdir(parents=True, exist_ok=True)
+        env = cache_env(cache_root, work / "compiler-cache")
+        try:
+            _link(alias, work, jobs, env, all_tests)
+        finally:
+            subprocess.run([env["CMAKE_C_COMPILER_LAUNCHER"], "--show-stats"], env=env, check=False)
+        return
     with tempfile.TemporaryDirectory(prefix="cmocka-link-cache-") as directory:
         env = cache_env(Path(directory), work / "compiler-cache")
         try:

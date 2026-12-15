@@ -8,6 +8,8 @@ set -euo pipefail
 
 repeat=0
 tests=
+only_tests=
+targets_csv=
 while [ $# -gt 0 ]; do
   case "$1" in
   --repeat)
@@ -18,8 +20,16 @@ while [ $# -gt 0 ]; do
     tests="${2:-}"
     shift 2 || { echo "--tests needs a regex" >&2; exit 2; }
     ;;
+  --targets)
+    targets_csv="${2:-}"
+    shift 2 || { echo "--targets needs a comma-separated list" >&2; exit 2; }
+    ;;
+  --only-tests)
+    only_tests="${2:-}"
+    shift 2 || { echo "--only-tests needs a regex" >&2; exit 2; }
+    ;;
   *)
-    echo "usage: validate.sh [--repeat N] [--tests REGEX]" >&2
+    echo "usage: validate.sh [--repeat N] [--tests REGEX] [--targets T1,T2] [--only-tests REGEX]" >&2
     exit 2
     ;;
   esac
@@ -217,8 +227,15 @@ else
       cmake "$@"
     fi
   }
+  # A Ninja link pool sized from memory: unpooled, 66 concurrent ld.lld links
+  # of the static Rust test binaries OOM-killed the Dell slots (#6125).
+  # Passed through tier2_configure, so a kept tree re-configures when it changes.
+  # The same memory sizes CARGO_BUILD_JOBS for the build below only: unpinned
+  # (#6094), cargo ran nproc rustc processes beside the C compiles.
+  read -r link_jobs cargo_jobs < <(uv run --no-project "$SRC"/rust/tools/linux-validate/link_jobs.py)
   tier2_configure -S "$SRC" -B "$build" -G Ninja \
-    -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+    "-DCMAKE_JOB_POOLS=link=$link_jobs" -DCMAKE_JOB_POOL_LINK=link \
+    -DCMAKE_BUILD_TYPE=RelWithDebInfo -DOBS_RELWITHDEBINFO_IPO=OFF \
     -DENABLE_UNIT_TESTS=ON -DOBS_BUILD_C_REFERENCE=ON -DOBS_LIBOBS_BACKEND=HYBRID \
     "${launcher_args[@]}" \
     -DOBS_LIBOBS_MODULE_CACHE= -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
@@ -250,8 +267,12 @@ else
       >>"$build.configure.log" 2>&1 || { tail -40 "$build.configure.log"; exit 1; }
   fi
   tier2_targets=(libobs libobs-c-reference cmocka-tests decklink obs-nvenc obs-nvenc-c-reference)
+  if [ -n "${targets_csv:-}" ]; then
+    IFS=',' read -r -a extra_targets <<<"$targets_csv"
+    tier2_targets=(libobs libobs-c-reference "${extra_targets[@]}")
+  fi
   uv run --script "$SRC/rust/tools/linux-validate/drop_depless_objects.py" "$build"
-  if ! cmake --build "$build" --target "${tier2_targets[@]}" -- -k 0 >"$build.build.log" 2>&1; then
+  if ! CARGO_BUILD_JOBS="$cargo_jobs" cmake --build "$build" --target "${tier2_targets[@]}" -- -k 0 >"$build.build.log" 2>&1; then
     # Ninja colors its log (\e[31mFAILED: ...), so strip the escapes first.
     launcher_failed=$(sed 's/\x1b\[[0-9;]*m//g' "$build.build.log" | grep -c '^FAILED: \[code=125\]' || true)
     # A lost request ("daemon response failure") and a connection the daemon
@@ -292,7 +313,7 @@ else
       # Later MCP plugin builds run in a child shell too: keep the bypass
       # in this validation process when the daemon cannot be recovered.
       if [ "$daemon_unavailable" = 1 ]; then export ZCCACHE_DISABLE=1; fi
-      cmake --build "$build" --target "${tier2_targets[@]}" -- -k 0 >"$build.build.log" 2>&1 ||
+      CARGO_BUILD_JOBS="$cargo_jobs" cmake --build "$build" --target "${tier2_targets[@]}" -- -k 0 >"$build.build.log" 2>&1 ||
         { uv run --no-project "$SRC"/rust/tools/linux-validate/build_errors.py "$build.build.log"; exit 1; }
     else
       uv run --no-project "$SRC"/rust/tools/linux-validate/build_errors.py "$build.build.log"
@@ -380,11 +401,7 @@ else
     # What ctest needs at the same path on a test runner: binaries, libs,
     # plugins, CTestTestfile.cmake. Objects, archives and cargo's target dir
     # are build inputs only.
-    mkdir -p "$OBS_TIER2_PACK"
-    tar --zstd -cf "$OBS_TIER2_PACK/tier2-tree.tar.zst" -C "$BUILD" \
-      --exclude='*.o' --exclude='*.a' --exclude='*.rlib' --exclude='*.rmeta' \
-      --exclude="tree/cargo" tree
-    echo "== packed $(du -h "$OBS_TIER2_PACK/tier2-tree.tar.zst" | cut -f1)"
+    uv run --no-project "$SRC/ci/tier2_pack.py" "$BUILD" "$OBS_TIER2_PACK"
   fi
 fi
 
@@ -451,6 +468,9 @@ if [ "$stage" != build ]; then
     serial_status=0
     known_flaky=(uv run --no-project "$SRC/rust/tools/linux-validate/known_flaky.py"
       --registry "$SRC/test/cmocka/known-flaky.txt" --build "$build" --mode "$mode" --)
+    if [ -n "${only_tests:-}" ]; then
+      mode_shard_args+=(-R "$only_tests")
+    fi
     if [ -n "$serial_cpus" ]; then
       # Both parts at the same time, each on its own CPUs (#2773): the suite
       # part pinned to what OBS_TIER2_SERIAL_CPUS leaves, the RUN_SERIAL tests
@@ -511,7 +531,7 @@ if [ "$stage" != build ]; then
   done
 fi
 
-if [ "$stage" = test ]; then
+if [ "$stage" = test ] || [ -n "$targets_csv" ] || [ -n "$only_tests" ]; then
   exit 0
 fi
 

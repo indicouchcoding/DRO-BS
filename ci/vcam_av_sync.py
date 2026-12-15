@@ -286,6 +286,7 @@ async def measure_mcp(args: argparse.Namespace, clip: Path, capture: Path) -> di
                 await session.writer.wait_closed()
     result = analyze(capture, EVENTS, restarted)
     result.update({"capture": str(capture), "transport": "mcp", "stats": snapshot,
+                   "stages": stage_breakdown(result.get("video_latency_ms"), result.get("audio_latency_ms"), snapshot),
                    "measured_from": "independent ffmpeg v4l2/PulseAudio capture of flash/beep probe"})
     return result
 
@@ -349,6 +350,64 @@ async def measure(args: argparse.Namespace) -> dict:
     return result
 
 
+async def video_probe(args: argparse.Namespace) -> dict:
+    """Render-to-device latency of the Virtual Camera alone: a full-canvas
+    white color source is shown and hidden at known times, so no media
+    decoding is in the path (#4119)."""
+    import av
+    import websockets
+
+    work = Path(tempfile.mkdtemp(prefix="vcam-video-probe-"))
+    capture = work / "video.mkv"
+    toggles: list[tuple[float, bool]] = []
+    async with websockets.connect(args.url, subprotocols=["obswebsocket.json"]) as ws:
+        await ws.recv()
+        await ws.send(json.dumps({"op": 1, "d": {"rpcVersion": 1}}))
+        await ws.recv()
+        video = await obs_request(ws, "GetVideoSettings")
+        scene = (await obs_request(ws, "GetCurrentProgramScene"))["currentProgramSceneName"]
+        if not (await obs_request(ws, "GetVirtualCamStatus"))["outputActive"]:
+            await obs_request(ws, "StartVirtualCam")
+            await asyncio.sleep(2)
+        created = await obs_request(ws, "CreateInput", {
+            "sceneName": scene, "inputName": SOURCE_NAME, "inputKind": "color_source_v3",
+            "inputSettings": {"color": 0xFFFFFFFF, "width": video["baseWidth"], "height": video["baseHeight"]},
+            "sceneItemEnabled": False})
+        item = created["sceneItemId"]
+        try:
+            recorder = subprocess.Popen(
+                ["ffmpeg", "-loglevel", "error", "-y", "-f", "v4l2", "-ts", "abs", "-i", args.device,
+                 "-map", "0:v", "-c:v", "ffv1", "-copyts", str(capture)])
+            await asyncio.sleep(1.5)
+            for i in range(2 * args.toggles):
+                on = i % 2 == 0
+                sent = time.time()
+                await obs_request(ws, "SetSceneItemEnabled",
+                                  {"sceneName": scene, "sceneItemId": item, "sceneItemEnabled": on})
+                toggles.append(((sent + time.time()) / 2, on))
+                await asyncio.sleep(0.7)
+            recorder.send_signal(signal.SIGINT)
+            await asyncio.to_thread(recorder.wait)
+        finally:
+            await obs_request(ws, "RemoveInput", {"inputName": SOURCE_NAME})
+    times, luma = [], []
+    with av.open(str(capture)) as container:
+        stream = container.streams.video[0]
+        for frame in container.decode(stream):
+            if frame.pts is not None:
+                times.append(float(frame.pts * stream.time_base))
+                luma.append(float(frame.to_ndarray(format="gray").mean()))
+    mid = (min(luma) + max(luma)) / 2
+    lat = []
+    for t, on in toggles:
+        edge = next((ft for ft, lv in zip(times, luma) if ft > t and (lv > mid) == on), None)
+        if edge is not None:
+            lat.append(round((edge - t) * 1000, 1))
+    fps = video["fpsNumerator"] / video["fpsDenominator"]
+    return {"fps": fps, "frame_ms": round(1000 / fps, 1), "video_latency_ms": lat,
+            "median_ms": float(np.median(lat)) if lat else None, "capture": str(capture)}
+
+
 def analyze(capture: Path, events: list[float], restarted: float | None = None) -> dict:
     flashes, beeps = read_capture(capture)
     vlag, vmatched = align(flashes, events, CLIP_SECONDS)
@@ -363,6 +422,59 @@ def analyze(capture: Path, events: list[float], restarted: float | None = None) 
         result["video_latency_ms"] = round(((vlag - restarted) % CLIP_SECONDS) * 1000, 1)
         result["audio_latency_ms"] = round(((alag - restarted) % CLIP_SECONDS) * 1000, 1)
     return result
+
+
+def _ns_to_ms(stats: dict | None, key: str) -> float | None:
+    if not stats or key not in stats or stats[key] is None:
+        return None
+    return round(float(stats[key]) / 1_000_000.0, 2)
+
+
+def stage_breakdown(
+    video_latency_ms: float | None,
+    audio_latency_ms: float | None,
+    stats: dict | None = None,
+    video_probe_ms: float | None = None,
+) -> dict:
+    """Break down Virtual Camera / OBS Audio latency by pipeline stage (#4119)."""
+    vcam_max_ms = _ns_to_ms(stats, "vcam_max_ns")
+    media_decode_ms = (
+        round(video_latency_ms - video_probe_ms, 2)
+        if video_latency_ms is not None and video_probe_ms is not None
+        else None
+    )
+    residual_video_ms = (
+        round(video_latency_ms - vcam_max_ms, 2)
+        if video_latency_ms is not None and vcam_max_ms is not None
+        else None
+    )
+    return {
+        "video_latency_ms": video_latency_ms,
+        "audio_latency_ms": audio_latency_ms,
+        "vcam_render_to_write_min_ms": _ns_to_ms(stats, "vcam_min_ns"),
+        "vcam_render_to_write_max_ms": vcam_max_ms,
+        "vcam_sync_hold_min_ms": _ns_to_ms(stats, "vcam_sync_hold_min_ns"),
+        "vcam_sync_hold_max_ms": _ns_to_ms(stats, "vcam_sync_hold_max_ns"),
+        "vcam_write_min_ms": _ns_to_ms(stats, "vcam_write_min_ns"),
+        "vcam_write_max_ms": _ns_to_ms(stats, "vcam_write_max_ns"),
+        "vmic_lead_ms": _ns_to_ms(stats, "vcam_lead_ns"),
+        "vmic_audio_path_min_ms": _ns_to_ms(stats, "vmic_min_ns"),
+        "vmic_audio_path_max_ms": _ns_to_ms(stats, "vmic_max_ns"),
+        "audio_max_buffering_ms": stats.get("audio_max_buffering_ms") if stats else None,
+        "media_decode_plus_restart_ms": media_decode_ms,
+        "residual_video_ms": residual_video_ms,
+    }
+
+
+def _run_stages_cmd(result_path: Path, video_probe_ms: float | None) -> int:
+    data = json.loads(result_path.read_text(encoding="utf-8"))
+    print(json.dumps(stage_breakdown(
+        data.get("video_latency_ms"),
+        data.get("audio_latency_ms"),
+        data.get("stats"),
+        video_probe_ms=video_probe_ms,
+    )))
+    return 0
 
 
 def main(argv: list[str]) -> int:
@@ -381,7 +493,19 @@ def main(argv: list[str]) -> int:
     a.add_argument("capture", type=Path)
     c = sub.add_parser("clip")
     c.add_argument("out", type=Path)
+    v = sub.add_parser("video-probe", help="render-to-device latency, no media source")
+    v.add_argument("--url", default="ws://127.0.0.1:4455")
+    v.add_argument("--device", default="/dev/video9")
+    v.add_argument("--toggles", type=int, default=5)
+    s = sub.add_parser("stages", help="print per-stage latency breakdown from a measure JSON")
+    s.add_argument("result", type=Path)
+    s.add_argument("--video-probe-ms", type=float, default=None)
     args = parser.parse_args(argv)
+    if args.cmd == "stages":
+        return _run_stages_cmd(args.result, args.video_probe_ms)
+    if args.cmd == "video-probe":
+        print(json.dumps(asyncio.run(video_probe(args))))
+        return 0
     if args.cmd == "clip":
         write_clip(args.out)
         print(json.dumps({"clip": str(args.out), "events": EVENTS}))

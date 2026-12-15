@@ -90,13 +90,76 @@ class GeneratorConfig(unittest.TestCase):
         for needle in (
             "CPACK_PROJECT_CONFIG_FILE",
             "CPACK_WIX_UPGRADE_GUID",
-            "CPACK_WIX_UI_REF WixUI_InstallDir",
             "CPACK_PACKAGE_EXECUTABLES obs64",
             "CPACK_CREATE_DESKTOP_LINKS obs64",
             "CPACK_WIX_ARCHITECTURE arm64",
             "set(CPACK_GENERATOR ZIP)",
         ):
             self.assertIn(needle, text)
+
+
+class BrowserSourceFeature(unittest.TestCase):
+    """The browser source is an installer feature a user can leave out."""
+
+    def component_of(self, target: str) -> str:
+        if not shutil.which("cmake"):
+            self.skipTest("cmake is unavailable")
+        helpers = (ROOT / "cmake/windows/helpers.cmake").read_text()
+        start = helpers.index("function(_obs_install_component")
+        function = helpers[start : helpers.index("endfunction()", start) + len("endfunction()")]
+        with tempfile.TemporaryDirectory() as directory:
+            script = Path(directory) / "probe.cmake"
+            script.write_text(
+                function + f'\n_obs_install_component({target} c)\nmessage(NOTICE "${{c}}")\n'
+            )
+            done = subprocess.run(
+                ["cmake", "-P", str(script)], check=True, capture_output=True, text=True
+            )
+        return done.stderr.strip()
+
+    def test_browser_targets_are_their_own_component(self):
+        self.assertEqual(self.component_of("obs-browser"), "BrowserSource")
+        self.assertEqual(self.component_of("obs-browser-helper"), "BrowserSource")
+        self.assertEqual(self.component_of("obs-ffmpeg"), "Runtime")
+        self.assertEqual(self.component_of("obs-browser-extra"), "Runtime")
+
+    def test_chromium_files_install_with_the_browser_source(self):
+        helpers = (ROOT / "cmake/windows/helpers.cmake").read_text()
+        start = helpers.index("elseif(${target} STREQUAL obs-browser)")
+        branch = helpers[start : helpers.index("/PDBALTPATH", start)]
+        self.assertNotIn("COMPONENT Runtime", branch)
+        self.assertEqual(branch.count("COMPONENT BrowserSource"), 2)
+
+    def test_installer_offers_the_feature(self):
+        config = (ROOT / "cmake/windows/cpackconfig.cmake").read_text()
+        wix = (ROOT / "cmake/windows/cpack-wix-generator.cmake").read_text()
+        self.assertIn("cpack_add_component(\n  Runtime", config)
+        runtime = config.split("cpack_add_component(\n  Runtime", 1)[1].split(")", 1)[0]
+        self.assertIn("REQUIRED", runtime)
+        browser = config.split("cpack_add_component(\n  BrowserSource", 1)[1].split(")", 1)[0]
+        self.assertNotIn("REQUIRED", browser)
+        self.assertNotIn("DISABLED", browser)
+        self.assertLess(config.index("include(CPack)"), config.index("cpack_add_component"))
+        self.assertIn("set(CPACK_WIX_UI_REF WixUI_FeatureTree)", wix)
+
+    def test_msi_packs_every_feature(self):
+        # CPack records the component list when include(CPack) runs, in
+        # defaults.cmake, before any plugin installs: the MSI got only
+        # Runtime and no browser source at all. The WIX config names both.
+        if not shutil.which("cmake"):
+            self.skipTest("cmake is unavailable")
+        wix = ROOT / "cmake/windows/cpack-wix-generator.cmake"
+        with tempfile.TemporaryDirectory() as directory:
+            probe = Path(directory) / "probe.cmake"
+            probe.write_text(
+                'set(CPACK_GENERATOR WIX)\nset(CPACK_PACKAGE_VERSION "33.0.0")\n'
+                f'set(CPACK_COMPONENTS_ALL Runtime)\ninclude("{wix.as_posix()}")\n'
+                'message(NOTICE "${CPACK_COMPONENTS_ALL}")\n'
+            )
+            done = subprocess.run(
+                ["cmake", "-P", str(probe)], check=True, capture_output=True, text=True
+            )
+        self.assertEqual(done.stderr.strip().split(";"), ["Runtime", "BrowserSource"])
 
 
 class Signature(unittest.TestCase):

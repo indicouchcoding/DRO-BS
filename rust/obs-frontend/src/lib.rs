@@ -23,3 +23,6 @@ pub use obs_gpu_status::ffi as gpu_status;
 pub use obs_hardware_profile::ffi as hardware_profile;
 /// DROBS multi-streaming destinations: `frontend/utility/obs-multistream.h`.
 pub use obs_multistream::ffi as multistream;
+/// The output file names (#6114): `frontend/utility/output-filename-format.h`
+/// and `frontend/utility/output-filename-reserve.h`.
+pub use obs_output_filename_ffi::ffi as output_filename;

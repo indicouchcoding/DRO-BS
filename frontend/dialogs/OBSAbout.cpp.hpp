@@ -33,13 +33,12 @@ OBSAbout::OBSAbout(QWidget *parent) : QDialog(parent), ui(new Ui::OBSAbout)
 	if (steam) {
 		delete ui->donate;
 	} else {
-		ui->donate->setText("&nbsp;&nbsp;<a href='https://obsproject.com/contribute'>" + QTStr("About.Donate") +
-				    "</a>");
+		ui->donate->setText("&nbsp;&nbsp;<a href='https://obs-rust.com'>" + QTStr("About.Donate") + "</a>");
 		ui->donate->setTextInteractionFlags(Qt::TextBrowserInteraction);
 		ui->donate->setOpenExternalLinks(true);
 	}
 
-	ui->getInvolved->setText("&nbsp;&nbsp;<a href='https://obsproject.com/developer-contributing'>" +
+	ui->getInvolved->setText("&nbsp;&nbsp;<a href='https://github.com/obs-rust/obs-studio'>" +
 				 QTStr("About.GetInvolved") + "</a>");
 	ui->getInvolved->setTextInteractionFlags(Qt::TextBrowserInteraction);
 	ui->getInvolved->setOpenExternalLinks(true);
@@ -68,8 +67,14 @@ void OBSAbout::ShowAbout()
 	OBSBasic *main = OBSBasic::Get();
 
 	if (main->patronJson.empty()) {
-		ui->textBrowser->setHtml("<p><a href=\"https://github.com/indicouchcoding/DRO-BS\">"
-					 "https://github.com/indicouchcoding/DRO-BS</a></p>");
+		ui->textBrowser->setHtml(
+			"<p><strong>DRO-BS is an independent fork of OBS-Studio-Rust</strong>, itself an independent "
+			"protest fork of OBS Studio. It is not affiliated with, endorsed by, or maintained by upstream "
+			"OBS Studio or the OBS Project.</p>"
+			"<p>Source &amp; Issues: <a href=\"https://github.com/indicouchcoding/DRO-BS\">"
+			"https://github.com/indicouchcoding/DRO-BS</a><br/>"
+			"Based on: <a href=\"https://github.com/obs-rust/obs-studio\">"
+			"https://github.com/obs-rust/obs-studio</a></p>");
 		return;
 	}
 
@@ -116,7 +121,7 @@ void OBSAbout::ShowAbout()
 void OBSAbout::ShowAuthors()
 {
 	std::string path;
-	QString error = QTStr("About.Error").arg("https://github.com/obsproject/obs-studio/blob/master/AUTHORS");
+	QString error = QTStr("About.Error").arg("https://github.com/obs-rust/obs-studio/blob/master/AUTHORS");
 
 	if (!GetDataFilePath(GetPlatformAuthorsFile(), path)) {
 		ui->textBrowser->setPlainText(error);
@@ -138,7 +143,7 @@ void OBSAbout::ShowAuthors()
 void OBSAbout::ShowLicense()
 {
 	std::string path;
-	QString error = QTStr("About.Error").arg("https://github.com/obsproject/obs-studio/blob/master/COPYING");
+	QString error = QTStr("About.Error").arg("https://github.com/obs-rust/obs-studio/blob/master/COPYING");
 
 	if (!GetDataFilePath("license/gplv2.txt", path)) {
 		ui->textBrowser->setPlainText(error);

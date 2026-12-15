@@ -26,7 +26,7 @@ The first three are `flatpak-runtime-reuse`'s steps, in order:
   `ci/flatpak_runtime.py --repo … --output …` from the runner's uv.
 
 The fourth is `tier2-setup-consumer`'s `Validate Prepared OFF and ON Suites`:
-extract the prepared tree with `tar --zstd`, read the image id out of the
+extract the prepared tree with `tar -xf` (plain tar or zstd), read the image id out of the
 downloaded `bundle.json`, and run one container of
 `rust/tools/linux-validate/validate.sh` with `OBS_TIER2_MODES=OFF ON`. The uv
 bind mount is resolved on the host, exactly as `$(command -v uv)` was.
@@ -160,6 +160,29 @@ def install_runtime_deps() -> int:
     for argv in (
         ['sudo', '-E', uv, 'run', '--no-project', str(CI / 'host_apt_mirrors.py')],
         ['sudo', 'apt-get', *APT_OPTIONS, 'update', '-qq'],
+    ):
+        status = run(argv)
+        if status:
+            return status
+    # Fail-open parallel .deb prefetch into /var/cache/apt/archives before apt-get install.
+    run(
+        [
+            'sudo',
+            '-E',
+            uv,
+            'run',
+            '--no-project',
+            str(CI / 'apt_fast.py'),
+            '--prefetch-only',
+            '--bootstrap-aria2',
+            *APT_OPTIONS,
+            'install',
+            '-y',
+            '--no-install-recommends',
+            *PACKAGES,
+        ]
+    )
+    return run(
         [
             'sudo',
             'apt-get',
@@ -168,12 +191,8 @@ def install_runtime_deps() -> int:
             '-y',
             '--no-install-recommends',
             *PACKAGES,
-        ],
-    ):
-        status = run(argv)
-        if status:
-            return status
-    return 0
+        ]
+    )
 
 
 def run_saved_capture_profile() -> int:
@@ -211,7 +230,6 @@ def validate_prepared_suites() -> int:
     status = run(
         [
             'tar',
-            '--zstd',
             '-xf',
             str(Path(runner_temp) / 'tier2-input' / 'tier2-tree.tar.zst'),
             '-C',

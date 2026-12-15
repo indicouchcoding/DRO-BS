@@ -14,7 +14,7 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 
-from ci_scope import scope
+from ci_scope import cross_targets, scope
 from platform_paths import LINUX, MACOS, WINDOWS, platforms
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -322,7 +322,8 @@ class CiScopeTest(unittest.TestCase):
         routed = heavy  # the two Wine jobs are pinned hosted (#5867, test_mq_runner_routing.py)
         light = {
             "ci.yml": {
-                "cancel-superseded": "ubuntu-latest", "ci-gate": "ubuntu-latest",
+                "cancel-superseded": "${{ github.event_name == 'merge_group' && vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}",
+                "ci-gate": "${{ (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && vars.FORGE_QUICK_LABELS != '' && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-latest' }}",
                 "cache-janitor": "ubuntu-latest",
                 "tier2-lane-proof": "ubuntu-latest",
             },
@@ -1089,6 +1090,17 @@ class HostNamedFilesTest(unittest.TestCase):
         for event in ("pull_request", "merge_group", "push", ""):
             got = scope(files, event=event, ref="master")
             self.assertNotIn("asan", vars(got), event)
+
+class CrossTargetsTest(unittest.TestCase):
+    def test_windows_only_cross_dirs_select_the_windows_lane(self):
+        def read(path):
+            source = ROOT / path
+            return source.read_text() if source.is_file() else ""
+
+        for path in ("plugins/obs-qsv11/obs-qsv11.cpp", "libobs-winrt/winrt-capture.cpp.hpp"):
+            with self.subTest(path=path):
+                self.assertEqual(cross_targets([path], read), "win-x64")
+
 
 if __name__ == "__main__":
     unittest.main()
