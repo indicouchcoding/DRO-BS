@@ -8,7 +8,9 @@
 `build` installs the pinned WiX .NET tool and its UI extension, then runs
 `cpack -G WIX` in an already built and packaged build directory, so the MSI
 holds the same install tree as the portable ZIP (minus the PDBs, see
-cmake/windows/cpack-wix-generator.cmake). It prints the MSI path.
+cmake/windows/cpack-wix-generator.cmake). It first stops if any file is
+installed outside every component ("Unspecified"), which the MSI would
+leave out. It prints the MSI path.
 
 `sign` signs the MSI with signtool when `WINDOWS_SIGNING_PFX_BASE64` (and
 `WINDOWS_SIGNING_PFX_PASSWORD`) are set; without them it leaves the MSI
@@ -69,6 +71,27 @@ def build(arguments: argparse.Namespace) -> int:
             return 1
     for stale in build_dir.glob("*.msi"):
         stale.unlink()
+    # The MSI packs named components only (cpack-wix-generator.cmake); a file
+    # installed without one lands in "Unspecified" and is silently left out.
+    # It left obs.dll out once, and the installed DRO-BS could not start.
+    with tempfile.TemporaryDirectory() as prefix:
+        install = ["cmake", "--install", ".", "--config", arguments.config]
+        install += ["--component", "Unspecified", "--prefix", prefix]
+        if run(install, cwd=build_dir) != 0:
+            return 1
+        stray = sorted(
+            p.relative_to(prefix).as_posix()
+            for p in Path(prefix).rglob("*")
+            if p.is_file()
+        )
+    if stray:
+        print(
+            "error: installed outside every MSI component (Unspecified):",
+            file=sys.stderr,
+        )
+        for name in stray:
+            print(f"  {name}", file=sys.stderr)
+        return 1
     if run(["cpack", "-G", "WIX", "-C", arguments.config], cwd=build_dir) != 0:
         return 1
     print(find_msi(build_dir))

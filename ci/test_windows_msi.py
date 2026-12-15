@@ -123,6 +123,18 @@ class BrowserSourceFeature(unittest.TestCase):
         self.assertEqual(self.component_of("obs-ffmpeg"), "Runtime")
         self.assertEqual(self.component_of("obs-browser-extra"), "Runtime")
 
+    def test_shared_library_dlls_install_with_their_component(self):
+        # A shared library's DLL is its RUNTIME artifact on Windows. Without a
+        # COMPONENT it fell into CMake's "Unspecified", which the MSI does not
+        # pack: the installed DRO-BS had no obs.dll, obs-frontend-api.dll or
+        # w32-pthreads.dll and could not start.
+        helpers = (ROOT / "cmake/windows/helpers.cmake").read_text()
+        install_function = helpers.index("function(_target_install_obs")
+        start = helpers.index("elseif(target_type STREQUAL SHARED_LIBRARY)", install_function)
+        branch = helpers[start : helpers.index("elseif(target_type STREQUAL MODULE_LIBRARY)", start)]
+        runtime = next(line for line in branch.splitlines() if "RUNTIME DESTINATION" in line)
+        self.assertIn("COMPONENT ${_obs_component}", runtime)
+
     def test_chromium_files_install_with_the_browser_source(self):
         helpers = (ROOT / "cmake/windows/helpers.cmake").read_text()
         start = helpers.index("elseif(${target} STREQUAL obs-browser)")
@@ -160,6 +172,42 @@ class BrowserSourceFeature(unittest.TestCase):
                 ["cmake", "-P", str(probe)], check=True, capture_output=True, text=True
             )
         self.assertEqual(done.stderr.strip().split(";"), ["Runtime", "BrowserSource"])
+
+
+class UnspecifiedComponent(unittest.TestCase):
+    """`build` refuses to make an MSI that would leave files out."""
+
+    def build(self, stray: bool) -> tuple[int, list[list[str]]]:
+        calls: list[list[str]] = []
+
+        def run(command: list[str], cwd: Path | None = None) -> int:
+            calls.append(command)
+            if "--component" in command and stray:
+                prefix = Path(command[command.index("--prefix") + 1])
+                (prefix / "bin/64bit").mkdir(parents=True, exist_ok=True)
+                (prefix / "bin/64bit/obs.dll").write_bytes(b"MZ")
+            return 0
+
+        with tempfile.TemporaryDirectory() as directory:
+            Path(directory, "x.msi").write_bytes(b"")
+            arguments = windows_msi.argparse.Namespace(build_dir=directory, config="RelWithDebInfo")
+            with patch.object(windows_msi, "run", run), patch.object(
+                windows_msi, "find_msi", lambda build_dir: Path(build_dir, "x.msi")
+            ), redirect_stdout(io.StringIO()):
+                code = windows_msi.build(arguments)
+        return code, calls
+
+    def test_files_outside_every_component_stop_the_build(self):
+        code, calls = self.build(stray=True)
+        self.assertEqual(code, 1)
+        self.assertFalse(any(c[:2] == ["cpack", "-G"] for c in calls))
+
+    def test_a_clean_tree_builds_the_msi(self):
+        code, calls = self.build(stray=False)
+        self.assertEqual(code, 0)
+        install = next(c for c in calls if "--component" in c)
+        self.assertEqual(install[install.index("--component") + 1], "Unspecified")
+        self.assertTrue(any(c[:3] == ["cpack", "-G", "WIX"] for c in calls))
 
 
 class Signature(unittest.TestCase):
