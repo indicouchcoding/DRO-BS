@@ -3,8 +3,7 @@
 	url = https://github.com/obs-rust/libdshowcapture.git
 [submodule "plugins/obs-browser"]
 	path = plugins/obs-browser
-	url = https://github.com/indicouchcoding/obs-browser.git
-	branch = drobs-main
+	url = https://github.com/obs-rust/obs-browser.git
 [submodule "plugins/obs-websocket"]
 	path = plugins/obs-websocket
 	url = https://github.com/obs-rust/obs-websocket.git
