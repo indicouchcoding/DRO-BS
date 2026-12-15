@@ -8,6 +8,11 @@
 
 if(CPACK_GENERATOR STREQUAL "WIX")
   set(CPACK_PACKAGE_NAME "DRO-BS")
+  # Add/Remove Programs shows the vendor as the publisher: DRO-BS, not the
+  # OBS Project's website it inherits (DRO-BS is an independent fork). The
+  # MSI file says DRO-BS too; the release renames it with its version.
+  set(CPACK_PACKAGE_VENDOR "DRO-BS")
+  set(CPACK_PACKAGE_FILE_NAME "DRO-BS-windows-${CPACK_WIX_ARCHITECTURE}-setup")
   # An MSI ProductVersion is numeric (major.minor.build); keep the leading
   # numeric part of the canonical OBS version.
   string(REGEX MATCH "^[0-9]+(\\.[0-9]+(\\.[0-9]+)?)?" _obs_msi_version "${CPACK_PACKAGE_VERSION}")

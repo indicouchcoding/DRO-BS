@@ -700,7 +700,8 @@ not get a line.
 - **Installer, releases and updates.** DROBS is published as GitHub
   releases with an MSI installer (Start menu and desktop shortcuts) and a
   portable ZIP. The MSI skips the System Restore point Windows would make
-  first, so it starts copying at once on slow disks. Release builds check DROBS's own signed update feed when
+  first, so it starts copying at once on slow disks, and lists DRO-BS as
+  its publisher in Add/Remove Programs. Release builds check DROBS's own signed update feed when
   they start and install a newer release with one click; they never offer
   obs-rust or OBS Studio. Test builds never update. *Windows*, DROBS. PR
   [indicouchcoding/DRO-BS#13](https://github.com/indicouchcoding/DRO-BS/pull/13),
