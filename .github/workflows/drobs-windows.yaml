@@ -45,6 +45,8 @@ jobs:
       # feed (frontend/cmake/os-windows.cmake); test builds never update.
       OBS_RUST_VERSION: ${{ inputs.release_version }}
       DROBS_UPDATES: ${{ inputs.release_version && '1' || '' }}
+      # The Chat dock's Twitch sign-in (frontend/cmake/feature-chat.cmake).
+      DROBS_TWITCH_CLIENT_ID: ${{ secrets.DROBS_TWITCH_CLIENT_ID }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:

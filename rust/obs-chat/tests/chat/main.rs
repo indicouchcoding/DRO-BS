@@ -6,3 +6,4 @@ mod emotes;
 mod ffi;
 mod irc;
 mod twitch;
+mod twitch_auth;

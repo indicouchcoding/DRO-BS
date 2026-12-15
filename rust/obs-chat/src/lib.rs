@@ -7,6 +7,7 @@
 
 pub mod emotes;
 pub mod ffi;
+pub mod twitch_auth;
 
 /// One IRCv3 line.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

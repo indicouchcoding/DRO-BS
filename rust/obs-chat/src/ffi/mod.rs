@@ -483,3 +483,133 @@ pub unsafe extern "C" fn obs_chat_catalog_badge(
     }
     owned(art.url.clone())
 }
+
+pub const OBS_CHAT_TOKEN_GRANTED: c_int = 0;
+pub const OBS_CHAT_TOKEN_PENDING: c_int = 1;
+pub const OBS_CHAT_TOKEN_SLOW_DOWN: c_int = 2;
+pub const OBS_CHAT_TOKEN_RESTART: c_int = 3;
+pub const OBS_CHAT_TOKEN_FAILED: c_int = 4;
+
+/// Writes an owned copy of `s` to `out` when `out` is not null.
+///
+/// # Safety
+/// `out` is null or writable.
+unsafe fn put(out: *mut *mut c_char, s: &str) {
+    // SAFETY: the caller's contract.
+    if let Some(slot) = unsafe { out.as_mut() } {
+        *slot = owned(s.to_owned());
+    }
+}
+
+/// Reads Twitch's device authorization answer. On true, the strings are
+/// written (free each with `obs_chat_string_free`) and the numbers set.
+///
+/// # Safety
+/// `json` is null or a NUL-terminated string; every out pointer is null or
+/// writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_chat_auth_device(
+    json: *const c_char,
+    device_code: *mut *mut c_char,
+    user_code: *mut *mut c_char,
+    verification_uri: *mut *mut c_char,
+    interval: *mut u64,
+    expires_in: *mut u64,
+) -> bool {
+    // SAFETY: the caller's contract.
+    let Some(d) = (unsafe { text(json) }).and_then(crate::twitch_auth::parse_device_code) else {
+        return false;
+    };
+    // SAFETY: the caller's contract, for each out pointer.
+    unsafe {
+        put(device_code, &d.device_code);
+        put(user_code, &d.user_code);
+        put(verification_uri, &d.verification_uri);
+        if let Some(i) = interval.as_mut() {
+            *i = d.interval;
+        }
+        if let Some(e) = expires_in.as_mut() {
+            *e = d.expires_in;
+        }
+    }
+    true
+}
+
+/// Reads a token answer (HTTP `status` and body) as OBS_CHAT_TOKEN_*. For
+/// GRANTED the tokens are written (free with `obs_chat_string_free`); for
+/// FAILED `*access_token` gets the reason.
+///
+/// # Safety
+/// `json` is null or a NUL-terminated string; every out pointer is null or
+/// writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_chat_auth_token(
+    status: u16,
+    json: *const c_char,
+    access_token: *mut *mut c_char,
+    refresh_token: *mut *mut c_char,
+    expires_in: *mut u64,
+) -> c_int {
+    use crate::twitch_auth::TokenOutcome;
+    // SAFETY: the caller's contract.
+    let outcome = crate::twitch_auth::parse_token(status, unsafe { text(json) }.unwrap_or(""));
+    match outcome {
+        TokenOutcome::Granted {
+            access_token: a,
+            refresh_token: r,
+            expires_in: e,
+        } => {
+            // SAFETY: the caller's contract, for each out pointer.
+            unsafe {
+                put(access_token, &a);
+                put(refresh_token, &r);
+                if let Some(slot) = expires_in.as_mut() {
+                    *slot = e;
+                }
+            }
+            OBS_CHAT_TOKEN_GRANTED
+        }
+        TokenOutcome::Pending => OBS_CHAT_TOKEN_PENDING,
+        TokenOutcome::SlowDown => OBS_CHAT_TOKEN_SLOW_DOWN,
+        TokenOutcome::Restart => OBS_CHAT_TOKEN_RESTART,
+        TokenOutcome::Failed(reason) => {
+            // SAFETY: the caller's contract.
+            unsafe { put(access_token, &reason) };
+            OBS_CHAT_TOKEN_FAILED
+        }
+    }
+}
+
+/// Reads `id.twitch.tv/oauth2/validate`: the signed-in user's id and login.
+///
+/// # Safety
+/// `json` is null or a NUL-terminated string; the out pointers are null or
+/// writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_chat_auth_validate(
+    json: *const c_char,
+    user_id: *mut *mut c_char,
+    login: *mut *mut c_char,
+) -> bool {
+    // SAFETY: the caller's contract.
+    let Some((id, name)) = (unsafe { text(json) }).and_then(crate::twitch_auth::parse_validate)
+    else {
+        return false;
+    };
+    // SAFETY: the caller's contract.
+    unsafe {
+        put(user_id, &id);
+        put(login, &name);
+    }
+    true
+}
+
+/// Whether `id` is a Client ID this build can sign in with.
+///
+/// # Safety
+/// `id` is null or a NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_chat_auth_valid_client_id(id: *const c_char) -> bool {
+    // SAFETY: the caller's contract.
+    unsafe { text(id) }.is_some_and(crate::twitch_auth::valid_client_id)
+}

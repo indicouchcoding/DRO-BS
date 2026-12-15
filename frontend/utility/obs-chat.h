@@ -5,6 +5,7 @@
  * lines parsed into chat messages, alert events and moderation. Strings
  * are UTF-8. */
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -100,6 +101,23 @@ size_t obs_chat_catalog_load_badges(struct obs_chat_catalog *catalog, int scope,
 /* A set/version badge's image URL (title in *title if not NULL); NULL when
  * unknown. Free both with obs_chat_string_free. */
 char *obs_chat_catalog_badge(const struct obs_chat_catalog *catalog, const char *key, char **title);
+
+/* Twitch sign-in (device code grant, public client). */
+#define OBS_CHAT_TOKEN_GRANTED 0
+#define OBS_CHAT_TOKEN_PENDING 1   /* not approved yet: poll again */
+#define OBS_CHAT_TOKEN_SLOW_DOWN 2 /* add 5 s to the poll interval */
+#define OBS_CHAT_TOKEN_RESTART 3   /* expired, refused or revoked: sign in again */
+#define OBS_CHAT_TOKEN_FAILED 4    /* try later; *access_token gets the reason */
+
+/* Reads the oauth2/device answer; strings are owned (obs_chat_string_free). */
+bool obs_chat_auth_device(const char *json, char **device_code, char **user_code, char **verification_uri,
+			  uint64_t *interval, uint64_t *expires_in);
+/* Reads an oauth2/token answer as OBS_CHAT_TOKEN_*. */
+int obs_chat_auth_token(uint16_t status, const char *json, char **access_token, char **refresh_token,
+			uint64_t *expires_in);
+/* Reads oauth2/validate: the signed-in user's id and login. */
+bool obs_chat_auth_validate(const char *json, char **user_id, char **login);
+bool obs_chat_auth_valid_client_id(const char *id);
 
 #ifdef __cplusplus
 }

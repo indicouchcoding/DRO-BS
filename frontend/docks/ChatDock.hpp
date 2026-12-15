@@ -16,6 +16,8 @@
 #include <QTextBrowser>
 
 #include <deque>
+#include <functional>
+#include <vector>
 
 class OBSBasic;
 class QLabel;
@@ -87,6 +89,30 @@ private:
 	QNetworkAccessManager *api = nullptr;
 	bool globalsLoaded = false;
 	QString roomId;
+
+	/* Twitch sign-in (badge art): device code grant, public client. */
+	QPushButton *twitchButton = nullptr;
+	QLabel *twitchStatus = nullptr;
+	QTimer *pollTimer = nullptr;
+	QString deviceCode;
+	int pollSeconds = 5;
+	qint64 pollDeadline = 0;
+	QString accessToken;
+	QString refreshToken;
+	QString twitchLogin;
+	bool refreshing = false;
+	std::vector<std::function<void(bool)>> refreshWaiters;
+	bool globalBadgesLoaded = false;
+
+	void StartTwitchSignIn();
+	void PollTwitchToken();
+	void TwitchGranted(const QString &access, const QString &refresh);
+	void SignOutTwitch();
+	void UpdateTwitchUi(const QString &note = QString());
+	/* Refreshes the access token, then calls `then` with whether it worked. */
+	void RefreshTwitchToken(std::function<void(bool)> then);
+	void LoadBadges();
+	void LoadBadgeSet(const QString &url, int scope, bool retried);
 
 	void LoadGlobalEmotes();
 	void LoadChannelEmotes(const QString &id);

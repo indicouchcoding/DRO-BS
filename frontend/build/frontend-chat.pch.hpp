@@ -17,6 +17,8 @@
 
 #include <QBuffer>
 #include <QColor>
+#include <QDateTime>
+#include <QDesktopServices>
 #include <QHBoxLayout>
 #include <QImage>
 #include <QImageReader>

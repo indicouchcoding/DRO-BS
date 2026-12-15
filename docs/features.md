@@ -694,7 +694,9 @@ not get a line.
   channel's chat without a browser dock, styled like Twitch's own dark
   chat: names in their colors, badges, Twitch emotes plus the channel's
   and global 7TV, BetterTTV and FrankerFaceZ emotes (animated while the
-  dock is on screen, still in low-spec mode), /me, cheers, and highlighted
+  dock is on screen, still in low-spec mode), Twitch's badge images after
+  Connect Twitch (a code entered once at twitch.tv/activate; no app secret
+  in DRO-BS), /me, cheers, and highlighted
   subs, gifts and raids. It reads chat anonymously (no sign-in), keeps the
   last 250 lines, follows moderators' deletes, timeouts and clears,
   reconnects on its own and remembers the channel. *All*, DROBS. PRs

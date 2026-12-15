@@ -46,6 +46,53 @@ QImage Blank(int height)
 	return blank;
 }
 
+#ifdef DROBS_TWITCH_CLIENT_ID
+constexpr const char *kTwitchClientId = DROBS_TWITCH_CLIENT_ID;
+#else
+constexpr const char *kTwitchClientId = "";
+#endif
+/* What the chat dock asks Twitch for: reading chat, which it does anyway.
+ * Badge art itself needs no scope, only a user token. */
+constexpr const char *kTwitchScopes = "chat:read";
+
+bool TwitchSignInAvailable()
+{
+	return obs_chat_auth_valid_client_id(kTwitchClientId);
+}
+
+QNetworkRequest FormRequest(const char *url)
+{
+	QNetworkRequest request{QUrl(url)};
+	request.setHeader(QNetworkRequest::ContentTypeHeader, "application/x-www-form-urlencoded");
+	return request;
+}
+
+/* An application/x-www-form-urlencoded body. */
+QByteArray Form(std::initializer_list<std::pair<const char *, QString>> fields)
+{
+	QByteArray body;
+	for (const auto &[key, value] : fields) {
+		if (!body.isEmpty()) {
+			body += '&';
+		}
+		body += QByteArray(key) + '=' + QUrl::toPercentEncoding(value);
+	}
+	return body;
+}
+
+int HttpStatus(QNetworkReply *reply)
+{
+	return reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+}
+
+/* Takes an owned string from obs-chat. */
+QString Take(char *s)
+{
+	QString out = QString::fromUtf8(s ? s : "");
+	obs_chat_string_free(s);
+	return out;
+}
+
 QString Str(const obs_chat_event *event, int field)
 {
 	return QString::fromUtf8(obs_chat_event_string(event, field));
@@ -185,6 +232,16 @@ ChatDock::ChatDock(OBSBasic *main) : QDockWidget(main)
 	status->setWordWrap(true);
 	layout->addWidget(status);
 
+	auto *twitchRow = new QHBoxLayout();
+	twitchStatus = new QLabel(content);
+	twitchStatus->setWordWrap(true);
+	twitchStatus->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::LinksAccessibleByMouse);
+	twitchStatus->setOpenExternalLinks(true);
+	twitchButton = new QPushButton(content);
+	twitchRow->addWidget(twitchStatus, 1);
+	twitchRow->addWidget(twitchButton);
+	layout->addLayout(twitchRow);
+
 	view = new ChatView(content);
 	layout->addWidget(view, 1);
 
@@ -197,6 +254,32 @@ ChatDock::ChatDock(OBSBasic *main) : QDockWidget(main)
 	 * on screen, and never in low-spec mode. */
 	connect(this, &QDockWidget::visibilityChanged, this,
 		[this, main](bool visible) { view->SetAnimating(visible && !main->LowSpecMode()); });
+
+	pollTimer = new QTimer(this);
+	pollTimer->setSingleShot(true);
+	connect(pollTimer, &QTimer::timeout, this, &ChatDock::PollTwitchToken);
+	connect(twitchButton, &QPushButton::clicked, this, [this]() {
+		if (!accessToken.isEmpty()) {
+			SignOutTwitch();
+		} else if (!deviceCode.isEmpty()) {
+			deviceCode.clear();
+			pollTimer->stop();
+			UpdateTwitchUi();
+		} else {
+			StartTwitchSignIn();
+		}
+	});
+	config_t *user = App()->GetUserConfig();
+	auto saved_string = [user](const char *key) {
+		const char *value = config_get_string(user, "DROBS", key);
+		return QString::fromUtf8(value ? value : "");
+	};
+	if (TwitchSignInAvailable()) {
+		accessToken = saved_string("TwitchAccessToken");
+		refreshToken = saved_string("TwitchRefreshToken");
+		twitchLogin = saved_string("TwitchLogin");
+	}
+	UpdateTwitchUi();
 
 	retryTimer = new QTimer(this);
 	retryTimer->setSingleShot(true);
@@ -262,6 +345,254 @@ void ChatDock::LoadEmotes(const QString &url, int provider, int scope)
 	});
 }
 
+void ChatDock::UpdateTwitchUi(const QString &note)
+{
+	const bool available = TwitchSignInAvailable();
+	twitchButton->setVisible(available);
+	twitchStatus->setVisible(available);
+	if (!available) {
+		return;
+	}
+	if (!accessToken.isEmpty()) {
+		twitchButton->setText(QTStr("DROBS.Chat.Twitch.SignOut"));
+		twitchStatus->setText(QTStr("DROBS.Chat.Twitch.SignedIn").arg(twitchLogin.toHtmlEscaped()));
+	} else if (!deviceCode.isEmpty()) {
+		twitchButton->setText(QTStr("Cancel"));
+	} else {
+		twitchButton->setText(QTStr("DROBS.Chat.Twitch.Connect"));
+		twitchStatus->setText(note.isEmpty() ? QTStr("DROBS.Chat.Twitch.Why") : note);
+	}
+}
+
+void ChatDock::StartTwitchSignIn()
+{
+	QNetworkReply *reply = api->post(FormRequest("https://id.twitch.tv/oauth2/device"),
+					 Form({{"client_id", kTwitchClientId}, {"scopes", kTwitchScopes}}));
+	twitchButton->setEnabled(false);
+	connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+		reply->deleteLater();
+		twitchButton->setEnabled(true);
+		char *code = nullptr, *userCode = nullptr, *uri = nullptr;
+		uint64_t interval = 5, expires = 1800;
+		const QByteArray body = reply->readAll();
+		if (!obs_chat_auth_device(body.constData(), &code, &userCode, &uri, &interval, &expires)) {
+			blog(LOG_WARNING, "[Chat] Twitch sign-in: HTTP %d", HttpStatus(reply));
+			UpdateTwitchUi(QTStr("DROBS.Chat.Twitch.Failed"));
+			return;
+		}
+		deviceCode = Take(code);
+		const QString shownCode = Take(userCode);
+		const QString page = Take(uri);
+		pollSeconds = static_cast<int>(std::clamp<uint64_t>(interval, 1, 60));
+		pollDeadline = QDateTime::currentSecsSinceEpoch() + static_cast<qint64>(expires);
+		UpdateTwitchUi();
+		twitchStatus->setText(
+			QTStr("DROBS.Chat.Twitch.Code")
+				.arg(QString("<a href=\"%1\">twitch.tv/activate</a>").arg(page.toHtmlEscaped()),
+				     QString("<b>%1</b>").arg(shownCode.toHtmlEscaped())));
+		/* The page carries the code: the user only has to approve. */
+		QDesktopServices::openUrl(QUrl(page));
+		pollTimer->start(pollSeconds * 1000);
+	});
+}
+
+void ChatDock::PollTwitchToken()
+{
+	if (deviceCode.isEmpty()) {
+		return;
+	}
+	if (QDateTime::currentSecsSinceEpoch() > pollDeadline) {
+		deviceCode.clear();
+		UpdateTwitchUi(QTStr("DROBS.Chat.Twitch.CodeExpired"));
+		return;
+	}
+	QNetworkReply *reply = api->post(FormRequest("https://id.twitch.tv/oauth2/token"),
+					 Form({{"client_id", kTwitchClientId},
+					       {"scopes", kTwitchScopes},
+					       {"device_code", deviceCode},
+					       {"grant_type", "urn:ietf:params:oauth:grant-type:device_code"}}));
+	const QString forCode = deviceCode;
+	connect(reply, &QNetworkReply::finished, this, [this, reply, forCode]() {
+		reply->deleteLater();
+		if (forCode != deviceCode) {
+			return; /* cancelled */
+		}
+		char *access = nullptr, *refresh = nullptr;
+		uint64_t expires = 0;
+		const QByteArray body = reply->readAll();
+		const int outcome = obs_chat_auth_token(static_cast<uint16_t>(HttpStatus(reply)), body.constData(),
+							&access, &refresh, &expires);
+		switch (outcome) {
+		case OBS_CHAT_TOKEN_GRANTED:
+			deviceCode.clear();
+			TwitchGranted(Take(access), Take(refresh));
+			return;
+		case OBS_CHAT_TOKEN_SLOW_DOWN:
+			pollSeconds += 5;
+			break;
+		case OBS_CHAT_TOKEN_RESTART:
+			deviceCode.clear();
+			UpdateTwitchUi(QTStr("DROBS.Chat.Twitch.CodeExpired"));
+			return;
+		case OBS_CHAT_TOKEN_FAILED:
+			blog(LOG_INFO, "[Chat] Twitch sign-in poll: %s", Take(access).toUtf8().constData());
+			break;
+		default:
+			break;
+		}
+		pollTimer->start(pollSeconds * 1000);
+	});
+}
+
+void ChatDock::TwitchGranted(const QString &access, const QString &refresh)
+{
+	accessToken = access;
+	refreshToken = refresh;
+	config_t *user = App()->GetUserConfig();
+	config_set_string(user, "DROBS", "TwitchAccessToken", accessToken.toUtf8().constData());
+	config_set_string(user, "DROBS", "TwitchRefreshToken", refreshToken.toUtf8().constData());
+
+	QNetworkRequest request{QUrl("https://id.twitch.tv/oauth2/validate")};
+	request.setRawHeader("Authorization", "OAuth " + accessToken.toUtf8());
+	QNetworkReply *reply = api->get(request);
+	connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+		reply->deleteLater();
+		char *id = nullptr, *login = nullptr;
+		const QByteArray body = reply->readAll();
+		if (obs_chat_auth_validate(body.constData(), &id, &login)) {
+			obs_chat_string_free(id);
+			twitchLogin = Take(login);
+			config_set_string(App()->GetUserConfig(), "DROBS", "TwitchLogin",
+					  twitchLogin.toUtf8().constData());
+		}
+		UpdateTwitchUi();
+	});
+	UpdateTwitchUi();
+	globalBadgesLoaded = false;
+	LoadBadges();
+}
+
+void ChatDock::SignOutTwitch()
+{
+	if (!accessToken.isEmpty()) {
+		/* Let Twitch forget the token too; the answer does not matter. */
+		QNetworkReply *reply = api->post(FormRequest("https://id.twitch.tv/oauth2/revoke"),
+						 Form({{"client_id", kTwitchClientId}, {"token", accessToken}}));
+		connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);
+	}
+	accessToken.clear();
+	refreshToken.clear();
+	twitchLogin.clear();
+	config_t *user = App()->GetUserConfig();
+	for (const char *key : {"TwitchAccessToken", "TwitchRefreshToken", "TwitchLogin"}) {
+		config_remove_value(user, "DROBS", key);
+	}
+	obs_chat_catalog_load_badges(catalog, OBS_CHAT_SCOPE_GLOBAL, "");
+	obs_chat_catalog_load_badges(catalog, OBS_CHAT_SCOPE_CHANNEL, "");
+	globalBadgesLoaded = false;
+	UpdateTwitchUi();
+}
+
+void ChatDock::RefreshTwitchToken(std::function<void(bool)> then)
+{
+	refreshWaiters.push_back(std::move(then));
+	if (refreshing) {
+		return;
+	}
+	auto finish = [this](bool ok) {
+		refreshing = false;
+		auto waiters = std::move(refreshWaiters);
+		refreshWaiters.clear();
+		for (auto &w : waiters) {
+			w(ok);
+		}
+	};
+	if (refreshToken.isEmpty()) {
+		SignOutTwitch();
+		UpdateTwitchUi(QTStr("DROBS.Chat.Twitch.Expired"));
+		finish(false);
+		return;
+	}
+	refreshing = true;
+	QNetworkReply *reply =
+		api->post(FormRequest("https://id.twitch.tv/oauth2/token"), Form({{"client_id", kTwitchClientId},
+										  {"grant_type", "refresh_token"},
+										  {"refresh_token", refreshToken}}));
+	connect(reply, &QNetworkReply::finished, this, [this, reply, finish]() {
+		reply->deleteLater();
+		char *access = nullptr, *refresh = nullptr;
+		uint64_t expires = 0;
+		const QByteArray body = reply->readAll();
+		const int outcome = obs_chat_auth_token(static_cast<uint16_t>(HttpStatus(reply)), body.constData(),
+							&access, &refresh, &expires);
+		if (outcome == OBS_CHAT_TOKEN_GRANTED) {
+			accessToken = Take(access);
+			const QString newRefresh = Take(refresh);
+			if (!newRefresh.isEmpty()) {
+				refreshToken = newRefresh;
+			}
+			config_t *user = App()->GetUserConfig();
+			config_set_string(user, "DROBS", "TwitchAccessToken", accessToken.toUtf8().constData());
+			config_set_string(user, "DROBS", "TwitchRefreshToken", refreshToken.toUtf8().constData());
+			finish(true);
+			return;
+		}
+		obs_chat_string_free(access);
+		if (outcome == OBS_CHAT_TOKEN_RESTART) {
+			/* A public client's refresh token lasts 30 days. */
+			SignOutTwitch();
+			UpdateTwitchUi(QTStr("DROBS.Chat.Twitch.Expired"));
+		}
+		finish(false);
+	});
+}
+
+void ChatDock::LoadBadges()
+{
+	if (accessToken.isEmpty()) {
+		return;
+	}
+	if (!globalBadgesLoaded) {
+		globalBadgesLoaded = true;
+		LoadBadgeSet("https://api.twitch.tv/helix/chat/badges/global", OBS_CHAT_SCOPE_GLOBAL, false);
+	}
+	if (!roomId.isEmpty()) {
+		LoadBadgeSet("https://api.twitch.tv/helix/chat/badges?broadcaster_id=" + roomId, OBS_CHAT_SCOPE_CHANNEL,
+			     false);
+	}
+}
+
+void ChatDock::LoadBadgeSet(const QString &url, int scope, bool retried)
+{
+	QNetworkRequest request{QUrl(url)};
+	request.setRawHeader("Client-Id", kTwitchClientId);
+	request.setRawHeader("Authorization", "Bearer " + accessToken.toUtf8());
+	QNetworkReply *reply = api->get(request);
+	const QString forRoom = roomId;
+	connect(reply, &QNetworkReply::finished, this, [this, reply, url, scope, retried, forRoom]() {
+		reply->deleteLater();
+		if (!catalog || (scope == OBS_CHAT_SCOPE_CHANNEL && forRoom != roomId)) {
+			return;
+		}
+		const int status = HttpStatus(reply);
+		if (status == 401 && !retried) {
+			RefreshTwitchToken([this, url, scope](bool ok) {
+				if (ok) {
+					LoadBadgeSet(url, scope, true);
+				}
+			});
+			return;
+		}
+		if (status != 200) {
+			blog(LOG_INFO, "[Chat] Twitch badges: HTTP %d", status);
+			return;
+		}
+		const size_t count = obs_chat_catalog_load_badges(catalog, scope, reply->readAll().constData());
+		blog(LOG_INFO, "[Chat] %zu Twitch badge versions (%s)", count,
+		     scope == OBS_CHAT_SCOPE_GLOBAL ? "global" : "channel");
+	});
+}
+
 void ChatDock::LoadGlobalEmotes()
 {
 	if (globalsLoaded) {
@@ -279,6 +610,7 @@ void ChatDock::LoadChannelEmotes(const QString &id)
 	for (int provider : {OBS_CHAT_PROVIDER_7TV, OBS_CHAT_PROVIDER_BTTV, OBS_CHAT_PROVIDER_FFZ}) {
 		obs_chat_catalog_load(catalog, provider, OBS_CHAT_SCOPE_CHANNEL, "");
 	}
+	obs_chat_catalog_load_badges(catalog, OBS_CHAT_SCOPE_CHANNEL, "");
 	if (id.isEmpty()) {
 		return;
 	}
@@ -286,6 +618,7 @@ void ChatDock::LoadChannelEmotes(const QString &id)
 	LoadEmotes("https://api.betterttv.net/3/cached/users/twitch/" + id, OBS_CHAT_PROVIDER_BTTV,
 		   OBS_CHAT_SCOPE_CHANNEL);
 	LoadEmotes("https://api.frankerfacez.com/v1/room/id/" + id, OBS_CHAT_PROVIDER_FFZ, OBS_CHAT_SCOPE_CHANNEL);
+	LoadBadges();
 }
 
 void ChatDock::SetStatus(const QString &text, bool error)
