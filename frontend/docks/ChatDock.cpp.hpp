@@ -218,6 +218,14 @@ void ChatView::Loaded(const QUrl &url, const QByteArray &bytes)
 	viewport()->update();
 }
 
+void ChatDock::Create(OBSBasic *main)
+{
+	auto *dock = new ChatDock(main);
+	main->AddDockWidget(dock, Qt::RightDockWidgetArea);
+	/* The saved dock layout shows it again if the user had it open. */
+	dock->setVisible(false);
+}
+
 ChatDock::ChatDock(OBSBasic *main) : QDockWidget(main)
 {
 	setObjectName("drobsChatDock");
@@ -1057,6 +1065,94 @@ QColor Rgba(uint32_t rgba)
 		      static_cast<int>((rgba >> 8) & 0xff), static_cast<int>(rgba & 0xff));
 }
 
+using PaintStops = std::vector<std::pair<float, QColor>>;
+
+PaintStops PaintStopsOf(const obs_chat_paint *paint)
+{
+	PaintStops stops;
+	const size_t count = obs_chat_paint_stop(paint, 0, nullptr, nullptr);
+	for (size_t i = 0; i < count; i++) {
+		float at = 0.0f;
+		uint32_t rgba = 0;
+		obs_chat_paint_stop(paint, i, &at, &rgba);
+		stops.emplace_back(at, Rgba(rgba));
+	}
+	return stops;
+}
+
+void SetStops(QGradient &g, const PaintStops &stops, bool repeat)
+{
+	for (const auto &[at, c] : stops) {
+		g.setColorAt(at, c);
+	}
+	g.setSpread(repeat ? QGradient::RepeatSpread : QGradient::PadSpread);
+}
+
+/* The paint's fill over a w x h name. CSS angles: 0 points up, 90 right. */
+QBrush PaintBrush(const obs_chat_paint *paint, const PaintStops &stops, int w, int h)
+{
+	float angle = 90.0f;
+	bool repeat = false;
+	const int shape = obs_chat_paint_shape(paint, &angle, &repeat);
+	const QPointF mid(w / 2.0, h / 2.0);
+	if (shape == OBS_CHAT_PAINT_RADIAL) {
+		QRadialGradient g(mid, std::max(w, h) / 2.0);
+		SetStops(g, stops, repeat);
+		return QBrush(g);
+	}
+	if (shape == OBS_CHAT_PAINT_LINEAR) {
+		const double rad = qDegreesToRadians(static_cast<double>(angle));
+		const QPointF dir(std::sin(rad), -std::cos(rad));
+		const double len = std::abs(w * dir.x()) + std::abs(h * dir.y());
+		QLinearGradient g(mid - dir * (len / 2.0), mid + dir * (len / 2.0));
+		SetStops(g, stops, repeat);
+		return QBrush(g);
+	}
+	/* An image paint: its first color. */
+	return QBrush(stops.front().second);
+}
+
+/* Shadows: the name's shape in the shadow color, offset and widened by
+ * the blur radius (an outline, not a real blur). */
+void DrawPaintShadows(QPainter &painter, const obs_chat_paint *paint, const QPainterPath &path)
+{
+	const size_t count = obs_chat_paint_shadow(paint, 0, nullptr, nullptr, nullptr, nullptr);
+	for (size_t i = 0; i < count; i++) {
+		float x = 0.0f, y = 0.0f, radius = 0.0f;
+		uint32_t rgba = 0;
+		obs_chat_paint_shadow(paint, i, &x, &y, &radius, &rgba);
+		const QColor shade = Rgba(rgba);
+		painter.save();
+		painter.translate(x, y);
+		painter.setPen(QPen(shade, std::clamp(radius, 0.5f, 3.0f), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+		painter.setBrush(shade);
+		painter.drawPath(path);
+		painter.restore();
+	}
+}
+
+QImage DrawPaintedName(const obs_chat_paint *paint, const PaintStops &stops, const QString &display, QFont font,
+		       qreal dpr)
+{
+	font.setBold(true);
+	const QFontMetrics metrics(font);
+	const int pad = 2;
+	const int w = metrics.horizontalAdvance(display) + pad * 2;
+	const int h = metrics.height();
+	QImage image(QSize(w, h) * dpr, QImage::Format_ARGB32_Premultiplied);
+	image.setDevicePixelRatio(dpr);
+	image.fill(Qt::transparent);
+
+	QPainterPath path;
+	path.addText(pad, metrics.ascent(), font, display);
+	QPainter painter(&image);
+	painter.setRenderHint(QPainter::Antialiasing);
+	DrawPaintShadows(painter, paint, path);
+	painter.fillPath(path, PaintBrush(paint, stops, w, h));
+	painter.end();
+	return image;
+}
+
 } // namespace
 
 /* A chatter's name: in their Twitch color, or drawn with their 7TV paint
@@ -1069,18 +1165,7 @@ QString ChatDock::PaintedName(const QString &userId, const QString &display, con
 	if (!paint) {
 		return plain;
 	}
-
-	float angle = 90.0f;
-	bool repeat = false;
-	const int shape = obs_chat_paint_shape(paint, &angle, &repeat);
-	std::vector<std::pair<float, QColor>> stops;
-	const size_t stopCount = obs_chat_paint_stop(paint, 0, nullptr, nullptr);
-	for (size_t i = 0; i < stopCount; i++) {
-		float at = 0.0f;
-		uint32_t rgba = 0;
-		obs_chat_paint_stop(paint, i, &at, &rgba);
-		stops.emplace_back(at, Rgba(rgba));
-	}
+	const PaintStops stops = PaintStopsOf(paint);
 	if (stops.empty()) {
 		return plain;
 	}
@@ -1089,66 +1174,7 @@ QString ChatDock::PaintedName(const QString &userId, const QString &display, con
 	url.setScheme("drobs-paint");
 	url.setPath(Take(obs_chat_paint_id(paint)) + "/" + display);
 	if (!view->HasImage(url)) {
-		QFont font = view->font();
-		font.setBold(true);
-		const QFontMetrics metrics(font);
-		const qreal dpr = view->devicePixelRatioF();
-		const int pad = 2;
-		const int w = metrics.horizontalAdvance(display) + pad * 2;
-		const int h = metrics.height();
-		QImage image(QSize(w, h) * dpr, QImage::Format_ARGB32_Premultiplied);
-		image.setDevicePixelRatio(dpr);
-		image.fill(Qt::transparent);
-
-		QPainterPath path;
-		path.addText(pad, metrics.ascent(), font, display);
-		QPainter painter(&image);
-		painter.setRenderHint(QPainter::Antialiasing);
-
-		/* Shadows: the name's shape in the shadow color, offset and
-		 * widened by the blur radius (an outline, not a real blur). */
-		const size_t shadowCount = obs_chat_paint_shadow(paint, 0, nullptr, nullptr, nullptr, nullptr);
-		for (size_t i = 0; i < shadowCount; i++) {
-			float x = 0.0f, y = 0.0f, radius = 0.0f;
-			uint32_t rgba = 0;
-			obs_chat_paint_shadow(paint, i, &x, &y, &radius, &rgba);
-			const QColor shade = Rgba(rgba);
-			painter.save();
-			painter.translate(x, y);
-			painter.setPen(QPen(shade, std::clamp(radius, 0.5f, 3.0f), Qt::SolidLine, Qt::RoundCap,
-					    Qt::RoundJoin));
-			painter.setBrush(shade);
-			painter.drawPath(path);
-			painter.restore();
-		}
-
-		QBrush brush;
-		if (shape == OBS_CHAT_PAINT_RADIAL) {
-			QRadialGradient g(QPointF(w / 2.0, h / 2.0), std::max(w, h) / 2.0);
-			for (const auto &[at, c] : stops) {
-				g.setColorAt(at, c);
-			}
-			g.setSpread(repeat ? QGradient::RepeatSpread : QGradient::PadSpread);
-			brush = QBrush(g);
-		} else if (shape == OBS_CHAT_PAINT_LINEAR) {
-			/* CSS angles: 0 points up, 90 to the right. */
-			const double rad = qDegreesToRadians(static_cast<double>(angle));
-			const QPointF dir(std::sin(rad), -std::cos(rad));
-			const double len = std::abs(w * dir.x()) + std::abs(h * dir.y());
-			const QPointF mid(w / 2.0, h / 2.0);
-			QLinearGradient g(mid - dir * (len / 2.0), mid + dir * (len / 2.0));
-			for (const auto &[at, c] : stops) {
-				g.setColorAt(at, c);
-			}
-			g.setSpread(repeat ? QGradient::RepeatSpread : QGradient::PadSpread);
-			brush = QBrush(g);
-		} else {
-			/* An image paint: its first color. */
-			brush = QBrush(stops.front().second);
-		}
-		painter.fillPath(path, brush);
-		painter.end();
-		view->SetImage(url, image);
+		view->SetImage(url, DrawPaintedName(paint, stops, display, view->font(), view->devicePixelRatioF()));
 	}
 	return QString("<img src=\"%1\" title=\"%2\" alt=\"%2\" style=\"vertical-align:middle\">")
 		.arg(url.toString(QUrl::FullyEncoded).toHtmlEscaped(), display.toHtmlEscaped());
