@@ -1159,7 +1159,7 @@ QImage DrawPaintedName(const obs_chat_paint *paint, const PaintStops &stops, con
  * (a gradient across the name, with its shadows) as an image. */
 QString ChatDock::PaintedName(const QString &userId, const QString &display, const QString &color)
 {
-	const QString plain = QString("<b style=\"color:%1\">%2</b>").arg(color, display.toHtmlEscaped());
+	QString plain = QString("<b style=\"color:%1\">%2</b>").arg(color, display.toHtmlEscaped());
 	const obs_chat_paint *paint =
 		userId.isEmpty() ? nullptr : obs_chat_catalog_7tv_paint(catalog, userId.toUtf8().constData());
 	if (!paint) {
