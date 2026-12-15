@@ -148,7 +148,7 @@ static bool enum_luids(void *param, uint32_t idx, uint64_t luid)
 	return true;
 }
 
-/* DROBS: QuickSync only runs on Intel GPUs. Without one (an i7-8700K with its
+/* QuickSync only runs on Intel GPUs. Without one (an i7-8700K with its
  * iGPU disabled behind an RTX card, for example) the obs-qsv-test process
  * still started and cost ~70 ms of every launch to report nothing. */
 static bool has_intel_adapter()

@@ -17,6 +17,44 @@
 
 #include "libobs/build/libobs.pch.h"
 
+static bool tick_callback_still_registered(const struct obs_core_data *data, const struct tick_callback *callback)
+{
+	for (size_t i = 0; i < data->tick_callbacks.num; i++) {
+		const struct tick_callback *cur = data->tick_callbacks.array + i;
+		if (cur->tick == callback->tick && cur->param == callback->param)
+			return true;
+	}
+	return false;
+}
+
+/* A callback may add or remove tick callbacks: the mutex is recursive and
+ * this is its own thread. Walking the live array by index would then skip
+ * the entry after an insert at 0, or repeat one after an erase below it
+ * (#6898), so walk the array as it was when the pass began, and run each
+ * entry only if it is still registered when its turn comes. One added during
+ * the pass first runs in the next frame. */
+static void call_tick_callbacks(struct obs_core_data *data, float seconds)
+{
+	struct tick_callback on_stack[32];
+	struct tick_callback *pass = on_stack;
+	const size_t num = data->tick_callbacks.num;
+
+	if (!num)
+		return;
+	if (num > OBS_COUNTOF(on_stack))
+		pass = bmalloc(num * sizeof(*pass));
+	memcpy(pass, data->tick_callbacks.array, num * sizeof(*pass));
+
+	for (size_t i = num; i > 0; i--) {
+		const struct tick_callback *callback = pass + (i - 1);
+		if (tick_callback_still_registered(data, callback))
+			callback->tick(callback->param, seconds);
+	}
+
+	if (pass != on_stack)
+		bfree(pass);
+}
+
 static uint64_t tick_sources(uint64_t cur_time, uint64_t last_time)
 {
 	struct obs_core_data *data = &obs->data;
@@ -28,13 +66,7 @@ static uint64_t tick_sources(uint64_t cur_time, uint64_t last_time)
 	/* call tick callbacks                   */
 
 	pthread_mutex_lock(&data->draw_callbacks_mutex);
-
-	for (size_t i = data->tick_callbacks.num; i > 0; i--) {
-		struct tick_callback *callback;
-		callback = data->tick_callbacks.array + (i - 1);
-		callback->tick(callback->param, seconds);
-	}
-
+	call_tick_callbacks(data, seconds);
 	pthread_mutex_unlock(&data->draw_callbacks_mutex);
 
 	/* ------------------------------------- */
@@ -129,8 +161,27 @@ static inline bool can_reuse_mix_texture(const struct obs_core_video_mix *mix, s
 }
 
 static const char *render_main_texture_name = "render_main_texture";
-static inline void render_main_texture(struct obs_core_video_mix *video)
+static inline gs_texture_t *render_main_texture(struct obs_core_video_mix *video)
 {
+	/* Encoder-only mixes have no canvas readers. Borrow only for this output_frame:
+	 * mixes_mutex keeps the earlier mix alive, callbacks need their own target,
+	 * and matching texture formats preserve staging and conversion parity. */
+	size_t reuse_idx;
+	if (video->encoder_only_mix && can_reuse_mix_texture(video, &reuse_idx)) {
+		gs_texture_t *const reused = obs->video.mixes.array[reuse_idx]->render_texture;
+		if (reused && video->render_texture &&
+		    gs_texture_get_color_format(reused) == gs_texture_get_color_format(video->render_texture)) {
+			pthread_mutex_lock(&obs->data.draw_callbacks_mutex);
+			const bool have_callbacks = obs->data.draw_callbacks.num || obs->data.rendered_callbacks.num;
+			pthread_mutex_unlock(&obs->data.draw_callbacks_mutex);
+			if (!have_callbacks) {
+				/* Do not advertise the untouched owned texture to later mixes. */
+				os_atomic_store_bool(&video->texture_rendered, false);
+				return reused;
+			}
+		}
+	}
+
 	uint32_t base_width = video->ovi.base_width;
 	uint32_t base_height = video->ovi.base_height;
 
@@ -155,7 +206,6 @@ static inline void render_main_texture(struct obs_core_video_mix *video)
 	pthread_mutex_unlock(&obs->data.draw_callbacks_mutex);
 
 	/* In some cases we can reuse a previous mix's texture and save re-rendering everything */
-	size_t reuse_idx;
 	if (can_reuse_mix_texture(video, &reuse_idx))
 		draw_mix_texture(reuse_idx);
 	else
@@ -174,6 +224,7 @@ static inline void render_main_texture(struct obs_core_video_mix *video)
 
 	GS_DEBUG_MARKER_END();
 	profile_end(render_main_texture_name);
+	return video->render_texture;
 }
 
 /* The scale types obs-video-copy-plan.h copies. */
@@ -212,10 +263,9 @@ static inline gs_effect_t *get_scale_effect(struct obs_core_video_mix *mix, uint
 }
 
 static const char *render_output_texture_name = "render_output_texture";
-static inline gs_texture_t *render_output_texture(struct obs_core_video_mix *mix)
+static inline gs_texture_t *render_output_texture(struct obs_core_video_mix *mix, gs_texture_t *texture)
 {
 	struct obs_video_info *const ovi = &mix->ovi;
-	gs_texture_t *texture = mix->render_texture;
 	gs_texture_t *target = mix->output_texture;
 	const uint32_t width = gs_texture_get_width(target);
 	const uint32_t height = gs_texture_get_height(target);
@@ -455,14 +505,14 @@ static inline void render_video(struct obs_core_video_mix *video, bool raw_activ
 	gs_enable_depth_test(false);
 	gs_set_cull_mode(GS_NEITHER);
 
-	render_main_texture(video);
+	gs_texture_t *const main_texture = render_main_texture(video);
 
 	const struct obs_video_step_render_targets targets = obs_video_step_render_targets(raw_active, gpu_active);
 	if (targets.outputs) {
 		gs_texture_t *const *convert_textures = video->convert_textures;
 		gs_stagesurf_t *const *copy_surfaces = video->copy_surfaces[cur_texture];
 		size_t channel_count = NUM_CHANNELS;
-		gs_texture_t *output_texture = render_output_texture(video);
+		gs_texture_t *output_texture = render_output_texture(video, main_texture);
 
 		if (targets.encode) {
 			convert_textures = video->convert_textures_encode;

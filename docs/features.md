@@ -216,6 +216,7 @@ not get a line.
 - **reject duplicate inputs after scaler reentry.** One disconnect removes a video input even when scaler creation reenters registration. *All*, 2026-10-20. Issue [#1529](https://github.com/obs-rust/obs-studio/issues/1529), PR [#1534](https://github.com/obs-rust/obs-studio/pull/1534).
 - Virtual camera output resumes at the correct byte after a short device write. *Linux*.
 - Virtual camera writes NV12 to v4l2loopback devices that accept it, skipping the per-frame CPU YUY2 conversion; YUYV stays the fallback (#6565). *Linux*.
+- Virtual Camera uses less CPU when a video app requests a different resolution (#6565). *Windows*.
 
 - **Busy V4L2 cameras are recovered.** When another process holds a V4L2
   camera, OBS names that process, offers a Force Camera button and opens the
@@ -628,11 +629,6 @@ not get a line.
   screenshot are there right away. *All*, 2026-12-01.
   Issues [#6084](https://github.com/obs-rust/obs-studio/issues/6084),
   [#6676](https://github.com/obs-rust/obs-studio/issues/6676).
-- **Themes build the main window faster.** The theme's base font is set
-  once for the whole app instead of on every widget through the
-  stylesheet, and the window looks the same. With Yami Grey on an
-  i7-8700K the main window is built in about 35 ms instead of 330 to
-  700 ms. *All*, 2026-12-01.
 
 - **Volume meters repaint only when they change.** The audio mixer's meters
   no longer repaint 60 times a second while the mixer is hidden, OBS is
@@ -1347,6 +1343,11 @@ area.
 
 - **deliver video after a callback disconnects.** A video callback that disconnects itself no longer causes the next subscriber to miss a frame. *All*, 2026-10-20. Issue [#1535](https://github.com/obs-rust/obs-studio/issues/1535), PR [#1539](https://github.com/obs-rust/obs-studio/pull/1539).
 
+- XComposite window capture keeps the last cursor visible while waiting for
+  X11, so a slow cursor reply no longer holds the graphics lock. The cursor
+  may trail by one frame or more. *Linux*, 2026-12-13. Issue
+  [#6567](https://github.com/obs-rust/obs-studio/issues/6567), PR
+  [#6750](https://github.com/obs-rust/obs-studio/pull/6750).
 - An XComposite window capture no longer asks the X server whether its
   window exists once or twice per frame while holding the graphics
   context; it keeps the window's state from X events (map, unmap,
@@ -3213,6 +3214,13 @@ area.
   for a missing transition now names obs_transition_video_render_direct
   instead of obs_transition_video_render. *All*, 2026-11-09. Issue
   [#4091](https://github.com/obs-rust/obs-studio/issues/4091).
+- A script or plugin that adds a tick callback from inside a tick callback
+  no longer makes another callback miss that frame, and one that removes a
+  newer callback no longer runs itself twice in that frame; a callback
+  added during a frame first runs in the next one. *All*, 2026-12-15.
+  Issue [#6898](https://github.com/obs-rust/obs-studio/issues/6898),
+  upstream
+  [obsproject/obs-studio#14338](https://github.com/obsproject/obs-studio/issues/14338).
 
 ### Stability
 
