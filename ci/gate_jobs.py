@@ -51,6 +51,31 @@ BACKOFF_SECONDS = 2.0
 SETTLE_ATTEMPTS = 6
 SETTLE_DELAY_SECONDS = 4.0
 SCOPE_JOB = "Build 🧱 / Event Data 🔎"
+COMBINED_WINDOWS_TIER2 = "Build 🧱 / Rust Tier 2 (windows, link + wine)"
+
+# Strict superset jobs that build-project.yaml schedules in place of a narrower
+# merge-group job when an ahead PR expands scope at Event Data time and then
+# merges to master before CI Gate recomputes scope (#6579, run 49407228337).
+SUPERSET_SATISFIERS: dict[str, tuple[str, ...]] = {
+    "Build 🧱 / Rust Cross Test Link 🔗 (aarch64-apple-darwin)": (
+        "Build 🧱 / macOS Rust Artifacts 🐧",
+    ),
+    "Build 🧱 / Tier 2 Link Check 🔗 (win-x64)": (
+        COMBINED_WINDOWS_TIER2,
+    ),
+    "Build 🧱 / Rust Tier 2 (windows, wine)": (
+        COMBINED_WINDOWS_TIER2,
+    ),
+    "Build 🧱 / Rust Cross Test Link 🔗 (x86_64-pc-windows-msvc)": (
+        "Build 🧱 / Windows Link Check 🔗 (x86_64-pc-windows-msvc)",
+    ),
+    "Build 🧱 / Cross Compile 🧰 (mac-arm64)": (
+        "Build 🧱 / Cross Compile 🧰 (mac-arm64,win-x64)",
+    ),
+    "Build 🧱 / Cross Compile 🧰 (win-x64)": (
+        "Build 🧱 / Cross Compile 🧰 (mac-arm64,win-x64)",
+    ),
+}
 
 
 class JobListError(RuntimeError):
@@ -60,6 +85,42 @@ class JobListError(RuntimeError):
 def runnerless(job: dict) -> bool:
     """Explicit runner-capacity evidence, rather than missing API fields."""
     return job.get("runner_name") == "" and job.get("runner_id") == 0 and not job.get("steps")
+
+
+def _passed_job(job: dict) -> bool:
+    return (
+        job.get("status") == "completed"
+        and job.get("conclusion") == "success"
+        and not runnerless(job)
+    )
+
+
+def _is_settling(record: dict) -> bool:
+    return not runnerless(record) and (
+        record.get("status") != "completed" or record.get("conclusion") is None
+    )
+
+
+def _satisfied_by(name: str, passed: set[str]) -> bool:
+    return name in passed or any(
+        superset in passed for superset in SUPERSET_SATISFIERS.get(name, ())
+    )
+
+
+def _job_needs_settle(name: str, passed: set[str], by_name: dict[str, dict]) -> bool:
+    if _satisfied_by(name, passed):
+        return False
+    active_supersets = [
+        by_name[s]
+        for s in SUPERSET_SATISFIERS.get(name, ())
+        if s in by_name and by_name[s].get("conclusion") != "skipped"
+    ]
+    if any(_is_settling(s) for s in active_supersets):
+        return True
+    record = by_name.get(name)
+    if record is None:
+        return not active_supersets
+    return _is_settling(record)
 
 
 def blocking(
@@ -77,12 +138,12 @@ def blocking(
     if require_scope:
         required.add(SCOPE_JOB)
     # A successful parent/reusable call is not proof that its matrix children ran.
-    passed = {
-        j["name"] for j in jobs
-        if j.get("status") == "completed" and j.get("conclusion") == "success"
-        and not (j["name"] in required and runnerless(j))
-    }
-    bad.extend(name for name in sorted(required - passed) if name not in bad)
+    passed = {j["name"] for j in jobs if _passed_job(j)}
+    bad.extend(
+        name
+        for name in sorted(required)
+        if not _satisfied_by(name, passed) and name not in bad
+    )
     return bad
 
 
@@ -132,16 +193,9 @@ def _needs_settle(jobs: list[dict], required: set[str]) -> bool:
         for j in jobs
     ):
         return False
+    passed = {j["name"] for j in jobs if _passed_job(j)}
     by_name = {j["name"]: j for j in jobs}
-    for name in required:
-        record = by_name.get(name)
-        if record is None:
-            return True
-        if runnerless(record):
-            continue
-        if record.get("status") != "completed" or record.get("conclusion") is None:
-            return True
-    return False
+    return any(_job_needs_settle(name, passed, by_name) for name in required)
 
 
 def settle_jobs(
@@ -174,10 +228,18 @@ def data_selected(files) -> bool:
     )) for path in files)
 
 
-def cmocka_jobs(selected: Scope) -> set[str]:
-    """Both alias jobs are required whenever the Tier 2 link lane is selected."""
-    return ({f"Build 🧱 / Tier 2 Link Check 🔗 ({alias})" for alias in ("win-x64", "mac-arm64")}
-            if getattr(selected, "cmocka_link", False) else set())
+def cmocka_jobs(selected: Scope, *, queue: bool = True) -> set[str]:
+    """Only queue Wine builds include the standalone Windows inventory."""
+    link = getattr(selected, "cmocka_link", False)
+    combined = queue and selected.windows and link
+    jobs = set()
+    if link:
+        jobs.add("Build 🧱 / Tier 2 Link Check 🔗 (mac-arm64)")
+        if not combined:
+            jobs.add("Build 🧱 / Tier 2 Link Check 🔗 (win-x64)")
+    if selected.windows:
+        jobs.add(COMBINED_WINDOWS_TIER2 if combined else "Build 🧱 / Rust Tier 2 (windows, wine)")
+    return jobs
 
 
 def expected_jobs(selected: Scope, files: list[str] | tuple[str, ...] = ()) -> set[str]:
@@ -211,8 +273,6 @@ def expected_jobs(selected: Scope, files: list[str] | tuple[str, ...] = ()) -> s
         expected.add("Build 🧱 / macOS Rust Artifacts 🐧")
     if selected.windows:
         expected.add("Build 🧱 / Rust Tests 🦀 (windows, wine)")
-        # Windows Tier 2 also runs under Wine on Linux (#5844).
-        expected.add("Build 🧱 / Rust Tier 2 (windows, wine)")
     if any(path.endswith(".swift") for path in files):
         expected.add("Format 🔍 / swift-format")
     expected.update(("Validate Data 🕵️",) if data_selected(files) else ())
@@ -228,6 +288,8 @@ def pr_expected_jobs(selected: Scope, files: list[str], plan: dict) -> set[str]:
     selected = SimpleNamespace(**vars(selected))
     selected.cross_lint = False
     expected = expected_jobs(selected, files)
+    expected.discard(COMBINED_WINDOWS_TIER2)
+    expected.update(cmocka_jobs(selected, queue=False))
     cross_lint_jobs = {f"Build 🧱 / Rust Cross Lint 🦀 ({target})" for target in (
         "x86_64-pc-windows-msvc", "aarch64-apple-darwin", "release targets"
     )}

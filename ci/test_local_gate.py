@@ -22,8 +22,9 @@ _SPEC.loader.exec_module(local_gate)
 
 
 class SoldrCacheTest(unittest.TestCase):
-    """soldr's zccache can replay stale rustc output (obs-rust/obs-studio#134),
-    so every cargo command the gate attests must bypass the rustc wrapper."""
+    """soldr 0.9.65+ includes the zccache#1935 freshness fix (forge-ci/soldr#4046),
+    so the local gate keeps soldr's managed zccache rustc wrapper enabled by
+    default (#3437) while allowing explicit opt-out via OBS_GATE_ZCCACHE=0."""
 
     def cargo_calls(self, lane, env=None):
         calls = []
@@ -48,25 +49,26 @@ class SoldrCacheTest(unittest.TestCase):
             # The caller's own setting must not leak into the check.
             if "SOLDR_RUSTC_WRAPPER" not in (env or {}):
                 os.environ.pop("SOLDR_RUSTC_WRAPPER", None)
+            if "OBS_GATE_ZCCACHE" not in (env or {}):
+                os.environ.pop("OBS_GATE_ZCCACHE", None)
             lane(False)
             if lane is local_gate.lane_lint:
                 inventory.assert_called_once_with()
         return [(cmd, e) for cmd, e in calls if cmd[:2] == ["soldr", "cargo"]]
 
-    def test_lanes_disable_rustc_wrapper(self):
+    def test_lanes_use_soldr_rustc_wrapper_by_default(self):
         for lane in (local_gate.lane_lint, local_gate.lane_rust_test):
             calls = self.cargo_calls(lane)
             self.assertTrue(calls, f"{lane.__name__} runs no soldr cargo command")
             for cmd, env in calls:
                 with self.subTest(lane=lane.__name__, cmd=" ".join(cmd)):
                     self.assertIsNotNone(env, "cargo runs with the caller's environment")
-                    self.assertEqual(env.get("SOLDR_RUSTC_WRAPPER"), "none")
+                    self.assertNotEqual(env.get("SOLDR_RUSTC_WRAPPER"), "none")
 
-    def test_opt_in_keeps_wrapper(self):
-        # OBS_GATE_ZCCACHE=1 restores the cached build for local iteration;
-        # the caller's SOLDR_RUSTC_WRAPPER is then left alone.
-        for cmd, env in self.cargo_calls(local_gate.lane_rust_test, {"OBS_GATE_ZCCACHE": "1"}):
-            self.assertNotEqual((env or {}).get("SOLDR_RUSTC_WRAPPER"), "none", " ".join(cmd))
+    def test_opt_out_disables_rustc_wrapper(self):
+        # OBS_GATE_ZCCACHE=0 restores the uncached bypass as an opt-out.
+        for cmd, env in self.cargo_calls(local_gate.lane_rust_test, {"OBS_GATE_ZCCACHE": "0"}):
+            self.assertEqual((env or {}).get("SOLDR_RUSTC_WRAPPER"), "none", " ".join(cmd))
 
     def test_soldr_env_leaves_soldr_jobs_to_soldr(self):
         # soldr 0.9.65+ throttles compile concurrency automatically from cgroup
@@ -102,9 +104,65 @@ class SoldrCacheTest(unittest.TestCase):
         # macOS Mach-O is a bridge to ld64.lld, and Windows cross-links do not
         # opt in even though soldr 0.9.65 installs libllvm_ld.so on glibc >= 2.39
         # hosts (forge-ci/soldr#4281, forge-ci/reld#255).
+        # OBS_LINKER=default exports SOLDR_LINKER=default so callers can still
+        # decline [workspace.metadata.soldr] linker = "reld" (#6885).
         self.assertEqual(set(self.host_test_links(linux=False).values()), {""})
-        self.assertEqual(set(self.host_test_links(linux=True, env={"OBS_LINKER": "default"}).values()), {""})
+        self.assertEqual(set(self.host_test_links(linux=True, env={"OBS_LINKER": "default"}).values()), {"default"})
         self.assertEqual(set(self.host_test_links(linux=True, env={"SOLDR_LINKER": "mold"}).values()), {"mold"})
+
+    def test_linux_thp_enabled_only_on_high_ram_linux_hosts(self):
+        """RAM-gated Linux jemalloc THP speeds up rustc (~5%) on >=32 GiB hosts
+        without raising OOM risk on small runners (forge-ci/soldr#4780, #6885)."""
+        gib = 1024 ** 3
+        expected = "thp:always,metadata_thp:always"
+        with (
+            mock.patch.object(local_gate.host_platform, "is_linux", return_value=True),
+            mock.patch.object(local_gate, "linux_memory_limit_bytes", return_value=64 * gib),
+            mock.patch.object(local_gate, "linux_thp_available", return_value=True),
+            mock.patch.dict(os.environ, {}, clear=True),
+        ):
+            env = local_gate.soldr_env()
+            self.assertEqual(env.get("MALLOC_CONF"), expected)
+            self.assertEqual(env.get("_RJEM_MALLOC_CONF"), expected)
+
+        # Low-RAM host (< 32 GiB): never inject THP.
+        with (
+            mock.patch.object(local_gate.host_platform, "is_linux", return_value=True),
+            mock.patch.object(local_gate, "linux_memory_limit_bytes", return_value=16 * gib),
+            mock.patch.object(local_gate, "linux_thp_available", return_value=True),
+            mock.patch.dict(os.environ, {}, clear=True),
+        ):
+            env = local_gate.soldr_env()
+            self.assertNotIn("MALLOC_CONF", env)
+            self.assertNotIn("_RJEM_MALLOC_CONF", env)
+
+        # Kernel THP disabled ([never]) or OBS_THP=0 or non-Linux: omit.
+        for is_linux, thp_avail, caller in (
+            (False, True, {}),
+            (True, False, {}),
+            (True, True, {"OBS_THP": "0"}),
+        ):
+            with (
+                self.subTest(is_linux=is_linux, thp_avail=thp_avail, caller=caller),
+                mock.patch.object(local_gate.host_platform, "is_linux", return_value=is_linux),
+                mock.patch.object(local_gate, "linux_memory_limit_bytes", return_value=64 * gib),
+                mock.patch.object(local_gate, "linux_thp_available", return_value=thp_avail),
+                mock.patch.dict(os.environ, caller, clear=True),
+            ):
+                env = local_gate.soldr_env()
+                self.assertNotIn("MALLOC_CONF", env)
+                self.assertNotIn("_RJEM_MALLOC_CONF", env)
+
+        # Caller-specified MALLOC_CONF / _RJEM_MALLOC_CONF always wins.
+        with (
+            mock.patch.object(local_gate.host_platform, "is_linux", return_value=True),
+            mock.patch.object(local_gate, "linux_memory_limit_bytes", return_value=64 * gib),
+            mock.patch.object(local_gate, "linux_thp_available", return_value=True),
+            mock.patch.dict(os.environ, {"MALLOC_CONF": "custom"}, clear=True),
+        ):
+            env = local_gate.soldr_env()
+            self.assertEqual(env.get("MALLOC_CONF"), "custom")
+            self.assertEqual(env.get("_RJEM_MALLOC_CONF"), expected)
 
 
 class SelfTestTest(unittest.TestCase):
