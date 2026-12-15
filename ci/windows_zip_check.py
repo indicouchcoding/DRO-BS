@@ -13,7 +13,7 @@ the zip carries PDBs (they belong in the separate symbols zip), has no
 bin/64bit/obs64.exe or no plugins under core/, or carries the browser
 source without Chromium's en-US locale pack. With --run it extracts the zip
 to an empty directory and runs `obs64.exe --version` from bin/64bit; with
---expect-version V that must print "OBS-Studio-Rust V (based on OBS ...)" (#631).
+--expect-version V that must print "DRO-BS V (based on OBS ...)" (#631).
 
 split-symbols: moves every .pdb out of the zip into <zip stem>-symbols.zip.
 """
@@ -129,7 +129,7 @@ def version_problem(output: str, expected: str | None) -> str | None:
     """Why `obs64.exe --version` output is not the Rust beta `expected`, or None."""
     if not expected:
         return None
-    want = f"DROBS {expected} (based on OBS "
+    want = f"DRO-BS {expected} (based on OBS "
     if output.startswith(want):
         return None
     return f"expected {want!r}... from --version, got {output.strip()!r}"
