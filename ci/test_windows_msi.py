@@ -161,6 +161,25 @@ class BrowserSourceFeature(unittest.TestCase):
             )
         self.assertEqual(done.stderr.strip().split(";"), ["Runtime", "BrowserSource"])
 
+    def test_msi_skips_the_restore_point(self):
+        # Windows makes a System Restore point before an MSI copies any
+        # file: minutes on a slow disk with the progress bar still empty.
+        # MSIFASTINSTALL=1 skips it (DRO-BS targets low-end PCs).
+        if not shutil.which("cmake"):
+            self.skipTest("cmake is unavailable")
+        wix = ROOT / "cmake/windows/cpack-wix-generator.cmake"
+        with tempfile.TemporaryDirectory() as directory:
+            probe = Path(directory) / "probe.cmake"
+            probe.write_text(
+                'set(CPACK_GENERATOR WIX)\nset(CPACK_PACKAGE_VERSION "33.0.0")\n'
+                f'include("{wix.as_posix()}")\n'
+                'message(NOTICE "${CPACK_WIX_PROPERTY_MSIFASTINSTALL}")\n'
+            )
+            done = subprocess.run(
+                ["cmake", "-P", str(probe)], check=True, capture_output=True, text=True
+            )
+        self.assertEqual(done.stderr.strip(), "1")
+
 
 class Signature(unittest.TestCase):
     def test_probe_returns_signature_status(self):
