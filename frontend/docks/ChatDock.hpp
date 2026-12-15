@@ -55,7 +55,7 @@ private:
 	QSet<QString> pending;
 	bool animating = true;
 
-	void Loaded(const QUrl &url, const QByteArray &data);
+	void Loaded(const QUrl &url, const QByteArray &bytes);
 };
 
 class ChatDock : public QDockWidget {

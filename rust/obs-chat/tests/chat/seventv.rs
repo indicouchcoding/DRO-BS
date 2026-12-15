@@ -15,7 +15,11 @@ const BADGE: &str = r#"{"type":"cosmetic.create","body":{"id":"x","object":{
   "tooltip":"7TV Subscriber","host":{"url":"//cdn.7tv.app/badge/01BADGE","files":[]}}}}}"#;
 
 fn entitle(kind: &str, ref_id: &str, twitch: &str, create: bool) -> String {
-    let event = if create { "entitlement.create" } else { "entitlement.delete" };
+    let event = if create {
+        "entitlement.create"
+    } else {
+        "entitlement.delete"
+    };
     format!(
         r#"{{"type":"{event}","body":{{"id":"e","object":{{"id":"ent","kind":"{kind}","ref_id":"{ref_id}",
         "user":{{"id":"7tvuser","connections":[{{"platform":"KICK","id":"999"}},
@@ -80,7 +84,12 @@ fn entitlements_match_by_twitch_connection() {
         })
     );
     assert_eq!(parse_dispatch(&entitle("EMOTE_SET", "s", "1", true)), None);
-    for junk in ["", "{}", r#"{"type":"heartbeat"}"#, r#"{"type":"cosmetic.create","body":{}}"#] {
+    for junk in [
+        "",
+        "{}",
+        r#"{"type":"heartbeat"}"#,
+        r#"{"type":"cosmetic.create","body":{}}"#,
+    ] {
         assert_eq!(parse_dispatch(junk), None, "{junk}");
     }
 }
@@ -102,7 +111,10 @@ fn definition_may_come_after_the_entitlement() {
 
     c.apply(parse_dispatch(BADGE).unwrap());
     c.apply(parse_dispatch(&entitle("BADGE", "01BADGE", "42", true)).unwrap());
-    assert_eq!(c.badge_for("42").map(|b| b.tooltip.as_str()), Some("7TV Subscriber"));
+    assert_eq!(
+        c.badge_for("42").map(|b| b.tooltip.as_str()),
+        Some("7TV Subscriber")
+    );
 
     assert!(!c.apply(parse_dispatch(&entitle("PAINT", "other", "42", false)).unwrap()));
     assert!(c.apply(parse_dispatch(&entitle("PAINT", "01PAINT", "42", false)).unwrap()));

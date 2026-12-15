@@ -169,13 +169,13 @@ QVariant ChatView::loadResource(int type, const QUrl &url)
 	return Blank(ImageHeight(url));
 }
 
-void ChatView::Loaded(const QUrl &url, const QByteArray &data)
+void ChatView::Loaded(const QUrl &url, const QByteArray &bytes)
 {
 	const QString key = url.toString();
 	const int height = ImageHeight(url);
 
 	QBuffer probe;
-	probe.setData(data);
+	probe.setData(bytes);
 	probe.open(QIODevice::ReadOnly);
 	QImageReader reader(&probe);
 	const bool animated = reader.supportsAnimation() && reader.imageCount() != 1;
@@ -191,7 +191,7 @@ void ChatView::Loaded(const QUrl &url, const QByteArray &data)
 
 	if (animated && movies.size() < kMaxMovies) {
 		auto *buffer = new QBuffer(this);
-		buffer->setData(data);
+		buffer->setData(bytes);
 		buffer->open(QIODevice::ReadOnly);
 		auto *movie = new QMovie(buffer, QByteArray(), this);
 		buffer->setParent(movie);
@@ -1053,7 +1053,8 @@ namespace {
 
 QColor Rgba(uint32_t rgba)
 {
-	return QColor((rgba >> 24) & 0xff, (rgba >> 16) & 0xff, (rgba >> 8) & 0xff, rgba & 0xff);
+	return QColor(static_cast<int>((rgba >> 24) & 0xff), static_cast<int>((rgba >> 16) & 0xff),
+		      static_cast<int>((rgba >> 8) & 0xff), static_cast<int>(rgba & 0xff));
 }
 
 } // namespace

@@ -85,7 +85,7 @@ fn channel_and_login_round_trip() {
 fn catalog_through_the_c_abi() {
     use obs_chat::ffi::{
         OBS_CHAT_EVENT_ROOM_STATE, OBS_CHAT_FIELD_BADGE_VERSIONS, OBS_CHAT_FIELD_ROOM_ID,
-        OBS_CHAT_PROVIDER_BTTV, OBS_CHAT_PROVIDER_7TV, OBS_CHAT_SCOPE_CHANNEL,
+        OBS_CHAT_PROVIDER_7TV, OBS_CHAT_PROVIDER_BTTV, OBS_CHAT_SCOPE_CHANNEL,
         OBS_CHAT_SCOPE_GLOBAL, OBS_CHAT_SEGMENT_ANIMATED, OBS_CHAT_SEGMENT_THIRD_PARTY,
         obs_chat_catalog_badge, obs_chat_catalog_free, obs_chat_catalog_load,
         obs_chat_catalog_load_badges, obs_chat_catalog_new, obs_chat_event_kind,
@@ -108,14 +108,27 @@ fn catalog_through_the_c_abi() {
     unsafe {
         let cat = obs_chat_catalog_new();
         assert_eq!(
-            obs_chat_catalog_load(cat, OBS_CHAT_PROVIDER_BTTV, OBS_CHAT_SCOPE_CHANNEL, bttv.as_ptr()),
+            obs_chat_catalog_load(
+                cat,
+                OBS_CHAT_PROVIDER_BTTV,
+                OBS_CHAT_SCOPE_CHANNEL,
+                bttv.as_ptr()
+            ),
             1
         );
         assert_eq!(
-            obs_chat_catalog_load(cat, OBS_CHAT_PROVIDER_7TV, OBS_CHAT_SCOPE_GLOBAL, c"{".as_ptr()),
+            obs_chat_catalog_load(
+                cat,
+                OBS_CHAT_PROVIDER_7TV,
+                OBS_CHAT_SCOPE_GLOBAL,
+                c"{".as_ptr()
+            ),
             0
         );
-        assert_eq!(obs_chat_catalog_load(cat, 99, OBS_CHAT_SCOPE_GLOBAL, bttv.as_ptr()), 0);
+        assert_eq!(
+            obs_chat_catalog_load(cat, 99, OBS_CHAT_SCOPE_GLOBAL, bttv.as_ptr()),
+            0
+        );
         assert_eq!(
             obs_chat_catalog_load_badges(cat, OBS_CHAT_SCOPE_GLOBAL, badges.as_ptr()),
             1
@@ -138,8 +151,14 @@ fn catalog_through_the_c_abi() {
             CStr::from_ptr(value).to_str(),
             Ok("https://cdn.betterttv.net/emote/e1/1x.webp")
         );
-        assert_eq!(CStr::from_ptr(obs_chat_event_segment_name(e, 1)).to_str(), Ok("KEKW"));
-        assert_eq!(obs_chat_event_segment_flags(e, 1), OBS_CHAT_SEGMENT_ANIMATED);
+        assert_eq!(
+            CStr::from_ptr(obs_chat_event_segment_name(e, 1)).to_str(),
+            Ok("KEKW")
+        );
+        assert_eq!(
+            obs_chat_event_segment_flags(e, 1),
+            OBS_CHAT_SEGMENT_ANIMATED
+        );
         assert!(obs_chat_event_segment_name(e, 9).is_null());
         assert_eq!(
             CStr::from_ptr(obs_chat_event_string(e, OBS_CHAT_FIELD_BADGE_VERSIONS)).to_str(),

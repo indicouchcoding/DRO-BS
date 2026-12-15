@@ -24,7 +24,10 @@ fn device_code_answer() {
     // A page that is not https is not opened.
     let http = r#"{"device_code":"a","user_code":"b","verification_uri":"http://x"}"#;
     assert_eq!(parse_device_code(http), None);
-    assert_eq!(parse_device_code(r#"{"status":400,"message":"invalid client"}"#), None);
+    assert_eq!(
+        parse_device_code(r#"{"status":400,"message":"invalid client"}"#),
+        None
+    );
     assert_eq!(parse_device_code("not json"), None);
 }
 
@@ -45,7 +48,10 @@ fn token_answers() {
         parse_token(400, r#"{"status":400,"message":"authorization_pending"}"#),
         TokenOutcome::Pending
     );
-    assert_eq!(parse_token(400, r#"{"error":"slow_down"}"#), TokenOutcome::SlowDown);
+    assert_eq!(
+        parse_token(400, r#"{"error":"slow_down"}"#),
+        TokenOutcome::SlowDown
+    );
     assert_eq!(
         parse_token(400, r#"{"status":400,"message":"invalid device code"}"#),
         TokenOutcome::Restart
@@ -55,7 +61,10 @@ fn token_answers() {
         TokenOutcome::Restart
     );
     assert_eq!(parse_token(401, ""), TokenOutcome::Restart);
-    assert_eq!(parse_token(503, ""), TokenOutcome::Failed("HTTP 503".into()));
+    assert_eq!(
+        parse_token(503, ""),
+        TokenOutcome::Failed("HTTP 503".into())
+    );
     assert_eq!(
         parse_token(500, r#"{"message":"internal"}"#),
         TokenOutcome::Failed("internal".into())
@@ -73,7 +82,10 @@ fn validate_answer() {
         parse_validate(json),
         Some(("141981764".to_owned(), "indicouch".to_owned()))
     );
-    assert_eq!(parse_validate(r#"{"status":401,"message":"invalid access token"}"#), None);
+    assert_eq!(
+        parse_validate(r#"{"status":401,"message":"invalid access token"}"#),
+        None
+    );
 }
 
 #[test]
