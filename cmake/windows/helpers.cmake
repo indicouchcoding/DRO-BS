@@ -330,9 +330,11 @@ function(_target_install_obs target)
       if(NOT _TIO_HEADER_DESTINATION)
         set(_TIO_HEADER_DESTINATION include)
       endif()
+      # The DLL is the RUNTIME artifact: without a component it falls into
+      # CMake's "Unspecified", which the MSI does not pack.
       install(
         TARGETS ${target}
-        RUNTIME DESTINATION "${_TIO_DESTINATION}"
+        RUNTIME DESTINATION "${_TIO_DESTINATION}" COMPONENT ${_obs_component}
         LIBRARY DESTINATION "${_TIO_LIBRARY_DESTINATION}" COMPONENT ${_obs_component} EXCLUDE_FROM_ALL
         PUBLIC_HEADER DESTINATION "${_TIO_HEADER_DESTINATION}" COMPONENT Development EXCLUDE_FROM_ALL
       )
