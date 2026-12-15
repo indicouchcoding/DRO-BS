@@ -30,9 +30,9 @@ WARNING_SHADOWING_FIX_CLIENT = "96e724b2c948c8500a263320520f971f3f6565c2"
 # (C4458 `script` in browser-panel-client.cpp, `url` in browser-panel.cpp).
 WARNING_SHADOWING_FIX_PANEL = "463e16b468ba607dfea2cc8bfcc1a0204b441ed3"
 
-# DROBS: indicouchcoding/obs-browser drobs-main, obs_browser_set_frame_rate_cap
-# (low-spec mode caps browser sources at 30 fps).
-FRAME_RATE_CAP = "5b3088f9d358f8bce945ab31f6a0fa0a344523a9"
+# obs-rust/obs-browser#20: obs_browser_set_frame_rate_cap, which DROBS's
+# low-spec mode calls to cap browser sources at 30 fps.
+FRAME_RATE_CAP = "acdcd385a58cc393950c6863e8d0263e3c4e0337"
 
 
 def git(*args: str, cwd: Path = ROOT) -> subprocess.CompletedProcess:
@@ -83,7 +83,7 @@ class BrowserSubmoduleTest(unittest.TestCase):
             self.skipTest("C++ compiler is not available")
         with tempfile.TemporaryDirectory(prefix="obs-browser-fps-") as output:
             result = subprocess.run(
-                ["python3", str(sub / "tests/frame_rate_cap.py"), "--compiler", compiler, "--output-dir", output],
+                ["uv", "run", str(sub / "tests/frame_rate_cap.py"), "--compiler", compiler, "--output-dir", output],
                 cwd=ROOT, capture_output=True, text=True, timeout=60,
             )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
