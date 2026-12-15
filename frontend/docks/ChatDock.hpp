@@ -16,28 +16,46 @@
 #include <QTextBrowser>
 
 #include <deque>
+#include <functional>
+#include <vector>
 
 class OBSBasic;
 class QLabel;
 class QLineEdit;
+class QMovie;
+class QNetworkReply;
 class QNetworkAccessManager;
 class QPushButton;
 class QSslSocket;
 class QTimer;
 struct obs_chat_event;
+struct obs_chat_catalog;
 
-/* A text view that shows Twitch emotes, downloading each once. */
+/* A text view that shows emotes and badges (Twitch, 7TV, BetterTTV,
+ * FrankerFaceZ), downloading each image once. Animated ones play while
+ * the dock is visible, unless low-spec mode is on. */
 class ChatView : public QTextBrowser {
 public:
 	explicit ChatView(QWidget *parent);
+
+	/* Plays (true) or freezes (false) every animated emote. */
+	void SetAnimating(bool on);
+
+	/* An image drawn here (a painted name), kept across Rebuild(). */
+	void SetImage(const QUrl &url, const QImage &image);
+	bool HasImage(const QUrl &url) const { return images.contains(url.toString()); }
 
 protected:
 	QVariant loadResource(int type, const QUrl &url) override;
 
 private:
 	QNetworkAccessManager *network = nullptr;
-	QHash<QString, QImage> emotes;
+	QHash<QString, QImage> images;
+	QHash<QString, QMovie *> movies;
 	QSet<QString> pending;
+	bool animating = true;
+
+	void Loaded(const QUrl &url, const QByteArray &bytes);
 };
 
 class ChatDock : public QDockWidget {
@@ -50,10 +68,16 @@ public:
 	static void Create(OBSBasic *main);
 
 private:
+	/* A chat line in parts, so a chatter's name and 7TV badge can be
+	 * drawn again when their 7TV cosmetics arrive. */
 	struct Line {
 		QString id;
 		QString login;
-		QString html;
+		QString userId;
+		QString before; /* highlight and Twitch badges */
+		QString display;
+		QString color;
+		QString after; /* ": text" */
 	};
 
 	QLineEdit *channelEdit = nullptr;
@@ -71,6 +95,40 @@ private:
 
 	std::deque<Line> lines;
 
+	/* 7TV, BetterTTV and FrankerFaceZ emotes and Twitch badge art. */
+	obs_chat_catalog *catalog = nullptr;
+	QNetworkAccessManager *api = nullptr;
+	bool globalsLoaded = false;
+	QString roomId;
+
+	/* Twitch sign-in (badge art): device code grant, public client. */
+	QPushButton *twitchButton = nullptr;
+	QLabel *twitchStatus = nullptr;
+	QTimer *pollTimer = nullptr;
+	QString deviceCode;
+	int pollSeconds = 5;
+	qint64 pollDeadline = 0;
+	QString accessToken;
+	QString refreshToken;
+	QString twitchLogin;
+	bool refreshing = false;
+	std::vector<std::function<void(bool)>> refreshWaiters;
+	bool globalBadgesLoaded = false;
+
+	void StartTwitchSignIn();
+	void PollTwitchToken();
+	void TwitchGranted(const QString &access, const QString &refresh);
+	void SignOutTwitch();
+	void UpdateTwitchUi(const QString &note = QString());
+	/* Refreshes the access token, then calls `then` with whether it worked. */
+	void RefreshTwitchToken(std::function<void(bool)> then);
+	void LoadBadges();
+	void LoadBadgeSet(const QString &url, int scope, bool retried);
+
+	void LoadGlobalEmotes();
+	void LoadChannelEmotes(const QString &id);
+	void LoadEmotes(const QString &url, int provider, int scope);
+
 	void Connect(const QString &typed);
 	void Disconnect();
 	void OpenSocket();
@@ -85,12 +143,23 @@ private:
 	void HandleNotice(const obs_chat_event *event);
 	void AppendNote(const QString &text);
 	void RemoveLines(const QString &id, const QString &login);
-	void Append(const QString &id, const QString &login, const QString &html);
+	void Append(Line line);
+	QString LineHtml(const Line &line);
+	QString PaintedName(const QString &userId, const QString &display, const QString &color);
+	QString SevenTvBadgeHtml(const QString &userId) const;
+
+	/* 7TV cosmetics: the channel's EventAPI stream. */
+	QNetworkReply *seventvStream = nullptr;
+	QByteArray seventvBuffer;
+	QTimer *seventvRetry = nullptr;
+	QTimer *redrawTimer = nullptr;
+	void OpenSevenTvStream();
+	void CloseSevenTvStream();
+	void OnSevenTvData();
 	void Rebuild();
 
-	static QString NameHtml(const obs_chat_event *event);
 	static QString TextHtml(const obs_chat_event *event);
-	static QString BadgesHtml(const obs_chat_event *event);
+	QString BadgesHtml(const obs_chat_event *event) const;
 	static QString AlertHeadline(const obs_chat_event *event);
 	static QString HighlightHtml(const QString &headline);
 };

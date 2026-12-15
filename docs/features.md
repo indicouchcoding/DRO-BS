@@ -691,12 +691,18 @@ not get a line.
   profile. *All*, DROBS. PR
   [indicouchcoding/DRO-BS#17](https://github.com/indicouchcoding/DRO-BS/pull/17).
 - **Native Twitch chat.** The Chat dock (Docks > Chat) shows a Twitch
-  channel's chat without a browser dock: names in their colors, badges,
-  emotes, /me, cheers, and highlighted subs, gifts and raids. It reads chat
-  anonymously (no sign-in), keeps the last 250 lines, follows moderators'
-  deletes, timeouts and clears, reconnects on its own and remembers the
-  channel. *All*, DROBS. PR
-  [indicouchcoding/DRO-BS#17](https://github.com/indicouchcoding/DRO-BS/pull/17).
+  channel's chat without a browser dock, styled like Twitch's own dark
+  chat: names in their colors, badges, Twitch emotes plus the channel's
+  and global 7TV, BetterTTV and FrankerFaceZ emotes (animated while the
+  dock is on screen, still in low-spec mode), Twitch's badge images after
+  Connect Twitch (a code entered once at twitch.tv/activate; no app secret
+  in DRO-BS), 7TV name paints and 7TV badges (live from 7TV's event
+  stream, which DRO-BS only listens to), /me, cheers, and highlighted
+  subs, gifts and raids. It reads chat anonymously (no sign-in), keeps the
+  last 250 lines, follows moderators' deletes, timeouts and clears,
+  reconnects on its own and remembers the channel. *All*, DROBS. PRs
+  [indicouchcoding/DRO-BS#17](https://github.com/indicouchcoding/DRO-BS/pull/17),
+  [#31](https://github.com/indicouchcoding/DRO-BS/pull/31).
 - **Installer, releases and updates.** DROBS is published as GitHub
   releases with an MSI installer (Start menu and desktop shortcuts) and a
   portable ZIP. The MSI skips the System Restore point Windows would make

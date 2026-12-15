@@ -5,7 +5,10 @@
 //! dock and the alerts (subs, gifts, cheers, raids). The C ABI is in
 //! [`ffi`].
 
+pub mod emotes;
 pub mod ffi;
+pub mod seventv;
+pub mod twitch_auth;
 
 /// One IRCv3 line.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -131,6 +134,8 @@ pub enum EventKind {
     ClearUser,
     ClearAll,
     Delete,
+    /// The channel's settings on join; carries `room_id`.
+    RoomState,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -150,7 +155,13 @@ pub struct ChatEvent {
     pub text: String,
     pub system_text: String,
     pub badges: Vec<String>,
+    /// `set/version` per badge (`subscriber/12`), for badge art.
+    pub badge_versions: Vec<String>,
     pub emotes: Vec<Emote>,
+    /// The channel's Twitch user id (`room-id`), for channel emotes.
+    pub room_id: String,
+    /// The chatter's Twitch user id (`user-id`), for 7TV cosmetics.
+    pub user_id: String,
     pub action: bool,
     pub bits: u64,
     pub months: u64,
@@ -162,7 +173,12 @@ pub struct ChatEvent {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Segment {
     Text(String),
-    Emote { id: String, name: String },
+    Emote {
+        id: String,
+        name: String,
+    },
+    /// A 7TV, BetterTTV or FrankerFaceZ emote (see [`emotes::Catalog`]).
+    ThirdParty(emotes::ThirdPartyEmote),
 }
 
 /// Turns one line from Twitch chat into an event; `Other` for anything the
@@ -180,6 +196,10 @@ pub fn parse_twitch(line: &str) -> ChatEvent {
         }
         "RECONNECT" => e.kind = EventKind::Reconnect,
         "JOIN" => e.kind = EventKind::Joined,
+        "ROOMSTATE" => {
+            e.kind = EventKind::RoomState;
+            e.room_id = msg.tag("room-id").unwrap_or("").to_owned();
+        }
         "PRIVMSG" => {
             e.kind = EventKind::Message;
             e.login = msg.nick().unwrap_or("").to_owned();
@@ -273,7 +293,18 @@ fn fill_user(msg: &IrcMessage, e: &mut ChatEvent) {
                 .collect()
         })
         .unwrap_or_default();
+    e.badge_versions = msg
+        .tag_value("badges")
+        .map(|b| {
+            b.split(',')
+                .filter(|b| b.contains('/') && !b.starts_with('/'))
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
     e.emotes = parse_emotes(msg.tag("emotes").unwrap_or(""));
+    e.room_id = msg.tag("room-id").unwrap_or("").to_owned();
+    e.user_id = msg.tag("user-id").unwrap_or("").to_owned();
 }
 
 /// `25:0-4,12-16/1902:6-10` as emotes in text order.

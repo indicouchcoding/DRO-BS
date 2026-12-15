@@ -10,13 +10,87 @@ constexpr quint16 kPlainPort = 6667;
 /* Enough scrollback to read back, small enough for an old PC. */
 constexpr size_t kMaxLines = 250;
 constexpr int kMaxRetrySeconds = 60;
-constexpr int kEmoteSize = 22;
+/* Twitch's own chat draws 1x emotes 28 px tall and badges 18 px. */
+constexpr int kEmoteSize = 28;
+constexpr int kBadgeSize = 18;
+/* Animated emotes on screen at once; past this, the first frame shows. */
+constexpr qsizetype kMaxMovies = 48;
+/* No emote image or API answer is this big. */
+constexpr qint64 kMaxDownloadBytes = qint64{4} * 1024 * 1024;
 /* No IRC line is this long; anything longer is not IRC. */
 constexpr qsizetype kMaxBufferBytes = qsizetype{64} * 1024;
 
 QString EmoteUrl(const QString &id)
 {
 	return QString("https://static-cdn.jtvnw.net/emoticons/v2/%1/default/dark/1.0").arg(id);
+}
+
+/* Where chat images may come from: Twitch's CDN (emotes, badges) and the
+ * three emote services'. Anything else in a message stays text. */
+bool AllowedImageHost(const QString &host)
+{
+	return host == "static-cdn.jtvnw.net" || host == "cdn.7tv.app" || host == "cdn.betterttv.net" ||
+	       host == "cdn.frankerfacez.com";
+}
+
+/* Badges are drawn smaller than emotes. */
+int ImageHeight(const QUrl &url)
+{
+	return url.path().startsWith("/badges/") ? kBadgeSize : kEmoteSize;
+}
+
+QImage Blank(int height)
+{
+	QImage blank(height, height, QImage::Format_ARGB32);
+	blank.fill(Qt::transparent);
+	return blank;
+}
+
+#ifdef DROBS_TWITCH_CLIENT_ID
+constexpr const char *kTwitchClientId = DROBS_TWITCH_CLIENT_ID;
+#else
+constexpr const char *kTwitchClientId = "";
+#endif
+/* What the chat dock asks Twitch for: reading chat, which it does anyway.
+ * Badge art itself needs no scope, only a user token. */
+constexpr const char *kTwitchScopes = "chat:read";
+
+bool TwitchSignInAvailable()
+{
+	return obs_chat_auth_valid_client_id(kTwitchClientId);
+}
+
+QNetworkRequest FormRequest(const char *url)
+{
+	QNetworkRequest request{QUrl(url)};
+	request.setHeader(QNetworkRequest::ContentTypeHeader, "application/x-www-form-urlencoded");
+	return request;
+}
+
+/* An application/x-www-form-urlencoded body. */
+QByteArray Form(std::initializer_list<std::pair<const char *, QString>> fields)
+{
+	QByteArray body;
+	for (const auto &[key, value] : fields) {
+		if (!body.isEmpty()) {
+			body += '&';
+		}
+		body += QByteArray(key) + '=' + QUrl::toPercentEncoding(value);
+	}
+	return body;
+}
+
+int HttpStatus(QNetworkReply *reply)
+{
+	return reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+}
+
+/* Takes an owned string from obs-chat. */
+QString Take(char *s)
+{
+	QString out = QString::fromUtf8(s ? s : "");
+	obs_chat_string_free(s);
+	return out;
 }
 
 QString Str(const obs_chat_event *event, int field)
@@ -44,49 +118,104 @@ ChatView::ChatView(QWidget *parent) : QTextBrowser(parent)
 	setOpenExternalLinks(true);
 	setReadOnly(true);
 	document()->setMaximumBlockCount(static_cast<int>(kMaxLines));
-	document()->setDocumentMargin(4);
+	document()->setDocumentMargin(6);
+	/* Twitch's dark chat: its background, text color and line spacing. */
+	setStyleSheet("QTextBrowser { background-color: #18181b; color: #efeff1; border: none; }");
+	document()->setDefaultStyleSheet("p { margin-top: 3px; margin-bottom: 3px; line-height: 125%; }");
 	network = new QNetworkAccessManager(this);
+}
+
+void ChatView::SetAnimating(bool on)
+{
+	animating = on;
+	for (QMovie *movie : std::as_const(movies)) {
+		movie->setPaused(!on);
+	}
+}
+
+void ChatView::SetImage(const QUrl &url, const QImage &image)
+{
+	images.insert(url.toString(), image);
+	document()->addResource(QTextDocument::ImageResource, url, image);
 }
 
 QVariant ChatView::loadResource(int type, const QUrl &url)
 {
-	if (type != QTextDocument::ImageResource || url.host() != "static-cdn.jtvnw.net") {
-		return QTextBrowser::loadResource(type, url);
-	}
-
 	const QString key = url.toString();
-	auto found = emotes.constFind(key);
-	if (found != emotes.constEnd()) {
-		return *found;
+	if (type == QTextDocument::ImageResource) {
+		auto found = images.constFind(key);
+		if (found != images.constEnd()) {
+			return *found;
+		}
+	}
+	if (type != QTextDocument::ImageResource || url.scheme() != "https" || !AllowedImageHost(url.host())) {
+		return QTextBrowser::loadResource(type, url);
 	}
 
 	if (!pending.contains(key)) {
 		pending.insert(key);
 		QNetworkReply *reply = network->get(QNetworkRequest(url));
+		connect(reply, &QNetworkReply::downloadProgress, reply, [reply](qint64 received, qint64) {
+			if (received > kMaxDownloadBytes) {
+				reply->abort();
+			}
+		});
 		connect(reply, &QNetworkReply::finished, this, [this, reply, key, url]() {
 			reply->deleteLater();
 			pending.remove(key);
-			QImage image;
-			if (reply->error() == QNetworkReply::NoError) {
-				image.loadFromData(reply->readAll());
-			}
-			if (image.isNull()) {
-				image = QImage(1, 1, QImage::Format_ARGB32);
-				image.fill(Qt::transparent);
-			} else if (image.height() != kEmoteSize) {
-				image = image.scaledToHeight(kEmoteSize, Qt::SmoothTransformation);
-			}
-			emotes.insert(key, image);
-			document()->addResource(QTextDocument::ImageResource, url, image);
-			/* Lay the lines out again with the image's real size. */
-			document()->markContentsDirty(0, document()->characterCount());
-			viewport()->update();
+			Loaded(url, reply->error() == QNetworkReply::NoError ? reply->readAll() : QByteArray());
 		});
 	}
+	return Blank(ImageHeight(url));
+}
 
-	QImage blank(kEmoteSize, kEmoteSize, QImage::Format_ARGB32);
-	blank.fill(Qt::transparent);
-	return blank;
+void ChatView::Loaded(const QUrl &url, const QByteArray &bytes)
+{
+	const QString key = url.toString();
+	const int height = ImageHeight(url);
+
+	QBuffer probe;
+	probe.setData(bytes);
+	probe.open(QIODevice::ReadOnly);
+	QImageReader reader(&probe);
+	const bool animated = reader.supportsAnimation() && reader.imageCount() != 1;
+
+	QImage image = reader.read();
+	if (image.isNull()) {
+		image = Blank(height);
+	} else if (image.height() != height) {
+		image = image.scaledToHeight(height, Qt::SmoothTransformation);
+	}
+	images.insert(key, image);
+	document()->addResource(QTextDocument::ImageResource, url, image);
+
+	if (animated && movies.size() < kMaxMovies) {
+		auto *buffer = new QBuffer(this);
+		buffer->setData(bytes);
+		buffer->open(QIODevice::ReadOnly);
+		auto *movie = new QMovie(buffer, QByteArray(), this);
+		buffer->setParent(movie);
+		movie->setCacheMode(QMovie::CacheAll);
+		movies.insert(key, movie);
+		connect(movie, &QMovie::frameChanged, this, [this, movie, url, height]() {
+			QImage frame = movie->currentImage();
+			if (frame.isNull()) {
+				return;
+			}
+			if (frame.height() != height) {
+				frame = frame.scaledToHeight(height, Qt::SmoothTransformation);
+			}
+			/* Same size as the first frame: repaint, no relayout. */
+			document()->addResource(QTextDocument::ImageResource, url, frame);
+			viewport()->update();
+		});
+		movie->start();
+		movie->setPaused(!animating);
+	}
+
+	/* Lay the lines out again with the image's real size. */
+	document()->markContentsDirty(0, document()->characterCount());
+	viewport()->update();
 }
 
 void ChatDock::Create(OBSBasic *main)
@@ -118,10 +247,61 @@ ChatDock::ChatDock(OBSBasic *main) : QDockWidget(main)
 	status->setWordWrap(true);
 	layout->addWidget(status);
 
+	auto *twitchRow = new QHBoxLayout();
+	twitchStatus = new QLabel(content);
+	twitchStatus->setWordWrap(true);
+	twitchStatus->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::LinksAccessibleByMouse);
+	twitchStatus->setOpenExternalLinks(true);
+	twitchButton = new QPushButton(content);
+	twitchRow->addWidget(twitchStatus, 1);
+	twitchRow->addWidget(twitchButton);
+	layout->addLayout(twitchRow);
+
 	view = new ChatView(content);
 	layout->addWidget(view, 1);
 
 	setWidget(content);
+
+	catalog = obs_chat_catalog_new();
+	api = new QNetworkAccessManager(this);
+
+	/* Animated emotes cost a repaint each frame: only while the dock is
+	 * on screen, and never in low-spec mode. */
+	connect(this, &QDockWidget::visibilityChanged, this,
+		[this, main](bool visible) { view->SetAnimating(visible && !main->LowSpecMode()); });
+
+	seventvRetry = new QTimer(this);
+	seventvRetry->setSingleShot(true);
+	connect(seventvRetry, &QTimer::timeout, this, &ChatDock::OpenSevenTvStream);
+	redrawTimer = new QTimer(this);
+	redrawTimer->setSingleShot(true);
+	connect(redrawTimer, &QTimer::timeout, this, &ChatDock::Rebuild);
+
+	pollTimer = new QTimer(this);
+	pollTimer->setSingleShot(true);
+	connect(pollTimer, &QTimer::timeout, this, &ChatDock::PollTwitchToken);
+	connect(twitchButton, &QPushButton::clicked, this, [this]() {
+		if (!accessToken.isEmpty()) {
+			SignOutTwitch();
+		} else if (!deviceCode.isEmpty()) {
+			deviceCode.clear();
+			pollTimer->stop();
+			UpdateTwitchUi();
+		} else {
+			StartTwitchSignIn();
+		}
+	});
+	config_t *user = App()->GetUserConfig();
+	auto saved_string = [user](const char *key) {
+		const char *value = config_get_string(user, "DROBS", key);
+		return QString::fromUtf8(value ? value : "");
+	};
+	if (TwitchSignInAvailable()) {
+		accessToken = saved_string("TwitchAccessToken");
+		refreshToken = saved_string("TwitchRefreshToken");
+		twitchLogin = saved_string("TwitchLogin");
+	}
+	UpdateTwitchUi();
 
 	retryTimer = new QTimer(this);
 	retryTimer->setSingleShot(true);
@@ -153,6 +333,318 @@ ChatDock::~ChatDock()
 		socket->disconnect(this);
 		socket->abort();
 	}
+	CloseSevenTvStream();
+	api->disconnect(this);
+	obs_chat_catalog_free(catalog);
+	catalog = nullptr;
+}
+
+/* Downloads one emote service's list and puts it in the catalog. A channel
+ * list that arrives after the user switched channels is dropped. */
+void ChatDock::LoadEmotes(const QString &url, int provider, int scope)
+{
+	QNetworkRequest request{QUrl(url)};
+	request.setHeader(QNetworkRequest::UserAgentHeader, "DRO-BS chat");
+	QNetworkReply *reply = api->get(request);
+	const QString forRoom = roomId;
+	connect(reply, &QNetworkReply::downloadProgress, reply, [reply](qint64 received, qint64) {
+		if (received > kMaxDownloadBytes) {
+			reply->abort();
+		}
+	});
+	connect(reply, &QNetworkReply::finished, this, [this, reply, url, provider, scope, forRoom]() {
+		reply->deleteLater();
+		if (!catalog || (scope == OBS_CHAT_SCOPE_CHANNEL && forRoom != roomId)) {
+			return;
+		}
+		if (reply->error() != QNetworkReply::NoError) {
+			/* A channel without 7TV, BTTV or FFZ answers 404: that is normal. */
+			blog(LOG_DEBUG, "[Chat] %s: %s", url.toUtf8().constData(),
+			     reply->errorString().toUtf8().constData());
+			return;
+		}
+		const size_t count = obs_chat_catalog_load(catalog, provider, scope, reply->readAll().constData());
+		blog(LOG_INFO, "[Chat] %zu emotes from %s", count, url.toUtf8().constData());
+	});
+}
+
+void ChatDock::UpdateTwitchUi(const QString &note)
+{
+	const bool available = TwitchSignInAvailable();
+	twitchButton->setVisible(available);
+	twitchStatus->setVisible(available);
+	if (!available) {
+		return;
+	}
+	if (!accessToken.isEmpty()) {
+		twitchButton->setText(QTStr("DROBS.Chat.Twitch.SignOut"));
+		twitchStatus->setText(QTStr("DROBS.Chat.Twitch.SignedIn").arg(twitchLogin.toHtmlEscaped()));
+	} else if (!deviceCode.isEmpty()) {
+		twitchButton->setText(QTStr("Cancel"));
+	} else {
+		twitchButton->setText(QTStr("DROBS.Chat.Twitch.Connect"));
+		twitchStatus->setText(note.isEmpty() ? QTStr("DROBS.Chat.Twitch.Why") : note);
+	}
+}
+
+void ChatDock::StartTwitchSignIn()
+{
+	QNetworkReply *reply = api->post(FormRequest("https://id.twitch.tv/oauth2/device"),
+					 Form({{"client_id", kTwitchClientId}, {"scopes", kTwitchScopes}}));
+	twitchButton->setEnabled(false);
+	connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+		reply->deleteLater();
+		twitchButton->setEnabled(true);
+		char *code = nullptr, *userCode = nullptr, *uri = nullptr;
+		uint64_t interval = 5, expires = 1800;
+		const QByteArray body = reply->readAll();
+		if (!obs_chat_auth_device(body.constData(), &code, &userCode, &uri, &interval, &expires)) {
+			blog(LOG_WARNING, "[Chat] Twitch sign-in: HTTP %d", HttpStatus(reply));
+			UpdateTwitchUi(QTStr("DROBS.Chat.Twitch.Failed"));
+			return;
+		}
+		deviceCode = Take(code);
+		const QString shownCode = Take(userCode);
+		const QString page = Take(uri);
+		pollSeconds = static_cast<int>(std::clamp<uint64_t>(interval, 1, 60));
+		pollDeadline = QDateTime::currentSecsSinceEpoch() + static_cast<qint64>(expires);
+		UpdateTwitchUi();
+		twitchStatus->setText(
+			QTStr("DROBS.Chat.Twitch.Code")
+				.arg(QString("<a href=\"%1\">twitch.tv/activate</a>").arg(page.toHtmlEscaped()),
+				     QString("<b>%1</b>").arg(shownCode.toHtmlEscaped())));
+		/* The page carries the code: the user only has to approve. */
+		QDesktopServices::openUrl(QUrl(page));
+		pollTimer->start(pollSeconds * 1000);
+	});
+}
+
+void ChatDock::PollTwitchToken()
+{
+	if (deviceCode.isEmpty()) {
+		return;
+	}
+	if (QDateTime::currentSecsSinceEpoch() > pollDeadline) {
+		deviceCode.clear();
+		UpdateTwitchUi(QTStr("DROBS.Chat.Twitch.CodeExpired"));
+		return;
+	}
+	QNetworkReply *reply = api->post(FormRequest("https://id.twitch.tv/oauth2/token"),
+					 Form({{"client_id", kTwitchClientId},
+					       {"scopes", kTwitchScopes},
+					       {"device_code", deviceCode},
+					       {"grant_type", "urn:ietf:params:oauth:grant-type:device_code"}}));
+	const QString forCode = deviceCode;
+	connect(reply, &QNetworkReply::finished, this, [this, reply, forCode]() {
+		reply->deleteLater();
+		if (forCode != deviceCode) {
+			return; /* cancelled */
+		}
+		char *access = nullptr, *refresh = nullptr;
+		uint64_t expires = 0;
+		const QByteArray body = reply->readAll();
+		const int outcome = obs_chat_auth_token(static_cast<uint16_t>(HttpStatus(reply)), body.constData(),
+							&access, &refresh, &expires);
+		switch (outcome) {
+		case OBS_CHAT_TOKEN_GRANTED:
+			deviceCode.clear();
+			TwitchGranted(Take(access), Take(refresh));
+			return;
+		case OBS_CHAT_TOKEN_SLOW_DOWN:
+			pollSeconds += 5;
+			break;
+		case OBS_CHAT_TOKEN_RESTART:
+			deviceCode.clear();
+			UpdateTwitchUi(QTStr("DROBS.Chat.Twitch.CodeExpired"));
+			return;
+		case OBS_CHAT_TOKEN_FAILED:
+			blog(LOG_INFO, "[Chat] Twitch sign-in poll: %s", Take(access).toUtf8().constData());
+			break;
+		default:
+			break;
+		}
+		pollTimer->start(pollSeconds * 1000);
+	});
+}
+
+void ChatDock::TwitchGranted(const QString &access, const QString &refresh)
+{
+	accessToken = access;
+	refreshToken = refresh;
+	config_t *user = App()->GetUserConfig();
+	config_set_string(user, "DROBS", "TwitchAccessToken", accessToken.toUtf8().constData());
+	config_set_string(user, "DROBS", "TwitchRefreshToken", refreshToken.toUtf8().constData());
+
+	QNetworkRequest request{QUrl("https://id.twitch.tv/oauth2/validate")};
+	request.setRawHeader("Authorization", "OAuth " + accessToken.toUtf8());
+	QNetworkReply *reply = api->get(request);
+	connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+		reply->deleteLater();
+		char *id = nullptr, *login = nullptr;
+		const QByteArray body = reply->readAll();
+		if (obs_chat_auth_validate(body.constData(), &id, &login)) {
+			obs_chat_string_free(id);
+			twitchLogin = Take(login);
+			config_set_string(App()->GetUserConfig(), "DROBS", "TwitchLogin",
+					  twitchLogin.toUtf8().constData());
+		}
+		UpdateTwitchUi();
+	});
+	UpdateTwitchUi();
+	globalBadgesLoaded = false;
+	LoadBadges();
+}
+
+void ChatDock::SignOutTwitch()
+{
+	if (!accessToken.isEmpty()) {
+		/* Let Twitch forget the token too; the answer does not matter. */
+		QNetworkReply *reply = api->post(FormRequest("https://id.twitch.tv/oauth2/revoke"),
+						 Form({{"client_id", kTwitchClientId}, {"token", accessToken}}));
+		connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);
+	}
+	accessToken.clear();
+	refreshToken.clear();
+	twitchLogin.clear();
+	config_t *user = App()->GetUserConfig();
+	for (const char *key : {"TwitchAccessToken", "TwitchRefreshToken", "TwitchLogin"}) {
+		config_remove_value(user, "DROBS", key);
+	}
+	obs_chat_catalog_load_badges(catalog, OBS_CHAT_SCOPE_GLOBAL, "");
+	obs_chat_catalog_load_badges(catalog, OBS_CHAT_SCOPE_CHANNEL, "");
+	globalBadgesLoaded = false;
+	UpdateTwitchUi();
+}
+
+void ChatDock::RefreshTwitchToken(std::function<void(bool)> then)
+{
+	refreshWaiters.push_back(std::move(then));
+	if (refreshing) {
+		return;
+	}
+	auto finish = [this](bool ok) {
+		refreshing = false;
+		auto waiters = std::move(refreshWaiters);
+		refreshWaiters.clear();
+		for (auto &w : waiters) {
+			w(ok);
+		}
+	};
+	if (refreshToken.isEmpty()) {
+		SignOutTwitch();
+		UpdateTwitchUi(QTStr("DROBS.Chat.Twitch.Expired"));
+		finish(false);
+		return;
+	}
+	refreshing = true;
+	QNetworkReply *reply =
+		api->post(FormRequest("https://id.twitch.tv/oauth2/token"), Form({{"client_id", kTwitchClientId},
+										  {"grant_type", "refresh_token"},
+										  {"refresh_token", refreshToken}}));
+	connect(reply, &QNetworkReply::finished, this, [this, reply, finish]() {
+		reply->deleteLater();
+		char *access = nullptr, *refresh = nullptr;
+		uint64_t expires = 0;
+		const QByteArray body = reply->readAll();
+		const int outcome = obs_chat_auth_token(static_cast<uint16_t>(HttpStatus(reply)), body.constData(),
+							&access, &refresh, &expires);
+		if (outcome == OBS_CHAT_TOKEN_GRANTED) {
+			accessToken = Take(access);
+			const QString newRefresh = Take(refresh);
+			if (!newRefresh.isEmpty()) {
+				refreshToken = newRefresh;
+			}
+			config_t *user = App()->GetUserConfig();
+			config_set_string(user, "DROBS", "TwitchAccessToken", accessToken.toUtf8().constData());
+			config_set_string(user, "DROBS", "TwitchRefreshToken", refreshToken.toUtf8().constData());
+			finish(true);
+			return;
+		}
+		obs_chat_string_free(access);
+		if (outcome == OBS_CHAT_TOKEN_RESTART) {
+			/* A public client's refresh token lasts 30 days. */
+			SignOutTwitch();
+			UpdateTwitchUi(QTStr("DROBS.Chat.Twitch.Expired"));
+		}
+		finish(false);
+	});
+}
+
+void ChatDock::LoadBadges()
+{
+	if (accessToken.isEmpty()) {
+		return;
+	}
+	if (!globalBadgesLoaded) {
+		globalBadgesLoaded = true;
+		LoadBadgeSet("https://api.twitch.tv/helix/chat/badges/global", OBS_CHAT_SCOPE_GLOBAL, false);
+	}
+	if (!roomId.isEmpty()) {
+		LoadBadgeSet("https://api.twitch.tv/helix/chat/badges?broadcaster_id=" + roomId, OBS_CHAT_SCOPE_CHANNEL,
+			     false);
+	}
+}
+
+void ChatDock::LoadBadgeSet(const QString &url, int scope, bool retried)
+{
+	QNetworkRequest request{QUrl(url)};
+	request.setRawHeader("Client-Id", kTwitchClientId);
+	request.setRawHeader("Authorization", "Bearer " + accessToken.toUtf8());
+	QNetworkReply *reply = api->get(request);
+	const QString forRoom = roomId;
+	connect(reply, &QNetworkReply::finished, this, [this, reply, url, scope, retried, forRoom]() {
+		reply->deleteLater();
+		if (!catalog || (scope == OBS_CHAT_SCOPE_CHANNEL && forRoom != roomId)) {
+			return;
+		}
+		const int status = HttpStatus(reply);
+		if (status == 401 && !retried) {
+			RefreshTwitchToken([this, url, scope](bool ok) {
+				if (ok) {
+					LoadBadgeSet(url, scope, true);
+				}
+			});
+			return;
+		}
+		if (status != 200) {
+			blog(LOG_INFO, "[Chat] Twitch badges: HTTP %d", status);
+			return;
+		}
+		const size_t count = obs_chat_catalog_load_badges(catalog, scope, reply->readAll().constData());
+		blog(LOG_INFO, "[Chat] %zu Twitch badge versions (%s)", count,
+		     scope == OBS_CHAT_SCOPE_GLOBAL ? "global" : "channel");
+	});
+}
+
+void ChatDock::LoadGlobalEmotes()
+{
+	if (globalsLoaded) {
+		return;
+	}
+	globalsLoaded = true;
+	LoadEmotes("https://7tv.io/v3/emote-sets/global", OBS_CHAT_PROVIDER_7TV, OBS_CHAT_SCOPE_GLOBAL);
+	LoadEmotes("https://api.betterttv.net/3/cached/emotes/global", OBS_CHAT_PROVIDER_BTTV, OBS_CHAT_SCOPE_GLOBAL);
+	LoadEmotes("https://api.frankerfacez.com/v1/set/global", OBS_CHAT_PROVIDER_FFZ, OBS_CHAT_SCOPE_GLOBAL);
+}
+
+void ChatDock::LoadChannelEmotes(const QString &id)
+{
+	roomId = id;
+	for (int provider : {OBS_CHAT_PROVIDER_7TV, OBS_CHAT_PROVIDER_BTTV, OBS_CHAT_PROVIDER_FFZ}) {
+		obs_chat_catalog_load(catalog, provider, OBS_CHAT_SCOPE_CHANNEL, "");
+	}
+	obs_chat_catalog_load_badges(catalog, OBS_CHAT_SCOPE_CHANNEL, "");
+	obs_chat_catalog_clear_7tv_users(catalog);
+	CloseSevenTvStream();
+	if (id.isEmpty()) {
+		return;
+	}
+	LoadEmotes("https://7tv.io/v3/users/twitch/" + id, OBS_CHAT_PROVIDER_7TV, OBS_CHAT_SCOPE_CHANNEL);
+	LoadEmotes("https://api.betterttv.net/3/cached/users/twitch/" + id, OBS_CHAT_PROVIDER_BTTV,
+		   OBS_CHAT_SCOPE_CHANNEL);
+	LoadEmotes("https://api.frankerfacez.com/v1/room/id/" + id, OBS_CHAT_PROVIDER_FFZ, OBS_CHAT_SCOPE_CHANNEL);
+	LoadBadges();
+	OpenSevenTvStream();
 }
 
 void ChatDock::SetStatus(const QString &text, bool error)
@@ -182,6 +674,8 @@ void ChatDock::Connect(const QString &typed)
 	channelEdit->setEnabled(false);
 	lines.clear();
 	view->clear();
+	LoadChannelEmotes(QString());
+	LoadGlobalEmotes();
 	OpenSocket();
 }
 
@@ -196,6 +690,7 @@ void ChatDock::Disconnect()
 		socket = nullptr;
 	}
 	buffer.clear();
+	CloseSevenTvStream();
 	connectButton->setText(QTStr("DROBS.Chat.Connect"));
 	channelEdit->setEnabled(true);
 	if (!channel.isEmpty()) {
@@ -283,7 +778,7 @@ void ChatDock::OnReadyRead()
 		if (line.isEmpty()) {
 			continue;
 		}
-		obs_chat_event *event = obs_chat_parse_twitch(line.constData());
+		obs_chat_event *event = obs_chat_parse_twitch_with(line.constData(), catalog);
 		if (event) {
 			Handle(event);
 			obs_chat_event_free(event);
@@ -299,12 +794,30 @@ void ChatDock::OnReadyRead()
 	}
 }
 
-QString ChatDock::BadgesHtml(const obs_chat_event *event)
+QString ChatDock::BadgesHtml(const obs_chat_event *event) const
 {
-	const QStringList badges = Str(event, OBS_CHAT_FIELD_BADGES).split(',', Qt::SkipEmptyParts);
 	QString html;
+	const QStringList versions = Str(event, OBS_CHAT_FIELD_BADGE_VERSIONS).split(',', Qt::SkipEmptyParts);
+	QStringList drawn;
+	for (const QString &key : versions) {
+		char *title = nullptr;
+		char *url = obs_chat_catalog_badge(catalog, key.toUtf8().constData(), &title);
+		if (url) {
+			html += QString("<img src=\"%1\" height=\"%2\" title=\"%3\" style=\"vertical-align:middle\"> ")
+					.arg(QString::fromUtf8(url).toHtmlEscaped())
+					.arg(kBadgeSize)
+					.arg(QString::fromUtf8(title).toHtmlEscaped());
+			drawn << key.section('/', 0, 0);
+		}
+		obs_chat_string_free(url);
+		obs_chat_string_free(title);
+	}
+
+	/* Without badge art (Twitch not connected yet), a glyph for the
+	 * badges that matter most. */
+	const QStringList badges = Str(event, OBS_CHAT_FIELD_BADGES).split(',', Qt::SkipEmptyParts);
 	auto add = [&](const char *badge, const char *glyph, const char *color, const char *tip) {
-		if (badges.contains(badge)) {
+		if (badges.contains(badge) && !drawn.contains(badge)) {
 			html += QString("<span style=\"color:%1\" title=\"%2\">%3</span> ")
 					.arg(color, QTStr(tip), QString::fromUtf8(glyph));
 		}
@@ -314,12 +827,6 @@ QString ChatDock::BadgesHtml(const obs_chat_event *event)
 	add("vip", "◆", "#e005b9", "DROBS.Chat.Badge.Vip");
 	add("subscriber", "★", "#8205b4", "DROBS.Chat.Badge.Subscriber");
 	return html;
-}
-
-QString ChatDock::NameHtml(const obs_chat_event *event)
-{
-	return QString("<b style=\"color:%1\">%2</b>")
-		.arg(SafeColor(Str(event, OBS_CHAT_FIELD_COLOR)), Str(event, OBS_CHAT_FIELD_DISPLAY).toHtmlEscaped());
 }
 
 QString ChatDock::TextHtml(const obs_chat_event *event)
@@ -332,10 +839,15 @@ QString ChatDock::TextHtml(const obs_chat_event *event)
 		if (!piece) {
 			break;
 		}
-		if (kind == OBS_CHAT_SEGMENT_EMOTE) {
-			html += QString("<img src=\"%1\" height=\"%2\" style=\"vertical-align:middle\">")
-					.arg(EmoteUrl(QString::fromUtf8(piece)).toHtmlEscaped())
-					.arg(kEmoteSize);
+		const QString name = QString::fromUtf8(obs_chat_event_segment_name(event, i)).toHtmlEscaped();
+		if (kind == OBS_CHAT_SEGMENT_EMOTE || kind == OBS_CHAT_SEGMENT_THIRD_PARTY) {
+			const QString url = kind == OBS_CHAT_SEGMENT_EMOTE ? EmoteUrl(QString::fromUtf8(piece))
+									   : QString::fromUtf8(piece);
+			html += QString("<img src=\"%1\" height=\"%2\" title=\"%3\" alt=\"%3\" "
+					"style=\"vertical-align:middle\">")
+					.arg(url.toHtmlEscaped())
+					.arg(kEmoteSize)
+					.arg(name);
 		} else {
 			html += QString::fromUtf8(piece).toHtmlEscaped();
 		}
@@ -374,27 +886,36 @@ QString ChatDock::HighlightHtml(const QString &headline)
 
 void ChatDock::HandleMessage(const obs_chat_event *event)
 {
-	QString html = BadgesHtml(event) + NameHtml(event);
+	Line line;
+	line.id = Str(event, OBS_CHAT_FIELD_ID);
+	line.login = Str(event, OBS_CHAT_FIELD_LOGIN);
+	line.userId = Str(event, OBS_CHAT_FIELD_USER_ID);
+	line.display = Str(event, OBS_CHAT_FIELD_DISPLAY);
+	line.color = SafeColor(Str(event, OBS_CHAT_FIELD_COLOR));
+	line.before = BadgesHtml(event);
+	if (const uint64_t bits = obs_chat_event_number(event, OBS_CHAT_NUMBER_BITS)) {
+		line.before = HighlightHtml(QTStr("DROBS.Chat.Cheer").arg(bits)) + " " + line.before;
+	}
 	const QString text = TextHtml(event);
 	if (obs_chat_event_number(event, OBS_CHAT_NUMBER_ACTION)) {
-		html += QString(" <i style=\"color:%1\">%2</i>").arg(SafeColor(Str(event, OBS_CHAT_FIELD_COLOR)), text);
+		line.after = QString(" <i style=\"color:%1\">%2</i>").arg(line.color, text);
 	} else {
-		html += ": " + text;
+		line.after = ": " + text;
 	}
-	if (const uint64_t bits = obs_chat_event_number(event, OBS_CHAT_NUMBER_BITS)) {
-		html = HighlightHtml(QTStr("DROBS.Chat.Cheer").arg(bits)) + " " + html;
-	}
-	Append(Str(event, OBS_CHAT_FIELD_ID), Str(event, OBS_CHAT_FIELD_LOGIN), html);
+	Append(std::move(line));
 }
 
 void ChatDock::HandleAlert(const obs_chat_event *event)
 {
-	QString html = HighlightHtml(AlertHeadline(event));
+	Line line;
+	line.id = Str(event, OBS_CHAT_FIELD_ID);
+	line.login = Str(event, OBS_CHAT_FIELD_LOGIN);
+	line.before = HighlightHtml(AlertHeadline(event));
 	const QString text = TextHtml(event);
 	if (!text.isEmpty()) {
-		html += " " + text;
+		line.after = " " + text;
 	}
-	Append(Str(event, OBS_CHAT_FIELD_ID), Str(event, OBS_CHAT_FIELD_LOGIN), html);
+	Append(std::move(line));
 }
 
 void ChatDock::HandleNotice(const obs_chat_event *event)
@@ -410,7 +931,9 @@ void ChatDock::HandleNotice(const obs_chat_event *event)
 
 void ChatDock::AppendNote(const QString &text)
 {
-	Append(QString(), QString(), QString("<i style=\"color:#9a9a9a\">%1</i>").arg(text.toHtmlEscaped()));
+	Line line;
+	line.after = QString("<i style=\"color:#9a9a9a\">%1</i>").arg(text.toHtmlEscaped());
+	Append(std::move(line));
 }
 
 /* Removes the lines a moderator took down: one message, or everything a
@@ -440,6 +963,13 @@ void ChatDock::Handle(const obs_chat_event *event)
 		retrySeconds = 1;
 		OnSocketGone();
 		break;
+	case OBS_CHAT_EVENT_ROOM_STATE: {
+		const QString id = Str(event, OBS_CHAT_FIELD_ROOM_ID);
+		if (!id.isEmpty() && id != roomId) {
+			LoadChannelEmotes(id);
+		}
+		break;
+	}
 	case OBS_CHAT_EVENT_JOINED:
 		retrySeconds = 2;
 		SetStatus(QTStr("DROBS.Chat.Connected").arg(channel));
@@ -472,9 +1002,10 @@ void ChatDock::Handle(const obs_chat_event *event)
 	}
 }
 
-void ChatDock::Append(const QString &id, const QString &login, const QString &html)
+void ChatDock::Append(Line line)
 {
-	lines.push_back({id, login, html});
+	const QString html = LineHtml(line);
+	lines.push_back(std::move(line));
 	while (lines.size() > kMaxLines) {
 		lines.pop_front();
 	}
@@ -488,12 +1019,225 @@ void ChatDock::Append(const QString &id, const QString &login, const QString &ht
 	}
 }
 
+QString ChatDock::LineHtml(const Line &line)
+{
+	QString html = line.before;
+	if (!line.display.isEmpty()) {
+		html += SevenTvBadgeHtml(line.userId) + PaintedName(line.userId, line.display, line.color);
+	}
+	return html + line.after;
+}
+
 void ChatDock::Rebuild()
 {
+	QScrollBar *bar = view->verticalScrollBar();
+	const bool atBottom = bar->value() >= bar->maximum() - 4;
+	const int scroll = bar->value();
 	QString html;
 	for (const Line &l : lines) {
-		html += "<p style=\"margin:0\">" + l.html + "</p>";
+		html += "<p style=\"margin:0\">" + LineHtml(l) + "</p>";
 	}
 	view->setHtml(html);
-	view->verticalScrollBar()->setValue(view->verticalScrollBar()->maximum());
+	bar->setValue(atBottom ? bar->maximum() : scroll);
+}
+
+QString ChatDock::SevenTvBadgeHtml(const QString &userId) const
+{
+	if (userId.isEmpty()) {
+		return QString();
+	}
+	char *tooltip = nullptr;
+	char *url = obs_chat_catalog_7tv_badge(catalog, userId.toUtf8().constData(), &tooltip);
+	if (!url) {
+		return QString();
+	}
+	return QString("<img src=\"%1\" height=\"%2\" title=\"%3\" style=\"vertical-align:middle\"> ")
+		.arg(Take(url).toHtmlEscaped())
+		.arg(kBadgeSize)
+		.arg(Take(tooltip).toHtmlEscaped());
+}
+
+namespace {
+
+QColor Rgba(uint32_t rgba)
+{
+	return QColor(static_cast<int>((rgba >> 24) & 0xff), static_cast<int>((rgba >> 16) & 0xff),
+		      static_cast<int>((rgba >> 8) & 0xff), static_cast<int>(rgba & 0xff));
+}
+
+using PaintStops = std::vector<std::pair<float, QColor>>;
+
+PaintStops PaintStopsOf(const obs_chat_paint *paint)
+{
+	PaintStops stops;
+	const size_t count = obs_chat_paint_stop(paint, 0, nullptr, nullptr);
+	for (size_t i = 0; i < count; i++) {
+		float at = 0.0f;
+		uint32_t rgba = 0;
+		obs_chat_paint_stop(paint, i, &at, &rgba);
+		stops.emplace_back(at, Rgba(rgba));
+	}
+	return stops;
+}
+
+void SetStops(QGradient &g, const PaintStops &stops, bool repeat)
+{
+	for (const auto &[at, c] : stops) {
+		g.setColorAt(at, c);
+	}
+	g.setSpread(repeat ? QGradient::RepeatSpread : QGradient::PadSpread);
+}
+
+/* The paint's fill over a w x h name. CSS angles: 0 points up, 90 right. */
+QBrush PaintBrush(const obs_chat_paint *paint, const PaintStops &stops, int w, int h)
+{
+	float angle = 90.0f;
+	bool repeat = false;
+	const int shape = obs_chat_paint_shape(paint, &angle, &repeat);
+	const QPointF mid(w / 2.0, h / 2.0);
+	if (shape == OBS_CHAT_PAINT_RADIAL) {
+		QRadialGradient g(mid, std::max(w, h) / 2.0);
+		SetStops(g, stops, repeat);
+		return QBrush(g);
+	}
+	if (shape == OBS_CHAT_PAINT_LINEAR) {
+		const double rad = qDegreesToRadians(static_cast<double>(angle));
+		const QPointF dir(std::sin(rad), -std::cos(rad));
+		const double len = std::abs(w * dir.x()) + std::abs(h * dir.y());
+		QLinearGradient g(mid - dir * (len / 2.0), mid + dir * (len / 2.0));
+		SetStops(g, stops, repeat);
+		return QBrush(g);
+	}
+	/* An image paint: its first color. */
+	return QBrush(stops.front().second);
+}
+
+/* Shadows: the name's shape in the shadow color, offset and widened by
+ * the blur radius (an outline, not a real blur). */
+void DrawPaintShadows(QPainter &painter, const obs_chat_paint *paint, const QPainterPath &path)
+{
+	const size_t count = obs_chat_paint_shadow(paint, 0, nullptr, nullptr, nullptr, nullptr);
+	for (size_t i = 0; i < count; i++) {
+		float x = 0.0f, y = 0.0f, radius = 0.0f;
+		uint32_t rgba = 0;
+		obs_chat_paint_shadow(paint, i, &x, &y, &radius, &rgba);
+		const QColor shade = Rgba(rgba);
+		painter.save();
+		painter.translate(x, y);
+		painter.setPen(QPen(shade, std::clamp(radius, 0.5f, 3.0f), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+		painter.setBrush(shade);
+		painter.drawPath(path);
+		painter.restore();
+	}
+}
+
+QImage DrawPaintedName(const obs_chat_paint *paint, const PaintStops &stops, const QString &display, QFont font,
+		       qreal dpr)
+{
+	font.setBold(true);
+	const QFontMetrics metrics(font);
+	const int pad = 2;
+	const int w = metrics.horizontalAdvance(display) + pad * 2;
+	const int h = metrics.height();
+	QImage image(QSize(w, h) * dpr, QImage::Format_ARGB32_Premultiplied);
+	image.setDevicePixelRatio(dpr);
+	image.fill(Qt::transparent);
+
+	QPainterPath path;
+	path.addText(pad, metrics.ascent(), font, display);
+	QPainter painter(&image);
+	painter.setRenderHint(QPainter::Antialiasing);
+	DrawPaintShadows(painter, paint, path);
+	painter.fillPath(path, PaintBrush(paint, stops, w, h));
+	painter.end();
+	return image;
+}
+
+} // namespace
+
+/* A chatter's name: in their Twitch color, or drawn with their 7TV paint
+ * (a gradient across the name, with its shadows) as an image. */
+QString ChatDock::PaintedName(const QString &userId, const QString &display, const QString &color)
+{
+	QString plain = QString("<b style=\"color:%1\">%2</b>").arg(color, display.toHtmlEscaped());
+	const obs_chat_paint *paint =
+		userId.isEmpty() ? nullptr : obs_chat_catalog_7tv_paint(catalog, userId.toUtf8().constData());
+	if (!paint) {
+		return plain;
+	}
+	const PaintStops stops = PaintStopsOf(paint);
+	if (stops.empty()) {
+		return plain;
+	}
+
+	QUrl url;
+	url.setScheme("drobs-paint");
+	url.setPath(Take(obs_chat_paint_id(paint)) + "/" + display);
+	if (!view->HasImage(url)) {
+		view->SetImage(url, DrawPaintedName(paint, stops, display, view->font(), view->devicePixelRatioF()));
+	}
+	return QString("<img src=\"%1\" title=\"%2\" alt=\"%2\" style=\"vertical-align:middle\">")
+		.arg(url.toString(QUrl::FullyEncoded).toHtmlEscaped(), display.toHtmlEscaped());
+}
+
+/* The channel's 7TV cosmetics stream (Server-Sent Events). It stays open
+ * while the dock reads the channel and reconnects after a drop. */
+void ChatDock::OpenSevenTvStream()
+{
+	CloseSevenTvStream();
+	char *url = obs_chat_7tv_subscribe_url(roomId.toUtf8().constData());
+	if (!url) {
+		return;
+	}
+	QNetworkRequest request{QUrl(Take(url))};
+	request.setRawHeader("Accept", "text/event-stream");
+	request.setHeader(QNetworkRequest::UserAgentHeader, "DRO-BS chat");
+	seventvStream = api->get(request);
+	connect(seventvStream, &QNetworkReply::readyRead, this, &ChatDock::OnSevenTvData);
+	connect(seventvStream, &QNetworkReply::finished, this, [this]() {
+		if (!seventvStream) {
+			return;
+		}
+		seventvStream->deleteLater();
+		seventvStream = nullptr;
+		seventvBuffer.clear();
+		if (wanted && !roomId.isEmpty()) {
+			seventvRetry->start(30 * 1000);
+		}
+	});
+}
+
+void ChatDock::CloseSevenTvStream()
+{
+	seventvRetry->stop();
+	if (seventvStream) {
+		QNetworkReply *stream = seventvStream;
+		seventvStream = nullptr;
+		stream->disconnect(this);
+		stream->abort();
+		stream->deleteLater();
+	}
+	seventvBuffer.clear();
+}
+
+void ChatDock::OnSevenTvData()
+{
+	seventvBuffer += seventvStream->readAll();
+	bool changed = false;
+	qsizetype end;
+	while ((end = seventvBuffer.indexOf('\n')) >= 0) {
+		QByteArray line = seventvBuffer.left(end).trimmed();
+		seventvBuffer.remove(0, end + 1);
+		if (line.startsWith("data:")) {
+			line = line.mid(5).trimmed();
+			changed |= obs_chat_catalog_apply_7tv(catalog, line.constData());
+		}
+	}
+	if (seventvBuffer.size() > kMaxBufferBytes) {
+		seventvBuffer.clear();
+	}
+	/* Many arrive together when the stream opens: redraw once. */
+	if (changed && !redrawTimer->isActive()) {
+		redrawTimer->start(300);
+	}
 }
