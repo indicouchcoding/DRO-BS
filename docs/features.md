@@ -696,7 +696,8 @@ not get a line.
   and global 7TV, BetterTTV and FrankerFaceZ emotes (animated while the
   dock is on screen, still in low-spec mode), Twitch's badge images after
   Connect Twitch (a code entered once at twitch.tv/activate; no app secret
-  in DRO-BS), /me, cheers, and highlighted
+  in DRO-BS), 7TV name paints and 7TV badges (live from 7TV's event
+  stream, which DRO-BS only listens to), /me, cheers, and highlighted
   subs, gifts and raids. It reads chat anonymously (no sign-in), keeps the
   last 250 lines, follows moderators' deletes, timeouts and clears,
   reconnects on its own and remembers the channel. *All*, DROBS. PRs

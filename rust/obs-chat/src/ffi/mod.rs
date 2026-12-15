@@ -613,3 +613,207 @@ pub unsafe extern "C" fn obs_chat_auth_valid_client_id(id: *const c_char) -> boo
     // SAFETY: the caller's contract.
     unsafe { text(id) }.is_some_and(crate::twitch_auth::valid_client_id)
 }
+
+/// A 7TV paint, borrowed from the catalog until its next change.
+pub type ObsChatPaint = crate::seventv::Paint;
+
+pub const OBS_CHAT_PAINT_LINEAR: c_int = 0;
+pub const OBS_CHAT_PAINT_RADIAL: c_int = 1;
+pub const OBS_CHAT_PAINT_IMAGE: c_int = 2;
+
+/// The SSE URL for one channel's 7TV cosmetics; NULL for a bad room id.
+/// Free with `obs_chat_string_free`.
+///
+/// # Safety
+/// `room_id` is null or a NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_chat_7tv_subscribe_url(room_id: *const c_char) -> *mut c_char {
+    // SAFETY: the caller's contract.
+    unsafe { text(room_id) }
+        .and_then(crate::seventv::subscribe_url)
+        .map_or(std::ptr::null_mut(), owned)
+}
+
+/// Applies one 7TV EventAPI `data:` payload. True when what some chatter
+/// shows changed (redraw).
+///
+/// # Safety
+/// `catalog` is null or from `obs_chat_catalog_new`; `json` is null or a
+/// NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_chat_catalog_apply_7tv(
+    catalog: *mut Catalog,
+    json: *const c_char,
+) -> bool {
+    // SAFETY: the caller's contract.
+    let (Some(cat), Some(json)) = (unsafe { catalog.as_mut() }, unsafe { text(json) }) else {
+        return false;
+    };
+    crate::seventv::parse_dispatch(json).is_some_and(|d| cat.cosmetics.apply(d))
+}
+
+/// Forgets which chatters wear 7TV cosmetics (on a channel switch).
+///
+/// # Safety
+/// `catalog` is null or from `obs_chat_catalog_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_chat_catalog_clear_7tv_users(catalog: *mut Catalog) {
+    // SAFETY: the caller's contract.
+    if let Some(cat) = unsafe { catalog.as_mut() } {
+        cat.cosmetics.clear_users();
+    }
+}
+
+/// The 7TV badge a chatter wears: its image URL, and tooltip in `*tooltip`;
+/// NULL for none. Free both with `obs_chat_string_free`.
+///
+/// # Safety
+/// `catalog` is null or from `obs_chat_catalog_new`; `twitch_id` is null or
+/// a NUL-terminated string; `tooltip` is null or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_chat_catalog_7tv_badge(
+    catalog: *const Catalog,
+    twitch_id: *const c_char,
+    tooltip: *mut *mut c_char,
+) -> *mut c_char {
+    // SAFETY: the caller's contract.
+    let badge = (unsafe { catalog.as_ref() })
+        .zip(unsafe { text(twitch_id) })
+        .and_then(|(cat, id)| cat.cosmetics.badge_for(id));
+    let Some(badge) = badge else {
+        return std::ptr::null_mut();
+    };
+    // SAFETY: the caller's contract.
+    unsafe { put(tooltip, &badge.tooltip) };
+    owned(badge.url.clone())
+}
+
+/// The 7TV paint a chatter's name wears; NULL for none. Valid until the
+/// catalog next changes.
+///
+/// # Safety
+/// `catalog` is null or from `obs_chat_catalog_new`; `twitch_id` is null or
+/// a NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_chat_catalog_7tv_paint(
+    catalog: *const Catalog,
+    twitch_id: *const c_char,
+) -> *const ObsChatPaint {
+    // SAFETY: the caller's contract.
+    (unsafe { catalog.as_ref() })
+        .zip(unsafe { text(twitch_id) })
+        .and_then(|(cat, id)| cat.cosmetics.paint_for(id))
+        .map_or(std::ptr::null(), std::ptr::from_ref)
+}
+
+/// OBS_CHAT_PAINT_*; the angle in degrees and whether it repeats.
+///
+/// # Safety
+/// `paint` is from `obs_chat_catalog_7tv_paint`, still valid; the out
+/// pointers are null or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_chat_paint_shape(
+    paint: *const ObsChatPaint,
+    angle: *mut f32,
+    repeat: *mut bool,
+) -> c_int {
+    // SAFETY: the caller's contract.
+    let Some(p) = (unsafe { paint.as_ref() }) else {
+        return OBS_CHAT_PAINT_LINEAR;
+    };
+    // SAFETY: the caller's contract.
+    unsafe {
+        if let Some(a) = angle.as_mut() {
+            *a = p.angle;
+        }
+        if let Some(r) = repeat.as_mut() {
+            *r = p.repeat;
+        }
+    }
+    match p.kind {
+        crate::seventv::PaintKind::Linear => OBS_CHAT_PAINT_LINEAR,
+        crate::seventv::PaintKind::Radial => OBS_CHAT_PAINT_RADIAL,
+        crate::seventv::PaintKind::Image => OBS_CHAT_PAINT_IMAGE,
+    }
+}
+
+/// How many gradient stops; stop `index` as (position 0..1, 0xRRGGBBAA).
+/// A paint with no stops but a solid color reports it as one stop.
+///
+/// # Safety
+/// `paint` is from `obs_chat_catalog_7tv_paint`, still valid; the out
+/// pointers are null or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_chat_paint_stop(
+    paint: *const ObsChatPaint,
+    index: usize,
+    at: *mut f32,
+    rgba: *mut u32,
+) -> usize {
+    // SAFETY: the caller's contract.
+    let Some(p) = (unsafe { paint.as_ref() }) else {
+        return 0;
+    };
+    let stops: Vec<(f32, u32)> = if p.stops.is_empty() {
+        p.color.map(|c| (0.0, c)).into_iter().collect()
+    } else {
+        p.stops.clone()
+    };
+    if let Some(&(pos, color)) = stops.get(index) {
+        // SAFETY: the caller's contract.
+        unsafe {
+            if let Some(a) = at.as_mut() {
+                *a = pos;
+            }
+            if let Some(c) = rgba.as_mut() {
+                *c = color;
+            }
+        }
+    }
+    stops.len()
+}
+
+/// How many drop shadows; shadow `index` as offset, blur radius and color.
+///
+/// # Safety
+/// `paint` is from `obs_chat_catalog_7tv_paint`, still valid; the out
+/// pointers are null or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_chat_paint_shadow(
+    paint: *const ObsChatPaint,
+    index: usize,
+    x: *mut f32,
+    y: *mut f32,
+    radius: *mut f32,
+    rgba: *mut u32,
+) -> usize {
+    // SAFETY: the caller's contract.
+    let Some(p) = (unsafe { paint.as_ref() }) else {
+        return 0;
+    };
+    if let Some(s) = p.shadows.get(index) {
+        // SAFETY: the caller's contract.
+        unsafe {
+            for (out, v) in [(x, s.x), (y, s.y), (radius, s.radius)] {
+                if let Some(o) = out.as_mut() {
+                    *o = v;
+                }
+            }
+            if let Some(c) = rgba.as_mut() {
+                *c = s.rgba;
+            }
+        }
+    }
+    p.shadows.len()
+}
+
+/// The paint's id, so a drawn name can be cached per paint. Free with
+/// `obs_chat_string_free`.
+///
+/// # Safety
+/// `paint` is from `obs_chat_catalog_7tv_paint`, still valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_chat_paint_id(paint: *const ObsChatPaint) -> *mut c_char {
+    // SAFETY: the caller's contract.
+    unsafe { paint.as_ref() }.map_or(std::ptr::null_mut(), |p| owned(p.id.clone()))
+}

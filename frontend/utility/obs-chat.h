@@ -119,6 +119,32 @@ int obs_chat_auth_token(uint16_t status, const char *json, char **access_token, 
 bool obs_chat_auth_validate(const char *json, char **user_id, char **login);
 bool obs_chat_auth_valid_client_id(const char *id);
 
+/* 7TV cosmetics: name paints and badges from the channel's EventAPI stream. */
+#define OBS_CHAT_PAINT_LINEAR 0
+#define OBS_CHAT_PAINT_RADIAL 1
+#define OBS_CHAT_PAINT_IMAGE 2 /* drawn as its first color */
+
+struct obs_chat_paint;
+
+/* The SSE URL for a channel's cosmetics; NULL for a bad room id. */
+char *obs_chat_7tv_subscribe_url(const char *room_id);
+/* Applies one stream `data:` payload; true when some chatter's look changed. */
+bool obs_chat_catalog_apply_7tv(struct obs_chat_catalog *catalog, const char *json);
+void obs_chat_catalog_clear_7tv_users(struct obs_chat_catalog *catalog);
+/* A chatter's 7TV badge image URL (tooltip in *tooltip); NULL for none. */
+char *obs_chat_catalog_7tv_badge(const struct obs_chat_catalog *catalog, const char *twitch_id, char **tooltip);
+/* A chatter's paint, valid until the catalog changes; NULL for none. */
+const struct obs_chat_paint *obs_chat_catalog_7tv_paint(const struct obs_chat_catalog *catalog, const char *twitch_id);
+/* OBS_CHAT_PAINT_*, with its CSS angle (degrees) and whether it repeats. */
+int obs_chat_paint_shape(const struct obs_chat_paint *paint, float *angle, bool *repeat);
+/* Returns the stop count; stop `index` as position 0..1 and 0xRRGGBBAA. */
+size_t obs_chat_paint_stop(const struct obs_chat_paint *paint, size_t index, float *at, uint32_t *rgba);
+/* Returns the shadow count; shadow `index` as offset, blur radius, color. */
+size_t obs_chat_paint_shadow(const struct obs_chat_paint *paint, size_t index, float *x, float *y, float *radius,
+			     uint32_t *rgba);
+/* The paint's id (obs_chat_string_free). */
+char *obs_chat_paint_id(const struct obs_chat_paint *paint);
+
 #ifdef __cplusplus
 }
 #endif

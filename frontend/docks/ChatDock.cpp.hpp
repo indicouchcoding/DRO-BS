@@ -133,16 +133,23 @@ void ChatView::SetAnimating(bool on)
 	}
 }
 
+void ChatView::SetImage(const QUrl &url, const QImage &image)
+{
+	images.insert(url.toString(), image);
+	document()->addResource(QTextDocument::ImageResource, url, image);
+}
+
 QVariant ChatView::loadResource(int type, const QUrl &url)
 {
+	const QString key = url.toString();
+	if (type == QTextDocument::ImageResource) {
+		auto found = images.constFind(key);
+		if (found != images.constEnd()) {
+			return *found;
+		}
+	}
 	if (type != QTextDocument::ImageResource || url.scheme() != "https" || !AllowedImageHost(url.host())) {
 		return QTextBrowser::loadResource(type, url);
-	}
-
-	const QString key = url.toString();
-	auto found = images.constFind(key);
-	if (found != images.constEnd()) {
-		return *found;
 	}
 
 	if (!pending.contains(key)) {
@@ -255,6 +262,13 @@ ChatDock::ChatDock(OBSBasic *main) : QDockWidget(main)
 	connect(this, &QDockWidget::visibilityChanged, this,
 		[this, main](bool visible) { view->SetAnimating(visible && !main->LowSpecMode()); });
 
+	seventvRetry = new QTimer(this);
+	seventvRetry->setSingleShot(true);
+	connect(seventvRetry, &QTimer::timeout, this, &ChatDock::OpenSevenTvStream);
+	redrawTimer = new QTimer(this);
+	redrawTimer->setSingleShot(true);
+	connect(redrawTimer, &QTimer::timeout, this, &ChatDock::Rebuild);
+
 	pollTimer = new QTimer(this);
 	pollTimer->setSingleShot(true);
 	connect(pollTimer, &QTimer::timeout, this, &ChatDock::PollTwitchToken);
@@ -311,6 +325,7 @@ ChatDock::~ChatDock()
 		socket->disconnect(this);
 		socket->abort();
 	}
+	CloseSevenTvStream();
 	api->disconnect(this);
 	obs_chat_catalog_free(catalog);
 	catalog = nullptr;
@@ -611,6 +626,8 @@ void ChatDock::LoadChannelEmotes(const QString &id)
 		obs_chat_catalog_load(catalog, provider, OBS_CHAT_SCOPE_CHANNEL, "");
 	}
 	obs_chat_catalog_load_badges(catalog, OBS_CHAT_SCOPE_CHANNEL, "");
+	obs_chat_catalog_clear_7tv_users(catalog);
+	CloseSevenTvStream();
 	if (id.isEmpty()) {
 		return;
 	}
@@ -619,6 +636,7 @@ void ChatDock::LoadChannelEmotes(const QString &id)
 		   OBS_CHAT_SCOPE_CHANNEL);
 	LoadEmotes("https://api.frankerfacez.com/v1/room/id/" + id, OBS_CHAT_PROVIDER_FFZ, OBS_CHAT_SCOPE_CHANNEL);
 	LoadBadges();
+	OpenSevenTvStream();
 }
 
 void ChatDock::SetStatus(const QString &text, bool error)
@@ -664,6 +682,7 @@ void ChatDock::Disconnect()
 		socket = nullptr;
 	}
 	buffer.clear();
+	CloseSevenTvStream();
 	connectButton->setText(QTStr("DROBS.Chat.Connect"));
 	channelEdit->setEnabled(true);
 	if (!channel.isEmpty()) {
@@ -802,12 +821,6 @@ QString ChatDock::BadgesHtml(const obs_chat_event *event) const
 	return html;
 }
 
-QString ChatDock::NameHtml(const obs_chat_event *event)
-{
-	return QString("<b style=\"color:%1\">%2</b>")
-		.arg(SafeColor(Str(event, OBS_CHAT_FIELD_COLOR)), Str(event, OBS_CHAT_FIELD_DISPLAY).toHtmlEscaped());
-}
-
 QString ChatDock::TextHtml(const obs_chat_event *event)
 {
 	QString html;
@@ -865,27 +878,36 @@ QString ChatDock::HighlightHtml(const QString &headline)
 
 void ChatDock::HandleMessage(const obs_chat_event *event)
 {
-	QString html = BadgesHtml(event) + NameHtml(event);
+	Line line;
+	line.id = Str(event, OBS_CHAT_FIELD_ID);
+	line.login = Str(event, OBS_CHAT_FIELD_LOGIN);
+	line.userId = Str(event, OBS_CHAT_FIELD_USER_ID);
+	line.display = Str(event, OBS_CHAT_FIELD_DISPLAY);
+	line.color = SafeColor(Str(event, OBS_CHAT_FIELD_COLOR));
+	line.before = BadgesHtml(event);
+	if (const uint64_t bits = obs_chat_event_number(event, OBS_CHAT_NUMBER_BITS)) {
+		line.before = HighlightHtml(QTStr("DROBS.Chat.Cheer").arg(bits)) + " " + line.before;
+	}
 	const QString text = TextHtml(event);
 	if (obs_chat_event_number(event, OBS_CHAT_NUMBER_ACTION)) {
-		html += QString(" <i style=\"color:%1\">%2</i>").arg(SafeColor(Str(event, OBS_CHAT_FIELD_COLOR)), text);
+		line.after = QString(" <i style=\"color:%1\">%2</i>").arg(line.color, text);
 	} else {
-		html += ": " + text;
+		line.after = ": " + text;
 	}
-	if (const uint64_t bits = obs_chat_event_number(event, OBS_CHAT_NUMBER_BITS)) {
-		html = HighlightHtml(QTStr("DROBS.Chat.Cheer").arg(bits)) + " " + html;
-	}
-	Append(Str(event, OBS_CHAT_FIELD_ID), Str(event, OBS_CHAT_FIELD_LOGIN), html);
+	Append(std::move(line));
 }
 
 void ChatDock::HandleAlert(const obs_chat_event *event)
 {
-	QString html = HighlightHtml(AlertHeadline(event));
+	Line line;
+	line.id = Str(event, OBS_CHAT_FIELD_ID);
+	line.login = Str(event, OBS_CHAT_FIELD_LOGIN);
+	line.before = HighlightHtml(AlertHeadline(event));
 	const QString text = TextHtml(event);
 	if (!text.isEmpty()) {
-		html += " " + text;
+		line.after = " " + text;
 	}
-	Append(Str(event, OBS_CHAT_FIELD_ID), Str(event, OBS_CHAT_FIELD_LOGIN), html);
+	Append(std::move(line));
 }
 
 void ChatDock::HandleNotice(const obs_chat_event *event)
@@ -901,7 +923,9 @@ void ChatDock::HandleNotice(const obs_chat_event *event)
 
 void ChatDock::AppendNote(const QString &text)
 {
-	Append(QString(), QString(), QString("<i style=\"color:#9a9a9a\">%1</i>").arg(text.toHtmlEscaped()));
+	Line line;
+	line.after = QString("<i style=\"color:#9a9a9a\">%1</i>").arg(text.toHtmlEscaped());
+	Append(std::move(line));
 }
 
 /* Removes the lines a moderator took down: one message, or everything a
@@ -970,9 +994,10 @@ void ChatDock::Handle(const obs_chat_event *event)
 	}
 }
 
-void ChatDock::Append(const QString &id, const QString &login, const QString &html)
+void ChatDock::Append(Line line)
 {
-	lines.push_back({id, login, html});
+	const QString html = LineHtml(line);
+	lines.push_back(std::move(line));
 	while (lines.size() > kMaxLines) {
 		lines.pop_front();
 	}
@@ -986,12 +1011,206 @@ void ChatDock::Append(const QString &id, const QString &login, const QString &ht
 	}
 }
 
+QString ChatDock::LineHtml(const Line &line)
+{
+	QString html = line.before;
+	if (!line.display.isEmpty()) {
+		html += SevenTvBadgeHtml(line.userId) + PaintedName(line.userId, line.display, line.color);
+	}
+	return html + line.after;
+}
+
 void ChatDock::Rebuild()
 {
+	QScrollBar *bar = view->verticalScrollBar();
+	const bool atBottom = bar->value() >= bar->maximum() - 4;
+	const int scroll = bar->value();
 	QString html;
 	for (const Line &l : lines) {
-		html += "<p style=\"margin:0\">" + l.html + "</p>";
+		html += "<p style=\"margin:0\">" + LineHtml(l) + "</p>";
 	}
 	view->setHtml(html);
-	view->verticalScrollBar()->setValue(view->verticalScrollBar()->maximum());
+	bar->setValue(atBottom ? bar->maximum() : scroll);
+}
+
+QString ChatDock::SevenTvBadgeHtml(const QString &userId) const
+{
+	if (userId.isEmpty()) {
+		return QString();
+	}
+	char *tooltip = nullptr;
+	char *url = obs_chat_catalog_7tv_badge(catalog, userId.toUtf8().constData(), &tooltip);
+	if (!url) {
+		return QString();
+	}
+	return QString("<img src=\"%1\" height=\"%2\" title=\"%3\" style=\"vertical-align:middle\"> ")
+		.arg(Take(url).toHtmlEscaped())
+		.arg(kBadgeSize)
+		.arg(Take(tooltip).toHtmlEscaped());
+}
+
+namespace {
+
+QColor Rgba(uint32_t rgba)
+{
+	return QColor((rgba >> 24) & 0xff, (rgba >> 16) & 0xff, (rgba >> 8) & 0xff, rgba & 0xff);
+}
+
+} // namespace
+
+/* A chatter's name: in their Twitch color, or drawn with their 7TV paint
+ * (a gradient across the name, with its shadows) as an image. */
+QString ChatDock::PaintedName(const QString &userId, const QString &display, const QString &color)
+{
+	const QString plain = QString("<b style=\"color:%1\">%2</b>").arg(color, display.toHtmlEscaped());
+	const obs_chat_paint *paint =
+		userId.isEmpty() ? nullptr : obs_chat_catalog_7tv_paint(catalog, userId.toUtf8().constData());
+	if (!paint) {
+		return plain;
+	}
+
+	float angle = 90.0f;
+	bool repeat = false;
+	const int shape = obs_chat_paint_shape(paint, &angle, &repeat);
+	std::vector<std::pair<float, QColor>> stops;
+	const size_t stopCount = obs_chat_paint_stop(paint, 0, nullptr, nullptr);
+	for (size_t i = 0; i < stopCount; i++) {
+		float at = 0.0f;
+		uint32_t rgba = 0;
+		obs_chat_paint_stop(paint, i, &at, &rgba);
+		stops.emplace_back(at, Rgba(rgba));
+	}
+	if (stops.empty()) {
+		return plain;
+	}
+
+	QUrl url;
+	url.setScheme("drobs-paint");
+	url.setPath(Take(obs_chat_paint_id(paint)) + "/" + display);
+	if (!view->HasImage(url)) {
+		QFont font = view->font();
+		font.setBold(true);
+		const QFontMetrics metrics(font);
+		const qreal dpr = view->devicePixelRatioF();
+		const int pad = 2;
+		const int w = metrics.horizontalAdvance(display) + pad * 2;
+		const int h = metrics.height();
+		QImage image(QSize(w, h) * dpr, QImage::Format_ARGB32_Premultiplied);
+		image.setDevicePixelRatio(dpr);
+		image.fill(Qt::transparent);
+
+		QPainterPath path;
+		path.addText(pad, metrics.ascent(), font, display);
+		QPainter painter(&image);
+		painter.setRenderHint(QPainter::Antialiasing);
+
+		/* Shadows: the name's shape in the shadow color, offset and
+		 * widened by the blur radius (an outline, not a real blur). */
+		const size_t shadowCount = obs_chat_paint_shadow(paint, 0, nullptr, nullptr, nullptr, nullptr);
+		for (size_t i = 0; i < shadowCount; i++) {
+			float x = 0.0f, y = 0.0f, radius = 0.0f;
+			uint32_t rgba = 0;
+			obs_chat_paint_shadow(paint, i, &x, &y, &radius, &rgba);
+			const QColor shade = Rgba(rgba);
+			painter.save();
+			painter.translate(x, y);
+			painter.setPen(QPen(shade, std::clamp(radius, 0.5f, 3.0f), Qt::SolidLine, Qt::RoundCap,
+					    Qt::RoundJoin));
+			painter.setBrush(shade);
+			painter.drawPath(path);
+			painter.restore();
+		}
+
+		QBrush brush;
+		if (shape == OBS_CHAT_PAINT_RADIAL) {
+			QRadialGradient g(QPointF(w / 2.0, h / 2.0), std::max(w, h) / 2.0);
+			for (const auto &[at, c] : stops) {
+				g.setColorAt(at, c);
+			}
+			g.setSpread(repeat ? QGradient::RepeatSpread : QGradient::PadSpread);
+			brush = QBrush(g);
+		} else if (shape == OBS_CHAT_PAINT_LINEAR) {
+			/* CSS angles: 0 points up, 90 to the right. */
+			const double rad = qDegreesToRadians(static_cast<double>(angle));
+			const QPointF dir(std::sin(rad), -std::cos(rad));
+			const double len = std::abs(w * dir.x()) + std::abs(h * dir.y());
+			const QPointF mid(w / 2.0, h / 2.0);
+			QLinearGradient g(mid - dir * (len / 2.0), mid + dir * (len / 2.0));
+			for (const auto &[at, c] : stops) {
+				g.setColorAt(at, c);
+			}
+			g.setSpread(repeat ? QGradient::RepeatSpread : QGradient::PadSpread);
+			brush = QBrush(g);
+		} else {
+			/* An image paint: its first color. */
+			brush = QBrush(stops.front().second);
+		}
+		painter.fillPath(path, brush);
+		painter.end();
+		view->SetImage(url, image);
+	}
+	return QString("<img src=\"%1\" title=\"%2\" alt=\"%2\" style=\"vertical-align:middle\">")
+		.arg(url.toString(QUrl::FullyEncoded).toHtmlEscaped(), display.toHtmlEscaped());
+}
+
+/* The channel's 7TV cosmetics stream (Server-Sent Events). It stays open
+ * while the dock reads the channel and reconnects after a drop. */
+void ChatDock::OpenSevenTvStream()
+{
+	CloseSevenTvStream();
+	char *url = obs_chat_7tv_subscribe_url(roomId.toUtf8().constData());
+	if (!url) {
+		return;
+	}
+	QNetworkRequest request{QUrl(Take(url))};
+	request.setRawHeader("Accept", "text/event-stream");
+	request.setHeader(QNetworkRequest::UserAgentHeader, "DRO-BS chat");
+	seventvStream = api->get(request);
+	connect(seventvStream, &QNetworkReply::readyRead, this, &ChatDock::OnSevenTvData);
+	connect(seventvStream, &QNetworkReply::finished, this, [this]() {
+		if (!seventvStream) {
+			return;
+		}
+		seventvStream->deleteLater();
+		seventvStream = nullptr;
+		seventvBuffer.clear();
+		if (wanted && !roomId.isEmpty()) {
+			seventvRetry->start(30 * 1000);
+		}
+	});
+}
+
+void ChatDock::CloseSevenTvStream()
+{
+	seventvRetry->stop();
+	if (seventvStream) {
+		QNetworkReply *stream = seventvStream;
+		seventvStream = nullptr;
+		stream->disconnect(this);
+		stream->abort();
+		stream->deleteLater();
+	}
+	seventvBuffer.clear();
+}
+
+void ChatDock::OnSevenTvData()
+{
+	seventvBuffer += seventvStream->readAll();
+	bool changed = false;
+	qsizetype end;
+	while ((end = seventvBuffer.indexOf('\n')) >= 0) {
+		QByteArray line = seventvBuffer.left(end).trimmed();
+		seventvBuffer.remove(0, end + 1);
+		if (line.startsWith("data:")) {
+			line = line.mid(5).trimmed();
+			changed |= obs_chat_catalog_apply_7tv(catalog, line.constData());
+		}
+	}
+	if (seventvBuffer.size() > kMaxBufferBytes) {
+		seventvBuffer.clear();
+	}
+	/* Many arrive together when the stream opens: redraw once. */
+	if (changed && !redrawTimer->isActive()) {
+		redrawTimer->start(300);
+	}
 }

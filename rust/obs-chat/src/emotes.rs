@@ -237,6 +237,8 @@ pub struct Catalog {
     emotes: HashMap<String, (u8, ThirdPartyEmote)>,
     global_badges: HashMap<String, BadgeArt>,
     channel_badges: HashMap<String, BadgeArt>,
+    /// 7TV paints and badges, and who wears them.
+    pub cosmetics: crate::seventv::Cosmetics,
 }
 
 fn rank(provider: Provider, scope: Scope) -> u8 {

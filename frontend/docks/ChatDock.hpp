@@ -23,6 +23,7 @@ class OBSBasic;
 class QLabel;
 class QLineEdit;
 class QMovie;
+class QNetworkReply;
 class QNetworkAccessManager;
 class QPushButton;
 class QSslSocket;
@@ -39,6 +40,10 @@ public:
 
 	/* Plays (true) or freezes (false) every animated emote. */
 	void SetAnimating(bool on);
+
+	/* An image drawn here (a painted name), kept across Rebuild(). */
+	void SetImage(const QUrl &url, const QImage &image);
+	bool HasImage(const QUrl &url) const { return images.contains(url.toString()); }
 
 protected:
 	QVariant loadResource(int type, const QUrl &url) override;
@@ -63,10 +68,16 @@ public:
 	static void Create(OBSBasic *main);
 
 private:
+	/* A chat line in parts, so a chatter's name and 7TV badge can be
+	 * drawn again when their 7TV cosmetics arrive. */
 	struct Line {
 		QString id;
 		QString login;
-		QString html;
+		QString userId;
+		QString before; /* highlight and Twitch badges */
+		QString display;
+		QString color;
+		QString after; /* ": text" */
 	};
 
 	QLineEdit *channelEdit = nullptr;
@@ -132,10 +143,21 @@ private:
 	void HandleNotice(const obs_chat_event *event);
 	void AppendNote(const QString &text);
 	void RemoveLines(const QString &id, const QString &login);
-	void Append(const QString &id, const QString &login, const QString &html);
+	void Append(Line line);
+	QString LineHtml(const Line &line);
+	QString PaintedName(const QString &userId, const QString &display, const QString &color);
+	QString SevenTvBadgeHtml(const QString &userId) const;
+
+	/* 7TV cosmetics: the channel's EventAPI stream. */
+	QNetworkReply *seventvStream = nullptr;
+	QByteArray seventvBuffer;
+	QTimer *seventvRetry = nullptr;
+	QTimer *redrawTimer = nullptr;
+	void OpenSevenTvStream();
+	void CloseSevenTvStream();
+	void OnSevenTvData();
 	void Rebuild();
 
-	static QString NameHtml(const obs_chat_event *event);
 	static QString TextHtml(const obs_chat_event *event);
 	QString BadgesHtml(const obs_chat_event *event) const;
 	static QString AlertHeadline(const obs_chat_event *event);

@@ -22,13 +22,18 @@
 #include <QHBoxLayout>
 #include <QImage>
 #include <QImageReader>
+#include <QFontMetrics>
 #include <QLabel>
+#include <QLinearGradient>
 #include <QLineEdit>
 #include <QMovie>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QPainter>
+#include <QPainterPath>
 #include <QPushButton>
+#include <QRadialGradient>
 #include <QRandomGenerator>
 #include <QScrollBar>
 #include <QSslSocket>
@@ -36,5 +41,9 @@
 #include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
+#include <QtMath>
 
 #include <algorithm>
+#include <cmath>
+#include <utility>
+#include <vector>
