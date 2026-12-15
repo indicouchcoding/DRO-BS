@@ -264,11 +264,7 @@ ChatDock::ChatDock(OBSBasic *main) : QDockWidget(main)
 	input->setMaxLength(500);
 	input->setClearButtonEnabled(true);
 	layout->addWidget(input);
-	connect(input, &QLineEdit::returnPressed, this, [this]() {
-		if (!input->text().trimmed().isEmpty()) {
-			SendChat(input->text());
-		}
-	});
+	connect(input, &QLineEdit::returnPressed, this, &ChatDock::SendTyped);
 
 	setWidget(content);
 
@@ -314,9 +310,7 @@ ChatDock::ChatDock(OBSBasic *main) : QDockWidget(main)
 	}
 	UpdateTwitchUi();
 	UpdateSendUi();
-	if (!accessToken.isEmpty()) {
-		ValidateTwitch();
-	}
+	ValidateTwitch();
 
 	retryTimer = new QTimer(this);
 	retryTimer->setSingleShot(true);
@@ -520,8 +514,18 @@ void ChatDock::SignOutTwitch()
 	UpdateSendUi();
 }
 
+void ChatDock::SendTyped()
+{
+	if (!input->text().trimmed().isEmpty()) {
+		SendChat(input->text());
+	}
+}
+
 void ChatDock::ValidateTwitch(bool retried)
 {
+	if (accessToken.isEmpty()) {
+		return;
+	}
 	QNetworkRequest request{QUrl("https://id.twitch.tv/oauth2/validate")};
 	request.setRawHeader("Authorization", "OAuth " + accessToken.toUtf8());
 	QNetworkReply *reply = api->get(request);
