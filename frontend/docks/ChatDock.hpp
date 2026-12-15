@@ -129,7 +129,7 @@ private:
 	void ValidateTwitch(bool retried = false);
 	void UpdateSendUi();
 	void SendChat(const QString &text, bool retried = false);
-	void SendFinished(int outcome, const QString &why, int status, const QString &text, bool canRetry);
+	void SendFinished(int outcome, const QString &why, int httpStatus, const QString &text, bool canRetry);
 	void RetrySendAfterRefresh(const QString &text);
 	/* Refreshes the access token, then calls `then` with whether it worked. */
 	void RefreshTwitchToken(std::function<void(bool)> then);

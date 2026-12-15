@@ -598,7 +598,7 @@ void ChatDock::SendChat(const QString &text, bool retried)
 	});
 }
 
-void ChatDock::SendFinished(int outcome, const QString &why, int status, const QString &text, bool canRetry)
+void ChatDock::SendFinished(int outcome, const QString &why, int httpStatus, const QString &text, bool canRetry)
 {
 	switch (outcome) {
 	case OBS_CHAT_SEND_SENT:
@@ -622,7 +622,7 @@ void ChatDock::SendFinished(int outcome, const QString &why, int status, const Q
 		AppendNote(QTStr("DROBS.Chat.Send.Reconnect"));
 		break;
 	default:
-		AppendNote(QTStr("DROBS.Chat.Send.Failed").arg(why.isEmpty() ? QString::number(status) : why));
+		AppendNote(QTStr("DROBS.Chat.Send.Failed").arg(why.isEmpty() ? QString::number(httpStatus) : why));
 		break;
 	}
 	UpdateSendUi();
