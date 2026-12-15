@@ -173,6 +173,94 @@ class BrowserSourceFeature(unittest.TestCase):
             )
         self.assertEqual(done.stderr.strip().split(";"), ["Runtime", "BrowserSource"])
 
+    def test_msi_is_branded_drobs(self):
+        # The MSI was named obs-studio-33.0.0-windows-x64.msi and Add/Remove
+        # Programs listed its publisher as https://www.obsproject.com, though
+        # DRO-BS is an independent fork, not affiliated with the OBS Project.
+        if not shutil.which("cmake"):
+            self.skipTest("cmake is unavailable")
+        wix = ROOT / "cmake/windows/cpack-wix-generator.cmake"
+        with tempfile.TemporaryDirectory() as directory:
+            probe = Path(directory) / "probe.cmake"
+            probe.write_text(
+                'set(CPACK_GENERATOR WIX)\nset(CPACK_PACKAGE_VERSION "33.0.0")\n'
+                'set(CPACK_PACKAGE_NAME obs-studio)\nset(CPACK_WIX_ARCHITECTURE x64)\n'
+                'set(CPACK_PACKAGE_VENDOR "https://www.obsproject.com")\n'
+                'set(CPACK_PACKAGE_FILE_NAME obs-studio-33.0.0-windows-x64)\n'
+                f'include("{wix.as_posix()}")\n'
+                'message(NOTICE "${CPACK_PACKAGE_FILE_NAME}|${CPACK_PACKAGE_VENDOR}")\n'
+            )
+            done = subprocess.run(
+                ["cmake", "-P", str(probe)], check=True, capture_output=True, text=True
+            )
+        file_name, vendor = done.stderr.strip().split("|")
+        self.assertEqual(file_name, "DRO-BS-windows-x64-setup")
+        self.assertEqual(vendor, "DRO-BS")
+
+    def wix_probe(self, setup: str, report: str) -> str:
+        if not shutil.which("cmake"):
+            self.skipTest("cmake is unavailable")
+        wix = ROOT / "cmake/windows/cpack-wix-generator.cmake"
+        with tempfile.TemporaryDirectory() as directory:
+            probe = Path(directory) / "probe.cmake"
+            probe.write_text(
+                'set(CPACK_GENERATOR WIX)\nset(CPACK_PACKAGE_VERSION "33.0.0")\n'
+                f'{setup}\ninclude("{wix.as_posix()}")\nmessage(NOTICE "{report}")\n'
+            )
+            done = subprocess.run(
+                ["cmake", "-P", str(probe)], check=True, capture_output=True, text=True
+            )
+        return done.stderr.strip()
+
+    def test_release_msi_carries_the_drobs_version(self):
+        # Add/Remove Programs showed 33.0.0, the OBS base version, for every
+        # DRO-BS release. A release MSI carries the DRO-BS version; a test
+        # build, with none, keeps the base version.
+        release = self.wix_probe('set(CPACK_DROBS_VERSION "1.1.0-beta.2")', "${CPACK_PACKAGE_VERSION}")
+        self.assertEqual(release, "1.1.0")
+        test = self.wix_probe('set(CPACK_DROBS_VERSION "")', "${CPACK_PACKAGE_VERSION}")
+        self.assertEqual(test, "33.0.0")
+
+    def test_drobs_msi_replaces_any_installed_version(self):
+        # Installs before 1.1.0 carry ProductVersion 33.0.0, so 1.1.0 looks
+        # older: the stock template's DowngradeErrorMessage would refuse to
+        # install. The DRO-BS template allows the downgrade instead.
+        if not shutil.which("cmake"):
+            self.skipTest("cmake is unavailable")
+        helper = ROOT / "cmake/windows/cpack-wix-template.cmake"
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory) / "WIX.template.in"
+            probe = Path(directory) / "probe.cmake"
+            probe.write_text(
+                f'include("{helper.as_posix()}")\n'
+                f'drobs_wix_template("{out.as_posix()}")\n'
+            )
+            subprocess.run(["cmake", "-P", str(probe)], check=True, capture_output=True, text=True)
+            template = out.read_text()
+        self.assertIn('AllowDowngrades="yes"', template)
+        self.assertNotIn("DowngradeErrorMessage", template)
+        self.assertNotIn("AllowSameVersionUpgrades", template)
+        self.assertIn("<MajorUpgrade", template)
+
+    def test_msi_skips_the_restore_point(self):
+        # Windows makes a System Restore point before an MSI copies any
+        # file: minutes on a slow disk with the progress bar still empty.
+        # MSIFASTINSTALL=1 skips it (DRO-BS targets low-end PCs).
+        if not shutil.which("cmake"):
+            self.skipTest("cmake is unavailable")
+        wix = ROOT / "cmake/windows/cpack-wix-generator.cmake"
+        with tempfile.TemporaryDirectory() as directory:
+            probe = Path(directory) / "probe.cmake"
+            probe.write_text(
+                'set(CPACK_GENERATOR WIX)\nset(CPACK_PACKAGE_VERSION "33.0.0")\n'
+                f'include("{wix.as_posix()}")\n'
+                'message(NOTICE "${CPACK_WIX_PROPERTY_MSIFASTINSTALL}")\n'
+            )
+            done = subprocess.run(
+                ["cmake", "-P", str(probe)], check=True, capture_output=True, text=True
+            )
+        self.assertEqual(done.stderr.strip(), "1")
+
 
 class UnspecifiedComponent(unittest.TestCase):
     """`build` refuses to make an MSI that would leave files out."""

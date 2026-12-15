@@ -699,10 +699,15 @@ not get a line.
   [indicouchcoding/DRO-BS#17](https://github.com/indicouchcoding/DRO-BS/pull/17).
 - **Installer, releases and updates.** DROBS is published as GitHub
   releases with an MSI installer (Start menu and desktop shortcuts) and a
-  portable ZIP. Release builds check DROBS's own signed update feed when
+  portable ZIP. The MSI skips the System Restore point Windows would make
+  first, so it starts copying at once on slow disks, and lists DRO-BS as
+  its publisher and, for releases, the DRO-BS version in Add/Remove
+  Programs (any DRO-BS MSI replaces the installed one, whatever its
+  version). Release builds check DROBS's own signed update feed when
   they start and install a newer release with one click; they never offer
   obs-rust or OBS Studio. Test builds never update. *Windows*, DROBS. PR
-  [indicouchcoding/DRO-BS#13](https://github.com/indicouchcoding/DRO-BS/pull/13).
+  [indicouchcoding/DRO-BS#13](https://github.com/indicouchcoding/DRO-BS/pull/13),
+  [#32](https://github.com/indicouchcoding/DRO-BS/pull/32).
 - **First-run setup for your PC.** On a PC with no OBS settings to import,
   the first launch shows what DROBS detected (processor, memory, graphics)
   and the settings it suggests (resolution, FPS, encoder, bitrate, low-spec
