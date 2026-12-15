@@ -117,6 +117,20 @@ int obs_chat_auth_token(uint16_t status, const char *json, char **access_token, 
 			uint64_t *expires_in);
 /* Reads oauth2/validate: the signed-in user's id and login. */
 bool obs_chat_auth_validate(const char *json, char **user_id, char **login);
+/* Whether the token a validate answer describes carries `scope`. */
+bool obs_chat_auth_has_scope(const char *json, const char *scope);
+
+/* Sending chat (Helix POST /helix/chat/messages, scope user:write:chat). */
+#define OBS_CHAT_SEND_SENT 0
+#define OBS_CHAT_SEND_DROPPED 1 /* *reason: why Twitch didn't post it */
+#define OBS_CHAT_SEND_UNAUTHORIZED 2 /* refresh the token, try once more */
+#define OBS_CHAT_SEND_MISSING_SCOPE 3 /* connect Twitch again */
+#define OBS_CHAT_SEND_FAILED 4 /* *reason: Twitch's message, if any */
+
+/* The request body; NULL when empty, too long or an id is bad (obs_chat_string_free). */
+char *obs_chat_send_body(const char *broadcaster_id, const char *sender_id, const char *message);
+/* OBS_CHAT_SEND_*; *reason (obs_chat_string_free) is set only when Twitch gave one. */
+int obs_chat_send_result(uint16_t status, const char *json, char **reason);
 bool obs_chat_auth_valid_client_id(const char *id);
 
 /* 7TV cosmetics: name paints and badges from the channel's EventAPI stream. */

@@ -145,9 +145,11 @@ fn send_answers() {
     );
     let expired = r#"{"error":"Unauthorized","status":401,"message":"Invalid OAuth token"}"#;
     assert_eq!(parse_send(401, expired), SendOutcome::Unauthorized);
-    let scope = r#"{"error":"Unauthorized","status":401,"message":"Missing scope: user:write:chat"}"#;
+    let scope =
+        r#"{"error":"Unauthorized","status":401,"message":"Missing scope: user:write:chat"}"#;
     assert_eq!(parse_send(401, scope), SendOutcome::MissingScope);
-    let banned = r#"{"error":"Forbidden","status":403,"message":"The sender is banned from the channel."}"#;
+    let banned =
+        r#"{"error":"Forbidden","status":403,"message":"The sender is banned from the channel."}"#;
     assert_eq!(
         parse_send(403, banned),
         SendOutcome::Failed("The sender is banned from the channel.".into())
