@@ -17,6 +17,11 @@ if(CPACK_GENERATOR STREQUAL "WIX")
   # numeric part of the canonical OBS version.
   string(REGEX MATCH "^[0-9]+(\\.[0-9]+(\\.[0-9]+)?)?" _obs_msi_version "${CPACK_PACKAGE_VERSION}")
   set(CPACK_PACKAGE_VERSION "${_obs_msi_version}")
+  # A release MSI carries the DRO-BS version, so Add/Remove Programs shows
+  # it; test builds (no release version) keep the OBS base version.
+  if(CPACK_DROBS_VERSION MATCHES "^([0-9]+\\.[0-9]+\\.[0-9]+)")
+    set(CPACK_PACKAGE_VERSION "${CMAKE_MATCH_1}")
+  endif()
   # The feature tree lets the browser source be left out (cpackconfig.cmake).
   set(CPACK_WIX_UI_REF WixUI_FeatureTree)
   # CPack lists the components when include(CPack) runs, in defaults.cmake,

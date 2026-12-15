@@ -34,6 +34,13 @@ set(CPACK_CREATE_DESKTOP_LINKS obs64)
 set(CPACK_WIX_PROPERTY_ARPHELPLINK "https://github.com/indicouchcoding/DRO-BS/issues")
 set(CPACK_WIX_PROPERTY_ARPURLUPDATEINFO "https://github.com/indicouchcoding/DRO-BS/releases/latest")
 set(CPACK_WIX_PROPERTY_ARPURLINFOABOUT "https://github.com/indicouchcoding/DRO-BS")
+# Release MSIs carry the DRO-BS version (cpack-wix-generator.cmake) and a
+# template that lets them replace any installed DRO-BS, older ones that
+# carry the OBS base version 33.0.0 included (cpack-wix-template.cmake).
+set(CPACK_DROBS_VERSION "${OBS_RUST_RELEASE_VERSION}")
+include("${CMAKE_CURRENT_LIST_DIR}/cpack-wix-template.cmake")
+drobs_wix_template("${CMAKE_BINARY_DIR}/drobs-wix/WIX.template.in")
+set(CPACK_WIX_TEMPLATE "${CMAKE_BINARY_DIR}/drobs-wix/WIX.template.in")
 if(CMAKE_VS_PLATFORM_NAME MATCHES "^[Aa][Rr][Mm]64$")
   set(CPACK_WIX_ARCHITECTURE arm64)
 else()

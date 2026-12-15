@@ -227,6 +227,7 @@ class BrowserSourceFeature(unittest.TestCase):
             template = out.read_text()
         self.assertIn('AllowDowngrades="yes"', template)
         self.assertNotIn("DowngradeErrorMessage", template)
+        self.assertNotIn("AllowSameVersionUpgrades", template)
         self.assertIn("<MajorUpgrade", template)
 
     def test_msi_skips_the_restore_point(self):
