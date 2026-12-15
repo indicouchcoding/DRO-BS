@@ -817,3 +817,75 @@ pub unsafe extern "C" fn obs_chat_paint_id(paint: *const ObsChatPaint) -> *mut c
     // SAFETY: the caller's contract.
     unsafe { paint.as_ref() }.map_or(std::ptr::null_mut(), |p| owned(p.id.clone()))
 }
+
+/// Whether the token a `validate` answer describes carries `scope`.
+///
+/// # Safety
+/// `json` and `scope` are null or NUL-terminated strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_chat_auth_has_scope(
+    json: *const c_char,
+    scope: *const c_char,
+) -> bool {
+    // SAFETY: the caller's contract.
+    match unsafe { (text(json), text(scope)) } {
+        (Some(json), Some(scope)) => crate::twitch_auth::validate_has_scope(json, scope),
+        _ => false,
+    }
+}
+
+/// The JSON body for `POST /helix/chat/messages`; NULL when there is
+/// nothing to send, it is too long, or an id is bad. Free with
+/// `obs_chat_string_free`.
+///
+/// # Safety
+/// Each argument is null or a NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_chat_send_body(
+    broadcaster_id: *const c_char,
+    sender_id: *const c_char,
+    message: *const c_char,
+) -> *mut c_char {
+    // SAFETY: the caller's contract.
+    let (Some(room), Some(me), Some(message)) =
+        (unsafe { (text(broadcaster_id), text(sender_id), text(message)) })
+    else {
+        return std::ptr::null_mut();
+    };
+    crate::twitch_auth::send_body(room, me, message).map_or(std::ptr::null_mut(), owned)
+}
+
+pub const OBS_CHAT_SEND_SENT: c_int = 0;
+pub const OBS_CHAT_SEND_DROPPED: c_int = 1;
+pub const OBS_CHAT_SEND_UNAUTHORIZED: c_int = 2;
+pub const OBS_CHAT_SEND_MISSING_SCOPE: c_int = 3;
+pub const OBS_CHAT_SEND_FAILED: c_int = 4;
+
+/// Reads a send answer (HTTP `status` and body) as OBS_CHAT_SEND_*. For
+/// DROPPED and FAILED, `*reason` gets Twitch's message when it gave one
+/// (free with `obs_chat_string_free`); otherwise it is left alone.
+///
+/// # Safety
+/// `json` is null or a NUL-terminated string; `reason` is null or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_chat_send_result(
+    status: u16,
+    json: *const c_char,
+    reason: *mut *mut c_char,
+) -> c_int {
+    use crate::twitch_auth::SendOutcome;
+    // SAFETY: the caller's contract.
+    let outcome = crate::twitch_auth::parse_send(status, unsafe { text(json) }.unwrap_or(""));
+    let (code, why) = match outcome {
+        SendOutcome::Sent => (OBS_CHAT_SEND_SENT, String::new()),
+        SendOutcome::Dropped(why) => (OBS_CHAT_SEND_DROPPED, why),
+        SendOutcome::Unauthorized => (OBS_CHAT_SEND_UNAUTHORIZED, String::new()),
+        SendOutcome::MissingScope => (OBS_CHAT_SEND_MISSING_SCOPE, String::new()),
+        SendOutcome::Failed(why) => (OBS_CHAT_SEND_FAILED, why),
+    };
+    if !why.is_empty() {
+        // SAFETY: the caller's contract.
+        unsafe { put(reason, &why) };
+    }
+    code
+}

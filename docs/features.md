@@ -698,11 +698,14 @@ not get a line.
   Connect Twitch (a code entered once at twitch.tv/activate; no app secret
   in DRO-BS), 7TV name paints and 7TV badges (live from 7TV's event
   stream, which DRO-BS only listens to), /me, cheers, and highlighted
-  subs, gifts and raids. It reads chat anonymously (no sign-in), keeps the
+  subs, gifts and raids. Once Twitch is connected, a box under the chat
+  sends messages as you (Twitch's own reason shows when it holds one back,
+  such as slow mode). It reads chat anonymously (no sign-in), keeps the
   last 250 lines, follows moderators' deletes, timeouts and clears,
   reconnects on its own and remembers the channel. *All*, DROBS. PRs
   [indicouchcoding/DRO-BS#17](https://github.com/indicouchcoding/DRO-BS/pull/17),
-  [#31](https://github.com/indicouchcoding/DRO-BS/pull/31).
+  [#31](https://github.com/indicouchcoding/DRO-BS/pull/31),
+  [#35](https://github.com/indicouchcoding/DRO-BS/pull/35).
 - **Installer, releases and updates.** DROBS is published as GitHub
   releases with an MSI installer (Start menu and desktop shortcuts) and a
   portable ZIP. The MSI skips the System Restore point Windows would make

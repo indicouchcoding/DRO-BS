@@ -111,6 +111,11 @@ private:
 	QString accessToken;
 	QString refreshToken;
 	QString twitchLogin;
+	QString twitchUserId;
+	/* The token may send chat (user:write:chat); older tokens can't. */
+	bool canSend = false;
+	bool sending = false;
+	QLineEdit *input = nullptr;
 	bool refreshing = false;
 	std::vector<std::function<void(bool)>> refreshWaiters;
 	bool globalBadgesLoaded = false;
@@ -120,6 +125,13 @@ private:
 	void TwitchGranted(const QString &access, const QString &refresh);
 	void SignOutTwitch();
 	void UpdateTwitchUi(const QString &note = QString());
+	/* Asks Twitch who the token belongs to and whether it may send. */
+	void ValidateTwitch(bool retried = false);
+	void UpdateSendUi();
+	void SendTyped();
+	void SendChat(const QString &text, bool retried = false);
+	void SendFinished(int outcome, const QString &why, int httpStatus, const QString &text, bool canRetry);
+	void RetrySendAfterRefresh(const QString &text);
 	/* Refreshes the access token, then calls `then` with whether it worked. */
 	void RefreshTwitchToken(std::function<void(bool)> then);
 	void LoadBadges();

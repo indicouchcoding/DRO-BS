@@ -177,3 +177,68 @@ fn catalog_through_the_c_abi() {
         obs_chat_catalog_free(cat);
     }
 }
+
+#[test]
+fn sending_through_the_c_abi() {
+    use obs_chat::ffi::{
+        OBS_CHAT_SEND_DROPPED, OBS_CHAT_SEND_FAILED, OBS_CHAT_SEND_MISSING_SCOPE,
+        OBS_CHAT_SEND_SENT, OBS_CHAT_SEND_UNAUTHORIZED, obs_chat_auth_has_scope,
+        obs_chat_send_body, obs_chat_send_result,
+    };
+    let scope = CString::new("user:write:chat").unwrap();
+    let validate = CString::new(r#"{"scopes":["chat:read","user:write:chat"]}"#).unwrap();
+    // SAFETY: NUL-terminated strings; out pointers are valid or null.
+    unsafe {
+        assert!(obs_chat_auth_has_scope(validate.as_ptr(), scope.as_ptr()));
+        assert!(!obs_chat_auth_has_scope(std::ptr::null(), scope.as_ptr()));
+
+        let (room, me, hi) = (
+            CString::new("111").unwrap(),
+            CString::new("222").unwrap(),
+            CString::new("hi").unwrap(),
+        );
+        let body = obs_chat_send_body(room.as_ptr(), me.as_ptr(), hi.as_ptr());
+        assert_eq!(
+            s(body),
+            r#"{"broadcaster_id":"111","message":"hi","sender_id":"222"}"#
+        );
+        obs_chat_string_free(body);
+        let empty = CString::new(" ").unwrap();
+        assert!(obs_chat_send_body(room.as_ptr(), me.as_ptr(), empty.as_ptr()).is_null());
+
+        let sent = CString::new(r#"{"data":[{"is_sent":true}]}"#).unwrap();
+        let mut reason: *mut c_char = std::ptr::null_mut();
+        assert_eq!(
+            obs_chat_send_result(200, sent.as_ptr(), &mut reason),
+            OBS_CHAT_SEND_SENT
+        );
+        assert!(reason.is_null());
+        let dropped = CString::new(
+            r#"{"data":[{"is_sent":false,"drop_reason":{"code":"x","message":"Slow mode."}}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            obs_chat_send_result(200, dropped.as_ptr(), &mut reason),
+            OBS_CHAT_SEND_DROPPED
+        );
+        assert_eq!(s(reason), "Slow mode.");
+        obs_chat_string_free(reason);
+        reason = std::ptr::null_mut();
+        let expired = CString::new(r#"{"message":"Invalid OAuth token"}"#).unwrap();
+        assert_eq!(
+            obs_chat_send_result(401, expired.as_ptr(), &mut reason),
+            OBS_CHAT_SEND_UNAUTHORIZED
+        );
+        let scope_missing =
+            CString::new(r#"{"message":"Missing scope: user:write:chat"}"#).unwrap();
+        assert_eq!(
+            obs_chat_send_result(401, scope_missing.as_ptr(), std::ptr::null_mut()),
+            OBS_CHAT_SEND_MISSING_SCOPE
+        );
+        assert_eq!(
+            obs_chat_send_result(500, std::ptr::null(), &mut reason),
+            OBS_CHAT_SEND_FAILED
+        );
+        assert!(reason.is_null());
+    }
+}

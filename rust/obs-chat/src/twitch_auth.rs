@@ -111,3 +111,94 @@ pub fn valid_client_id(id: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
 }
+
+/// The scope that lets the signed-in user send chat messages (Helix
+/// `POST /helix/chat/messages`).
+pub const SEND_SCOPE: &str = "user:write:chat";
+
+/// Twitch's limit for one chat message, in characters.
+pub const MAX_MESSAGE_CHARS: usize = 500;
+
+/// Whether the token `validate` describes carries `scope`. Tokens from
+/// before the dock could send only have `chat:read`.
+pub fn validate_has_scope(json: &str, scope: &str) -> bool {
+    parse(json)
+        .and_then(|v| v.get("scopes").and_then(Value::as_array).cloned())
+        .is_some_and(|scopes| scopes.iter().any(|s| s.as_str() == Some(scope)))
+}
+
+fn twitch_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 20 && id.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The JSON body for `POST /helix/chat/messages`: `message` trimmed and
+/// kept to one line. None when there is nothing to send, it is over
+/// Twitch's limit, or an id isn't a Twitch user id.
+pub fn send_body(broadcaster_id: &str, sender_id: &str, message: &str) -> Option<String> {
+    if !twitch_id(broadcaster_id) || !twitch_id(sender_id) {
+        return None;
+    }
+    let line = message
+        .split(['\r', '\n'])
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let line = line.trim();
+    if line.is_empty() || line.chars().count() > MAX_MESSAGE_CHARS {
+        return None;
+    }
+    let body = serde_json::json!({
+        "broadcaster_id": broadcaster_id,
+        "sender_id": sender_id,
+        "message": line,
+    });
+    Some(body.to_string())
+}
+
+/// What `POST /helix/chat/messages` answered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SendOutcome {
+    Sent,
+    /// Twitch took the request but didn't post it (AutoMod, duplicate,
+    /// slow mode, followers-only ...): its reason, for the user.
+    Dropped(String),
+    /// The token expired or was revoked: refresh it and try once more.
+    Unauthorized,
+    /// The token can't send (signed in before sending existed): connect
+    /// Twitch again.
+    MissingScope,
+    /// Anything else, with Twitch's message when it gave one.
+    Failed(String),
+}
+
+pub fn parse_send(status: u16, json: &str) -> SendOutcome {
+    let v = parse(json);
+    let message = v
+        .as_ref()
+        .and_then(|v| text(v, "message"))
+        .unwrap_or_default();
+    match status {
+        200 => {
+            let first = v
+                .as_ref()
+                .and_then(|v| v.get("data"))
+                .and_then(Value::as_array)
+                .and_then(|data| data.first());
+            match first {
+                Some(item) if item.get("is_sent").and_then(Value::as_bool) == Some(true) => {
+                    SendOutcome::Sent
+                }
+                Some(item) => SendOutcome::Dropped(
+                    item.get("drop_reason")
+                        .and_then(|r| text(r, "message"))
+                        .unwrap_or_default(),
+                ),
+                None => SendOutcome::Failed(message),
+            }
+        }
+        401 if message.to_ascii_lowercase().contains("scope") => SendOutcome::MissingScope,
+        401 => SendOutcome::Unauthorized,
+        _ => SendOutcome::Failed(message),
+    }
+}
