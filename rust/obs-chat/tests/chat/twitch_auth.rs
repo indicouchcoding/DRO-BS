@@ -96,3 +96,61 @@ fn client_ids() {
     assert!(!valid_client_id("abc\"; system(1)"));
     assert!(!valid_client_id(&"a".repeat(65)));
 }
+
+#[test]
+fn send_needs_the_write_scope() {
+    use obs_chat::twitch_auth::validate_has_scope;
+    let old = r#"{"client_id":"x","login":"indicouch","scopes":["chat:read"],"user_id":"12345"}"#;
+    let new = r#"{"login":"indicouch","scopes":["chat:read","user:write:chat"],"user_id":"12345"}"#;
+    assert!(!validate_has_scope(old, "user:write:chat"));
+    assert!(validate_has_scope(new, "user:write:chat"));
+    assert!(!validate_has_scope("not json", "user:write:chat"));
+    assert!(!validate_has_scope(r#"{"scopes":null}"#, "user:write:chat"));
+}
+
+#[test]
+fn send_body_is_helix_json() {
+    use obs_chat::twitch_auth::{MAX_MESSAGE_CHARS, send_body};
+    assert_eq!(
+        send_body("111", "222", "  hi \"chat\"  ").as_deref(),
+        Some(r#"{"broadcaster_id":"111","message":"hi \"chat\"","sender_id":"222"}"#)
+    );
+    // Nothing to send, or ids that aren't Twitch ids.
+    assert_eq!(send_body("111", "222", "   "), None);
+    assert_eq!(send_body("", "222", "hi"), None);
+    assert_eq!(send_body("111", "2x2", "hi"), None);
+    // Twitch's limit is 500 characters, not bytes.
+    let long = "é".repeat(MAX_MESSAGE_CHARS);
+    assert!(send_body("111", "222", &long).is_some());
+    assert_eq!(send_body("111", "222", &format!("{long}e")), None);
+    // One line: a newline would be a second message on IRC.
+    assert_eq!(
+        send_body("1", "2", "a\nb").as_deref(),
+        Some(r#"{"broadcaster_id":"1","message":"a b","sender_id":"2"}"#)
+    );
+}
+
+#[test]
+fn send_answers() {
+    use obs_chat::twitch_auth::{SendOutcome, parse_send};
+    let sent = r#"{"data":[{"message_id":"abc","is_sent":true,"drop_reason":null}]}"#;
+    assert_eq!(parse_send(200, sent), SendOutcome::Sent);
+    let dropped = r#"{"data":[{"message_id":"","is_sent":false,
+        "drop_reason":{"code":"msg_duplicate","message":"Your message is identical to the one you sent less than 30 seconds ago."}}]}"#;
+    assert_eq!(
+        parse_send(200, dropped),
+        SendOutcome::Dropped(
+            "Your message is identical to the one you sent less than 30 seconds ago.".into()
+        )
+    );
+    let expired = r#"{"error":"Unauthorized","status":401,"message":"Invalid OAuth token"}"#;
+    assert_eq!(parse_send(401, expired), SendOutcome::Unauthorized);
+    let scope = r#"{"error":"Unauthorized","status":401,"message":"Missing scope: user:write:chat"}"#;
+    assert_eq!(parse_send(401, scope), SendOutcome::MissingScope);
+    let banned = r#"{"error":"Forbidden","status":403,"message":"The sender is banned from the channel."}"#;
+    assert_eq!(
+        parse_send(403, banned),
+        SendOutcome::Failed("The sender is banned from the channel.".into())
+    );
+    assert_eq!(parse_send(500, ""), SendOutcome::Failed(String::new()));
+}
