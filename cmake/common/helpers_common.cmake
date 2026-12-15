@@ -265,6 +265,8 @@ function(find_qt_plugins)
     iconengines
   )
   list(APPEND qt_plugins_Gui platforminputcontexts)
+  # QSslSocket needs a TLS backend (Schannel on Windows); DROBS chat uses it.
+  list(APPEND qt_plugins_Network tls)
   list(APPEND qt_plugins_Sql sqldrivers)
   list(APPEND qt_plugins_3dRender sceneparsers geometryloaders)
   list(APPEND qt_plugins_3dQuickRender renderplugins)
