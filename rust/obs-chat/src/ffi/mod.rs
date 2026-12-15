@@ -3,6 +3,7 @@
 
 use std::ffi::{CStr, CString, c_char, c_int};
 
+use crate::emotes::{self, Catalog, Provider, Scope};
 use crate::{ChatEvent, EventKind, Segment};
 
 pub const OBS_CHAT_EVENT_OTHER: c_int = 0;
@@ -18,6 +19,7 @@ pub const OBS_CHAT_EVENT_NOTICE: c_int = 9;
 pub const OBS_CHAT_EVENT_CLEAR_USER: c_int = 10;
 pub const OBS_CHAT_EVENT_CLEAR_ALL: c_int = 11;
 pub const OBS_CHAT_EVENT_DELETE: c_int = 12;
+pub const OBS_CHAT_EVENT_ROOM_STATE: c_int = 13;
 
 pub const OBS_CHAT_FIELD_ID: c_int = 0;
 pub const OBS_CHAT_FIELD_LOGIN: c_int = 1;
@@ -28,6 +30,10 @@ pub const OBS_CHAT_FIELD_SYSTEM_TEXT: c_int = 5;
 pub const OBS_CHAT_FIELD_BADGES: c_int = 6;
 pub const OBS_CHAT_FIELD_PLAN: c_int = 7;
 pub const OBS_CHAT_FIELD_RECIPIENT: c_int = 8;
+/// Comma-separated `set/version` badges (`subscriber/12,moderator/1`).
+pub const OBS_CHAT_FIELD_BADGE_VERSIONS: c_int = 9;
+pub const OBS_CHAT_FIELD_ROOM_ID: c_int = 10;
+pub const OBS_CHAT_FIELD_USER_ID: c_int = 11;
 
 pub const OBS_CHAT_NUMBER_BITS: c_int = 0;
 pub const OBS_CHAT_NUMBER_MONTHS: c_int = 1;
@@ -36,14 +42,39 @@ pub const OBS_CHAT_NUMBER_ACTION: c_int = 3;
 
 pub const OBS_CHAT_SEGMENT_TEXT: c_int = 0;
 pub const OBS_CHAT_SEGMENT_EMOTE: c_int = 1;
+/// A 7TV, BetterTTV or FrankerFaceZ emote: the segment string is its image
+/// URL; `obs_chat_event_segment_name` gives its name.
+pub const OBS_CHAT_SEGMENT_THIRD_PARTY: c_int = 2;
+
+/// `obs_chat_event_segment_flags` bits.
+pub const OBS_CHAT_SEGMENT_ANIMATED: u32 = 1;
+pub const OBS_CHAT_SEGMENT_ZERO_WIDTH: u32 = 2;
+
+pub const OBS_CHAT_PROVIDER_7TV: c_int = 0;
+pub const OBS_CHAT_PROVIDER_BTTV: c_int = 1;
+pub const OBS_CHAT_PROVIDER_FFZ: c_int = 2;
+
+pub const OBS_CHAT_SCOPE_GLOBAL: c_int = 0;
+pub const OBS_CHAT_SCOPE_CHANNEL: c_int = 1;
 
 /// `struct obs_chat_event`: the parsed event with its strings as C strings.
 pub struct ObsChatEvent {
     kind: c_int,
     strings: Vec<CString>,
     numbers: [u64; 4],
-    /// (OBS_CHAT_SEGMENT_*, text or emote id).
-    segments: Vec<(c_int, CString)>,
+    segments: Vec<ObsSegment>,
+}
+
+/// One piece of the message text as the C side sees it.
+struct ObsSegment {
+    /// OBS_CHAT_SEGMENT_*.
+    kind: c_int,
+    /// Text, Twitch emote id, or third-party image URL.
+    value: CString,
+    /// The emote's name ("" for text).
+    name: CString,
+    /// OBS_CHAT_SEGMENT_ANIMATED | OBS_CHAT_SEGMENT_ZERO_WIDTH.
+    flags: u32,
 }
 
 fn c(s: &str) -> CString {
@@ -66,16 +97,45 @@ fn kind_code(k: EventKind) -> c_int {
         EventKind::ClearUser => OBS_CHAT_EVENT_CLEAR_USER,
         EventKind::ClearAll => OBS_CHAT_EVENT_CLEAR_ALL,
         EventKind::Delete => OBS_CHAT_EVENT_DELETE,
+        EventKind::RoomState => OBS_CHAT_EVENT_ROOM_STATE,
     }
 }
 
-impl From<ChatEvent> for ObsChatEvent {
-    fn from(e: ChatEvent) -> Self {
-        let segments = crate::segments(&e.text, &e.emotes)
+impl ObsChatEvent {
+    fn new(e: ChatEvent, catalog: Option<&Catalog>) -> Self {
+        let pieces = match catalog {
+            Some(c) => c.segments(&e.text, &e.emotes),
+            None => crate::segments(&e.text, &e.emotes),
+        };
+        let segments = pieces
             .into_iter()
             .map(|s| match s {
-                Segment::Text(t) => (OBS_CHAT_SEGMENT_TEXT, c(&t)),
-                Segment::Emote { id, .. } => (OBS_CHAT_SEGMENT_EMOTE, c(&id)),
+                Segment::Text(t) => ObsSegment {
+                    kind: OBS_CHAT_SEGMENT_TEXT,
+                    value: c(&t),
+                    name: c(""),
+                    flags: 0,
+                },
+                Segment::Emote { id, name } => ObsSegment {
+                    kind: OBS_CHAT_SEGMENT_EMOTE,
+                    value: c(&id),
+                    name: c(&name),
+                    flags: 0,
+                },
+                Segment::ThirdParty(e) => ObsSegment {
+                    kind: OBS_CHAT_SEGMENT_THIRD_PARTY,
+                    value: c(&e.url),
+                    name: c(&e.name),
+                    flags: if e.animated {
+                        OBS_CHAT_SEGMENT_ANIMATED
+                    } else {
+                        0
+                    } | if e.zero_width {
+                        OBS_CHAT_SEGMENT_ZERO_WIDTH
+                    } else {
+                        0
+                    },
+                },
             })
             .collect();
         Self {
@@ -90,6 +150,9 @@ impl From<ChatEvent> for ObsChatEvent {
                 c(&e.badges.join(",")),
                 c(&e.plan),
                 c(&e.recipient),
+                c(&e.badge_versions.join(",")),
+                c(&e.room_id),
+                c(&e.user_id),
             ],
             numbers: [e.bits, e.months, e.count, u64::from(e.action)],
             segments,
@@ -116,7 +179,30 @@ unsafe fn text<'a>(p: *const c_char) -> Option<&'a str> {
 pub unsafe extern "C" fn obs_chat_parse_twitch(line: *const c_char) -> *mut ObsChatEvent {
     // SAFETY: the caller's contract.
     match unsafe { text(line) } {
-        Some(line) => Box::into_raw(Box::new(crate::parse_twitch(line).into())),
+        Some(line) => Box::into_raw(Box::new(ObsChatEvent::new(crate::parse_twitch(line), None))),
+        None => std::ptr::null_mut(),
+    }
+}
+
+/// Like `obs_chat_parse_twitch`, and the message text also splits on the
+/// catalog's 7TV, BetterTTV and FrankerFaceZ emotes.
+///
+/// # Safety
+/// `line` is null or a NUL-terminated string; `catalog` is null or from
+/// `obs_chat_catalog_new`, not yet freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_chat_parse_twitch_with(
+    line: *const c_char,
+    catalog: *const Catalog,
+) -> *mut ObsChatEvent {
+    // SAFETY: the caller's contract.
+    let catalog = unsafe { catalog.as_ref() };
+    // SAFETY: the caller's contract.
+    match unsafe { text(line) } {
+        Some(line) => Box::into_raw(Box::new(ObsChatEvent::new(
+            crate::parse_twitch(line),
+            catalog,
+        ))),
         None => std::ptr::null_mut(),
     }
 }
@@ -185,14 +271,46 @@ pub unsafe extern "C" fn obs_chat_event_segment(
     kind: *mut c_int,
 ) -> *const c_char {
     // SAFETY: the caller's contract.
-    let Some((k, s)) = (unsafe { event.as_ref() }).and_then(|e| e.segments.get(index)) else {
+    let Some(seg) = (unsafe { event.as_ref() }).and_then(|e| e.segments.get(index)) else {
         return std::ptr::null();
     };
     // SAFETY: the caller's contract.
     if let Some(out) = unsafe { kind.as_mut() } {
-        *out = *k;
+        *out = seg.kind;
     }
-    s.as_ptr()
+    seg.value.as_ptr()
+}
+
+/// Piece `index`'s emote name ("" for text), valid until the event is
+/// freed; NULL past the end.
+///
+/// # Safety
+/// `event` is null or from `obs_chat_parse_twitch*`, not yet freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_chat_event_segment_name(
+    event: *const ObsChatEvent,
+    index: usize,
+) -> *const c_char {
+    // SAFETY: the caller's contract.
+    (unsafe { event.as_ref() })
+        .and_then(|e| e.segments.get(index))
+        .map_or(std::ptr::null(), |seg| seg.name.as_ptr())
+}
+
+/// Piece `index`'s OBS_CHAT_SEGMENT_ANIMATED / _ZERO_WIDTH bits; 0 past the
+/// end.
+///
+/// # Safety
+/// `event` is null or from `obs_chat_parse_twitch*`, not yet freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_chat_event_segment_flags(
+    event: *const ObsChatEvent,
+    index: usize,
+) -> u32 {
+    // SAFETY: the caller's contract.
+    (unsafe { event.as_ref() })
+        .and_then(|e| e.segments.get(index))
+        .map_or(0, |seg| seg.flags)
 }
 
 /// # Safety
@@ -248,4 +366,120 @@ pub unsafe extern "C" fn obs_chat_string_free(s: *mut c_char) {
         // SAFETY: the caller's contract: it came from CString::into_raw.
         drop(unsafe { CString::from_raw(s) });
     }
+}
+
+fn provider(code: c_int) -> Option<Provider> {
+    match code {
+        OBS_CHAT_PROVIDER_7TV => Some(Provider::SevenTv),
+        OBS_CHAT_PROVIDER_BTTV => Some(Provider::Bttv),
+        OBS_CHAT_PROVIDER_FFZ => Some(Provider::Ffz),
+        _ => None,
+    }
+}
+
+fn scope(code: c_int) -> Option<Scope> {
+    match code {
+        OBS_CHAT_SCOPE_GLOBAL => Some(Scope::Global),
+        OBS_CHAT_SCOPE_CHANNEL => Some(Scope::Channel),
+        _ => None,
+    }
+}
+
+/// An empty emote and badge catalog. Free with `obs_chat_catalog_free`.
+#[unsafe(no_mangle)]
+pub extern "C" fn obs_chat_catalog_new() -> *mut Catalog {
+    Box::into_raw(Box::default())
+}
+
+/// # Safety
+/// `catalog` is null or from `obs_chat_catalog_new`, not yet freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_chat_catalog_free(catalog: *mut Catalog) {
+    if !catalog.is_null() {
+        // SAFETY: the caller's contract: it came from Box::into_raw.
+        drop(unsafe { Box::from_raw(catalog) });
+    }
+}
+
+/// Replaces one provider's global or channel emotes with those in `json`
+/// (that provider's API response). Returns how many emotes it read; 0 for
+/// JSON it does not understand, which also clears that provider's emotes.
+///
+/// # Safety
+/// `catalog` is null or from `obs_chat_catalog_new`; `json` is null or a
+/// NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_chat_catalog_load(
+    catalog: *mut Catalog,
+    provider_code: c_int,
+    scope_code: c_int,
+    json: *const c_char,
+) -> usize {
+    // SAFETY: the caller's contract.
+    let (Some(cat), Some(p), Some(sc)) = (
+        unsafe { catalog.as_mut() },
+        provider(provider_code),
+        scope(scope_code),
+    ) else {
+        return 0;
+    };
+    // SAFETY: the caller's contract.
+    let json = unsafe { text(json) }.unwrap_or("");
+    let found = match p {
+        Provider::SevenTv => emotes::parse_seventv(json),
+        Provider::Bttv => emotes::parse_bttv(json),
+        Provider::Ffz => emotes::parse_ffz(json),
+    };
+    cat.clear_emotes(p, sc);
+    cat.add_emotes(sc, found)
+}
+
+/// Replaces the global or channel Twitch badge art with Helix's chat badges
+/// response in `json`. Returns how many badge versions it read.
+///
+/// # Safety
+/// `catalog` is null or from `obs_chat_catalog_new`; `json` is null or a
+/// NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_chat_catalog_load_badges(
+    catalog: *mut Catalog,
+    scope_code: c_int,
+    json: *const c_char,
+) -> usize {
+    // SAFETY: the caller's contract.
+    let (Some(cat), Some(sc)) = (unsafe { catalog.as_mut() }, scope(scope_code)) else {
+        return 0;
+    };
+    // SAFETY: the caller's contract.
+    let badges = emotes::parse_twitch_badges(unsafe { text(json) }.unwrap_or(""));
+    let count = badges.len();
+    cat.set_badges(sc, badges);
+    count
+}
+
+/// A `set/version` badge's image URL, and its hover title in `*title` when
+/// `title` is not null; NULL when the catalog has no art for it. Free both
+/// with `obs_chat_string_free`.
+///
+/// # Safety
+/// `catalog` is null or from `obs_chat_catalog_new`; `key` is null or a
+/// NUL-terminated string; `title` is null or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_chat_catalog_badge(
+    catalog: *const Catalog,
+    key: *const c_char,
+    title: *mut *mut c_char,
+) -> *mut c_char {
+    // SAFETY: the caller's contract.
+    let art = (unsafe { catalog.as_ref() })
+        .zip(unsafe { text(key) })
+        .and_then(|(cat, key)| cat.badge(key));
+    let Some(art) = art else {
+        return std::ptr::null_mut();
+    };
+    // SAFETY: the caller's contract.
+    if let Some(out) = unsafe { title.as_mut() } {
+        *out = owned(art.title.clone());
+    }
+    owned(art.url.clone())
 }

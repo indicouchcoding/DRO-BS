@@ -15,3 +15,6 @@ workspace = true
 # executable per category; both are the frontend's Rust).
 [lib]
 test = false
+
+[dependencies]
+serde_json = { workspace = true, features = ["std"] }

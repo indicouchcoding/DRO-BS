@@ -10,13 +10,40 @@ constexpr quint16 kPlainPort = 6667;
 /* Enough scrollback to read back, small enough for an old PC. */
 constexpr size_t kMaxLines = 250;
 constexpr int kMaxRetrySeconds = 60;
-constexpr int kEmoteSize = 22;
+/* Twitch's own chat draws 1x emotes 28 px tall and badges 18 px. */
+constexpr int kEmoteSize = 28;
+constexpr int kBadgeSize = 18;
+/* Animated emotes on screen at once; past this, the first frame shows. */
+constexpr qsizetype kMaxMovies = 48;
+/* No emote image or API answer is this big. */
+constexpr qint64 kMaxDownloadBytes = qint64{4} * 1024 * 1024;
 /* No IRC line is this long; anything longer is not IRC. */
 constexpr qsizetype kMaxBufferBytes = qsizetype{64} * 1024;
 
 QString EmoteUrl(const QString &id)
 {
 	return QString("https://static-cdn.jtvnw.net/emoticons/v2/%1/default/dark/1.0").arg(id);
+}
+
+/* Where chat images may come from: Twitch's CDN (emotes, badges) and the
+ * three emote services'. Anything else in a message stays text. */
+bool AllowedImageHost(const QString &host)
+{
+	return host == "static-cdn.jtvnw.net" || host == "cdn.7tv.app" || host == "cdn.betterttv.net" ||
+	       host == "cdn.frankerfacez.com";
+}
+
+/* Badges are drawn smaller than emotes. */
+int ImageHeight(const QUrl &url)
+{
+	return url.path().startsWith("/badges/") ? kBadgeSize : kEmoteSize;
+}
+
+QImage Blank(int height)
+{
+	QImage blank(height, height, QImage::Format_ARGB32);
+	blank.fill(Qt::transparent);
+	return blank;
 }
 
 QString Str(const obs_chat_event *event, int field)
@@ -44,57 +71,97 @@ ChatView::ChatView(QWidget *parent) : QTextBrowser(parent)
 	setOpenExternalLinks(true);
 	setReadOnly(true);
 	document()->setMaximumBlockCount(static_cast<int>(kMaxLines));
-	document()->setDocumentMargin(4);
+	document()->setDocumentMargin(6);
+	/* Twitch's dark chat: its background, text color and line spacing. */
+	setStyleSheet("QTextBrowser { background-color: #18181b; color: #efeff1; border: none; }");
+	document()->setDefaultStyleSheet("p { margin-top: 3px; margin-bottom: 3px; line-height: 125%; }");
 	network = new QNetworkAccessManager(this);
+}
+
+void ChatView::SetAnimating(bool on)
+{
+	animating = on;
+	for (QMovie *movie : std::as_const(movies)) {
+		movie->setPaused(!on);
+	}
 }
 
 QVariant ChatView::loadResource(int type, const QUrl &url)
 {
-	if (type != QTextDocument::ImageResource || url.host() != "static-cdn.jtvnw.net") {
+	if (type != QTextDocument::ImageResource || url.scheme() != "https" || !AllowedImageHost(url.host())) {
 		return QTextBrowser::loadResource(type, url);
 	}
 
 	const QString key = url.toString();
-	auto found = emotes.constFind(key);
-	if (found != emotes.constEnd()) {
+	auto found = images.constFind(key);
+	if (found != images.constEnd()) {
 		return *found;
 	}
 
 	if (!pending.contains(key)) {
 		pending.insert(key);
 		QNetworkReply *reply = network->get(QNetworkRequest(url));
+		connect(reply, &QNetworkReply::downloadProgress, reply, [reply](qint64 received, qint64) {
+			if (received > kMaxDownloadBytes) {
+				reply->abort();
+			}
+		});
 		connect(reply, &QNetworkReply::finished, this, [this, reply, key, url]() {
 			reply->deleteLater();
 			pending.remove(key);
-			QImage image;
-			if (reply->error() == QNetworkReply::NoError) {
-				image.loadFromData(reply->readAll());
-			}
-			if (image.isNull()) {
-				image = QImage(1, 1, QImage::Format_ARGB32);
-				image.fill(Qt::transparent);
-			} else if (image.height() != kEmoteSize) {
-				image = image.scaledToHeight(kEmoteSize, Qt::SmoothTransformation);
-			}
-			emotes.insert(key, image);
-			document()->addResource(QTextDocument::ImageResource, url, image);
-			/* Lay the lines out again with the image's real size. */
-			document()->markContentsDirty(0, document()->characterCount());
-			viewport()->update();
+			Loaded(url, reply->error() == QNetworkReply::NoError ? reply->readAll() : QByteArray());
 		});
 	}
-
-	QImage blank(kEmoteSize, kEmoteSize, QImage::Format_ARGB32);
-	blank.fill(Qt::transparent);
-	return blank;
+	return Blank(ImageHeight(url));
 }
 
-void ChatDock::Create(OBSBasic *main)
+void ChatView::Loaded(const QUrl &url, const QByteArray &data)
 {
-	auto *dock = new ChatDock(main);
-	main->AddDockWidget(dock, Qt::RightDockWidgetArea);
-	/* The saved dock layout shows it again if the user had it open. */
-	dock->setVisible(false);
+	const QString key = url.toString();
+	const int height = ImageHeight(url);
+
+	QBuffer probe;
+	probe.setData(data);
+	probe.open(QIODevice::ReadOnly);
+	QImageReader reader(&probe);
+	const bool animated = reader.supportsAnimation() && reader.imageCount() != 1;
+
+	QImage image = reader.read();
+	if (image.isNull()) {
+		image = Blank(height);
+	} else if (image.height() != height) {
+		image = image.scaledToHeight(height, Qt::SmoothTransformation);
+	}
+	images.insert(key, image);
+	document()->addResource(QTextDocument::ImageResource, url, image);
+
+	if (animated && movies.size() < kMaxMovies) {
+		auto *buffer = new QBuffer(this);
+		buffer->setData(data);
+		buffer->open(QIODevice::ReadOnly);
+		auto *movie = new QMovie(buffer, QByteArray(), this);
+		buffer->setParent(movie);
+		movie->setCacheMode(QMovie::CacheAll);
+		movies.insert(key, movie);
+		connect(movie, &QMovie::frameChanged, this, [this, movie, url, height]() {
+			QImage frame = movie->currentImage();
+			if (frame.isNull()) {
+				return;
+			}
+			if (frame.height() != height) {
+				frame = frame.scaledToHeight(height, Qt::SmoothTransformation);
+			}
+			/* Same size as the first frame: repaint, no relayout. */
+			document()->addResource(QTextDocument::ImageResource, url, frame);
+			viewport()->update();
+		});
+		movie->start();
+		movie->setPaused(!animating);
+	}
+
+	/* Lay the lines out again with the image's real size. */
+	document()->markContentsDirty(0, document()->characterCount());
+	viewport()->update();
 }
 
 ChatDock::ChatDock(OBSBasic *main) : QDockWidget(main)
@@ -122,6 +189,14 @@ ChatDock::ChatDock(OBSBasic *main) : QDockWidget(main)
 	layout->addWidget(view, 1);
 
 	setWidget(content);
+
+	catalog = obs_chat_catalog_new();
+	api = new QNetworkAccessManager(this);
+
+	/* Animated emotes cost a repaint each frame: only while the dock is
+	 * on screen, and never in low-spec mode. */
+	connect(this, &QDockWidget::visibilityChanged, this,
+		[this, main](bool visible) { view->SetAnimating(visible && !main->LowSpecMode()); });
 
 	retryTimer = new QTimer(this);
 	retryTimer->setSingleShot(true);
@@ -153,6 +228,64 @@ ChatDock::~ChatDock()
 		socket->disconnect(this);
 		socket->abort();
 	}
+	api->disconnect(this);
+	obs_chat_catalog_free(catalog);
+	catalog = nullptr;
+}
+
+/* Downloads one emote service's list and puts it in the catalog. A channel
+ * list that arrives after the user switched channels is dropped. */
+void ChatDock::LoadEmotes(const QString &url, int provider, int scope)
+{
+	QNetworkRequest request{QUrl(url)};
+	request.setHeader(QNetworkRequest::UserAgentHeader, "DRO-BS chat");
+	QNetworkReply *reply = api->get(request);
+	const QString forRoom = roomId;
+	connect(reply, &QNetworkReply::downloadProgress, reply, [reply](qint64 received, qint64) {
+		if (received > kMaxDownloadBytes) {
+			reply->abort();
+		}
+	});
+	connect(reply, &QNetworkReply::finished, this, [this, reply, url, provider, scope, forRoom]() {
+		reply->deleteLater();
+		if (!catalog || (scope == OBS_CHAT_SCOPE_CHANNEL && forRoom != roomId)) {
+			return;
+		}
+		if (reply->error() != QNetworkReply::NoError) {
+			/* A channel without 7TV, BTTV or FFZ answers 404: that is normal. */
+			blog(LOG_DEBUG, "[Chat] %s: %s", url.toUtf8().constData(),
+			     reply->errorString().toUtf8().constData());
+			return;
+		}
+		const size_t count = obs_chat_catalog_load(catalog, provider, scope, reply->readAll().constData());
+		blog(LOG_INFO, "[Chat] %zu emotes from %s", count, url.toUtf8().constData());
+	});
+}
+
+void ChatDock::LoadGlobalEmotes()
+{
+	if (globalsLoaded) {
+		return;
+	}
+	globalsLoaded = true;
+	LoadEmotes("https://7tv.io/v3/emote-sets/global", OBS_CHAT_PROVIDER_7TV, OBS_CHAT_SCOPE_GLOBAL);
+	LoadEmotes("https://api.betterttv.net/3/cached/emotes/global", OBS_CHAT_PROVIDER_BTTV, OBS_CHAT_SCOPE_GLOBAL);
+	LoadEmotes("https://api.frankerfacez.com/v1/set/global", OBS_CHAT_PROVIDER_FFZ, OBS_CHAT_SCOPE_GLOBAL);
+}
+
+void ChatDock::LoadChannelEmotes(const QString &id)
+{
+	roomId = id;
+	for (int provider : {OBS_CHAT_PROVIDER_7TV, OBS_CHAT_PROVIDER_BTTV, OBS_CHAT_PROVIDER_FFZ}) {
+		obs_chat_catalog_load(catalog, provider, OBS_CHAT_SCOPE_CHANNEL, "");
+	}
+	if (id.isEmpty()) {
+		return;
+	}
+	LoadEmotes("https://7tv.io/v3/users/twitch/" + id, OBS_CHAT_PROVIDER_7TV, OBS_CHAT_SCOPE_CHANNEL);
+	LoadEmotes("https://api.betterttv.net/3/cached/users/twitch/" + id, OBS_CHAT_PROVIDER_BTTV,
+		   OBS_CHAT_SCOPE_CHANNEL);
+	LoadEmotes("https://api.frankerfacez.com/v1/room/id/" + id, OBS_CHAT_PROVIDER_FFZ, OBS_CHAT_SCOPE_CHANNEL);
 }
 
 void ChatDock::SetStatus(const QString &text, bool error)
@@ -182,6 +315,8 @@ void ChatDock::Connect(const QString &typed)
 	channelEdit->setEnabled(false);
 	lines.clear();
 	view->clear();
+	LoadChannelEmotes(QString());
+	LoadGlobalEmotes();
 	OpenSocket();
 }
 
@@ -283,7 +418,7 @@ void ChatDock::OnReadyRead()
 		if (line.isEmpty()) {
 			continue;
 		}
-		obs_chat_event *event = obs_chat_parse_twitch(line.constData());
+		obs_chat_event *event = obs_chat_parse_twitch_with(line.constData(), catalog);
 		if (event) {
 			Handle(event);
 			obs_chat_event_free(event);
@@ -299,12 +434,30 @@ void ChatDock::OnReadyRead()
 	}
 }
 
-QString ChatDock::BadgesHtml(const obs_chat_event *event)
+QString ChatDock::BadgesHtml(const obs_chat_event *event) const
 {
-	const QStringList badges = Str(event, OBS_CHAT_FIELD_BADGES).split(',', Qt::SkipEmptyParts);
 	QString html;
+	const QStringList versions = Str(event, OBS_CHAT_FIELD_BADGE_VERSIONS).split(',', Qt::SkipEmptyParts);
+	QStringList drawn;
+	for (const QString &key : versions) {
+		char *title = nullptr;
+		char *url = obs_chat_catalog_badge(catalog, key.toUtf8().constData(), &title);
+		if (url) {
+			html += QString("<img src=\"%1\" height=\"%2\" title=\"%3\" style=\"vertical-align:middle\"> ")
+					.arg(QString::fromUtf8(url).toHtmlEscaped())
+					.arg(kBadgeSize)
+					.arg(QString::fromUtf8(title).toHtmlEscaped());
+			drawn << key.section('/', 0, 0);
+		}
+		obs_chat_string_free(url);
+		obs_chat_string_free(title);
+	}
+
+	/* Without badge art (Twitch not connected yet), a glyph for the
+	 * badges that matter most. */
+	const QStringList badges = Str(event, OBS_CHAT_FIELD_BADGES).split(',', Qt::SkipEmptyParts);
 	auto add = [&](const char *badge, const char *glyph, const char *color, const char *tip) {
-		if (badges.contains(badge)) {
+		if (badges.contains(badge) && !drawn.contains(badge)) {
 			html += QString("<span style=\"color:%1\" title=\"%2\">%3</span> ")
 					.arg(color, QTStr(tip), QString::fromUtf8(glyph));
 		}
@@ -332,10 +485,15 @@ QString ChatDock::TextHtml(const obs_chat_event *event)
 		if (!piece) {
 			break;
 		}
-		if (kind == OBS_CHAT_SEGMENT_EMOTE) {
-			html += QString("<img src=\"%1\" height=\"%2\" style=\"vertical-align:middle\">")
-					.arg(EmoteUrl(QString::fromUtf8(piece)).toHtmlEscaped())
-					.arg(kEmoteSize);
+		const QString name = QString::fromUtf8(obs_chat_event_segment_name(event, i)).toHtmlEscaped();
+		if (kind == OBS_CHAT_SEGMENT_EMOTE || kind == OBS_CHAT_SEGMENT_THIRD_PARTY) {
+			const QString url = kind == OBS_CHAT_SEGMENT_EMOTE ? EmoteUrl(QString::fromUtf8(piece))
+									   : QString::fromUtf8(piece);
+			html += QString("<img src=\"%1\" height=\"%2\" title=\"%3\" alt=\"%3\" "
+					"style=\"vertical-align:middle\">")
+					.arg(url.toHtmlEscaped())
+					.arg(kEmoteSize)
+					.arg(name);
 		} else {
 			html += QString::fromUtf8(piece).toHtmlEscaped();
 		}
@@ -440,6 +598,13 @@ void ChatDock::Handle(const obs_chat_event *event)
 		retrySeconds = 1;
 		OnSocketGone();
 		break;
+	case OBS_CHAT_EVENT_ROOM_STATE: {
+		const QString id = Str(event, OBS_CHAT_FIELD_ROOM_ID);
+		if (!id.isEmpty() && id != roomId) {
+			LoadChannelEmotes(id);
+		}
+		break;
+	}
 	case OBS_CHAT_EVENT_JOINED:
 		retrySeconds = 2;
 		SetStatus(QTStr("DROBS.Chat.Connected").arg(channel));

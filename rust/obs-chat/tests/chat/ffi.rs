@@ -80,3 +80,81 @@ fn channel_and_login_round_trip() {
         obs_chat_string_free(std::ptr::null_mut());
     }
 }
+
+#[test]
+fn catalog_through_the_c_abi() {
+    use obs_chat::ffi::{
+        OBS_CHAT_EVENT_ROOM_STATE, OBS_CHAT_FIELD_BADGE_VERSIONS, OBS_CHAT_FIELD_ROOM_ID,
+        OBS_CHAT_PROVIDER_BTTV, OBS_CHAT_PROVIDER_7TV, OBS_CHAT_SCOPE_CHANNEL,
+        OBS_CHAT_SCOPE_GLOBAL, OBS_CHAT_SEGMENT_ANIMATED, OBS_CHAT_SEGMENT_THIRD_PARTY,
+        obs_chat_catalog_badge, obs_chat_catalog_free, obs_chat_catalog_load,
+        obs_chat_catalog_load_badges, obs_chat_catalog_new, obs_chat_event_kind,
+        obs_chat_event_segment_flags, obs_chat_event_segment_name, obs_chat_parse_twitch_with,
+    };
+
+    let bttv = CString::new(
+        r#"{"channelEmotes":[{"id":"e1","code":"KEKW","imageType":"gif","animated":true}],"sharedEmotes":[]}"#,
+    )
+    .unwrap();
+    let badges = CString::new(
+        r#"{"data":[{"set_id":"moderator","versions":[{"id":"1","image_url_1x":"https://b/mod","title":"Moderator"}]}]}"#,
+    )
+    .unwrap();
+    let line = CString::new(
+        "@badges=moderator/1;display-name=A;emotes=;id=1;room-id=42 :a!a@a PRIVMSG #c :hi KEKW",
+    )
+    .unwrap();
+    // SAFETY: every pointer comes from this test and lives through the calls.
+    unsafe {
+        let cat = obs_chat_catalog_new();
+        assert_eq!(
+            obs_chat_catalog_load(cat, OBS_CHAT_PROVIDER_BTTV, OBS_CHAT_SCOPE_CHANNEL, bttv.as_ptr()),
+            1
+        );
+        assert_eq!(
+            obs_chat_catalog_load(cat, OBS_CHAT_PROVIDER_7TV, OBS_CHAT_SCOPE_GLOBAL, c"{".as_ptr()),
+            0
+        );
+        assert_eq!(obs_chat_catalog_load(cat, 99, OBS_CHAT_SCOPE_GLOBAL, bttv.as_ptr()), 0);
+        assert_eq!(
+            obs_chat_catalog_load_badges(cat, OBS_CHAT_SCOPE_GLOBAL, badges.as_ptr()),
+            1
+        );
+
+        let mut title: *mut c_char = std::ptr::null_mut();
+        let url = obs_chat_catalog_badge(cat, c"moderator/1".as_ptr(), &raw mut title);
+        assert_eq!(CStr::from_ptr(url).to_str(), Ok("https://b/mod"));
+        assert_eq!(CStr::from_ptr(title).to_str(), Ok("Moderator"));
+        obs_chat_string_free(url);
+        obs_chat_string_free(title);
+        assert!(obs_chat_catalog_badge(cat, c"vip/1".as_ptr(), std::ptr::null_mut()).is_null());
+
+        let e = obs_chat_parse_twitch_with(line.as_ptr(), cat);
+        assert_eq!(obs_chat_event_segment_count(e), 2);
+        let mut kind = -1;
+        let value = obs_chat_event_segment(e, 1, &raw mut kind);
+        assert_eq!(kind, OBS_CHAT_SEGMENT_THIRD_PARTY);
+        assert_eq!(
+            CStr::from_ptr(value).to_str(),
+            Ok("https://cdn.betterttv.net/emote/e1/1x.webp")
+        );
+        assert_eq!(CStr::from_ptr(obs_chat_event_segment_name(e, 1)).to_str(), Ok("KEKW"));
+        assert_eq!(obs_chat_event_segment_flags(e, 1), OBS_CHAT_SEGMENT_ANIMATED);
+        assert!(obs_chat_event_segment_name(e, 9).is_null());
+        assert_eq!(
+            CStr::from_ptr(obs_chat_event_string(e, OBS_CHAT_FIELD_BADGE_VERSIONS)).to_str(),
+            Ok("moderator/1")
+        );
+        assert_eq!(
+            CStr::from_ptr(obs_chat_event_string(e, OBS_CHAT_FIELD_ROOM_ID)).to_str(),
+            Ok("42")
+        );
+        obs_chat_event_free(e);
+
+        let room = CString::new("@room-id=42 :tmi.twitch.tv ROOMSTATE #c").unwrap();
+        let r = obs_chat_parse_twitch_with(room.as_ptr(), std::ptr::null());
+        assert_eq!(obs_chat_event_kind(r), OBS_CHAT_EVENT_ROOM_STATE);
+        obs_chat_event_free(r);
+        obs_chat_catalog_free(cat);
+    }
+}

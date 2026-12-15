@@ -25,6 +25,7 @@ extern "C" {
 #define OBS_CHAT_EVENT_CLEAR_USER 10
 #define OBS_CHAT_EVENT_CLEAR_ALL 11
 #define OBS_CHAT_EVENT_DELETE 12
+#define OBS_CHAT_EVENT_ROOM_STATE 13 /* on join: OBS_CHAT_FIELD_ROOM_ID */
 
 #define OBS_CHAT_FIELD_ID 0
 #define OBS_CHAT_FIELD_LOGIN 1
@@ -35,6 +36,9 @@ extern "C" {
 #define OBS_CHAT_FIELD_BADGES 6 /* comma-separated: broadcaster,moderator,... */
 #define OBS_CHAT_FIELD_PLAN 7
 #define OBS_CHAT_FIELD_RECIPIENT 8
+#define OBS_CHAT_FIELD_BADGE_VERSIONS 9 /* comma-separated set/version: subscriber/12,... */
+#define OBS_CHAT_FIELD_ROOM_ID 10       /* the channel's Twitch user id */
+#define OBS_CHAT_FIELD_USER_ID 11       /* the chatter's Twitch user id */
 
 #define OBS_CHAT_NUMBER_BITS 0
 #define OBS_CHAT_NUMBER_MONTHS 1
@@ -43,12 +47,29 @@ extern "C" {
 
 #define OBS_CHAT_SEGMENT_TEXT 0
 #define OBS_CHAT_SEGMENT_EMOTE 1
+#define OBS_CHAT_SEGMENT_THIRD_PARTY 2 /* 7TV/BTTV/FFZ: the string is its image URL */
+
+/* obs_chat_event_segment_flags bits */
+#define OBS_CHAT_SEGMENT_ANIMATED 1u
+#define OBS_CHAT_SEGMENT_ZERO_WIDTH 2u /* drawn over the emote before it */
+
+#define OBS_CHAT_PROVIDER_7TV 0
+#define OBS_CHAT_PROVIDER_BTTV 1
+#define OBS_CHAT_PROVIDER_FFZ 2
+
+#define OBS_CHAT_SCOPE_GLOBAL 0
+#define OBS_CHAT_SCOPE_CHANNEL 1
 
 struct obs_chat_event;
+/* Third-party emotes and Twitch badge art for the channel being read. */
+struct obs_chat_catalog;
 
 /* Parses one line (without or with its CRLF); NULL for NULL or non-UTF-8.
  * Free with obs_chat_event_free. */
 struct obs_chat_event *obs_chat_parse_twitch(const char *line);
+/* Like obs_chat_parse_twitch; words that are catalog emotes become
+ * OBS_CHAT_SEGMENT_THIRD_PARTY pieces. `catalog` may be NULL. */
+struct obs_chat_event *obs_chat_parse_twitch_with(const char *line, const struct obs_chat_catalog *catalog);
 int obs_chat_event_kind(const struct obs_chat_event *event);
 /* An OBS_CHAT_FIELD_* string, valid until the event is freed. */
 const char *obs_chat_event_string(const struct obs_chat_event *event, int field);
@@ -57,6 +78,9 @@ uint64_t obs_chat_event_number(const struct obs_chat_event *event, int number);
  * Twitch emote id. NULL past the end. */
 size_t obs_chat_event_segment_count(const struct obs_chat_event *event);
 const char *obs_chat_event_segment(const struct obs_chat_event *event, size_t index, int *kind);
+/* A piece's emote name ("" for text) and OBS_CHAT_SEGMENT_* flag bits. */
+const char *obs_chat_event_segment_name(const struct obs_chat_event *event, size_t index);
+uint32_t obs_chat_event_segment_flags(const struct obs_chat_event *event, size_t index);
 void obs_chat_event_free(struct obs_chat_event *event);
 
 /* The channel login in a name, #name or twitch.tv URL; NULL if invalid. */
@@ -64,6 +88,18 @@ char *obs_chat_normalize_channel(const char *typed);
 /* The lines that read `channel` anonymously; NULL for a bad channel. */
 char *obs_chat_anonymous_login(const char *channel, uint32_t number);
 void obs_chat_string_free(char *s);
+
+struct obs_chat_catalog *obs_chat_catalog_new(void);
+void obs_chat_catalog_free(struct obs_chat_catalog *catalog);
+/* Replaces one OBS_CHAT_PROVIDER_*'s OBS_CHAT_SCOPE_* emotes with those in
+ * its API response; returns how many it read (0 also clears them). */
+size_t obs_chat_catalog_load(struct obs_chat_catalog *catalog, int provider, int scope, const char *json);
+/* Replaces the global or channel Twitch badge art with a Helix
+ * /chat/badges response; returns how many badge versions it read. */
+size_t obs_chat_catalog_load_badges(struct obs_chat_catalog *catalog, int scope, const char *json);
+/* A set/version badge's image URL (title in *title if not NULL); NULL when
+ * unknown. Free both with obs_chat_string_free. */
+char *obs_chat_catalog_badge(const struct obs_chat_catalog *catalog, const char *key, char **title);
 
 #ifdef __cplusplus
 }

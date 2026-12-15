@@ -2,6 +2,7 @@
 //! frontend's Rust category).
 
 mod channel;
+mod emotes;
 mod ffi;
 mod irc;
 mod twitch;

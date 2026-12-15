@@ -15,11 +15,14 @@
 #include <obs.h>
 #include <util/config-file.h>
 
+#include <QBuffer>
 #include <QColor>
 #include <QHBoxLayout>
 #include <QImage>
+#include <QImageReader>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMovie>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
