@@ -17,5 +17,8 @@ if(CPACK_GENERATOR STREQUAL "WIX")
   # CPack lists the components when include(CPack) runs, in defaults.cmake,
   # before any plugin is installed: name every feature the MSI must carry.
   set(CPACK_COMPONENTS_ALL Runtime BrowserSource)
+  # Windows makes a System Restore point before an MSI copies anything:
+  # minutes on a slow disk, with the progress bar still empty. Skip it.
+  set(CPACK_WIX_PROPERTY_MSIFASTINSTALL "1")
   set(CPACK_PRE_BUILD_SCRIPTS "${CMAKE_CURRENT_LIST_DIR}/cpack-wix-strip-pdb.cmake")
 endif()
