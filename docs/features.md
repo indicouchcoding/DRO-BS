@@ -190,6 +190,56 @@ not get a line.
   [#1238](https://github.com/obs-rust/obs-studio/pull/1238),
   [#1262](https://github.com/obs-rust/obs-studio/pull/1262),
   [#1264](https://github.com/obs-rust/obs-studio/pull/1264).
+- **Multi-GPU Inspector & Live GPU Flame Graph.** Clicking the GPU status light
+  opens a single-instance, non-modal Multi-GPU Inspector dialog with 1 Hz live
+  per-adapter utilization, VRAM usage/budget, engine breakdown, top GPU
+  consumers, adaptive `iGPU:`/`dGPU:`/`GPU0:` status bar readout, idle-dGPU
+  advisory banner, and a default-collapsed custom-`QPainter` Live GPU Flame
+  Graph backed by a ref-counted 4-frame non-blocking GPU pass timer ring across
+  Direct3D 11, OpenGL, and Metal (0% GPU timer overhead while collapsed;
+  [gpu-status.md](gpu-status.md), [source-profiler.md](source-profiler.md)).
+  *All*, 2026-12-15. Issues
+  [#6893](https://github.com/obs-rust/obs-studio/issues/6893),
+  [#6878](https://github.com/obs-rust/obs-studio/issues/6878),
+  [#6895](https://github.com/obs-rust/obs-studio/issues/6895),
+  [#6896](https://github.com/obs-rust/obs-studio/issues/6896),
+  [#6897](https://github.com/obs-rust/obs-studio/issues/6897),
+  [#6899](https://github.com/obs-rust/obs-studio/issues/6899),
+  [#6900](https://github.com/obs-rust/obs-studio/issues/6900),
+  [#6901](https://github.com/obs-rust/obs-studio/issues/6901),
+  [#6902](https://github.com/obs-rust/obs-studio/issues/6902),
+  [#6903](https://github.com/obs-rust/obs-studio/issues/6903), PRs
+  [#6908](https://github.com/obs-rust/obs-studio/pull/6908),
+  [#6922](https://github.com/obs-rust/obs-studio/pull/6922),
+  [#6925](https://github.com/obs-rust/obs-studio/pull/6925),
+  [#6933](https://github.com/obs-rust/obs-studio/pull/6933),
+  [#6935](https://github.com/obs-rust/obs-studio/pull/6935),
+  [#6937](https://github.com/obs-rust/obs-studio/pull/6937),
+  [#6947](https://github.com/obs-rust/obs-studio/pull/6947),
+  [#6951](https://github.com/obs-rust/obs-studio/pull/6951),
+  [#6972](https://github.com/obs-rust/obs-studio/pull/6972).
+- **GPU-split video capture & async PCIe offload.** Offloads hardware video
+  encoding and cross-adapter capture across two GPUs on Windows and Linux via a
+  stall-free, drop-oldest Rust ring (`obs-gpu-offload`) with adaptive SM-vs-PCIe
+  format selection, non-blocking D3D11/D3D12 copy-queue and Linux `dma-buf`
+  PRIME linear transfers, explicit secondary-GPU LUID / `/dev/dri/renderD*`
+  binding across NVENC, QSV, AMF, and VAAPI (eliminating silent CPU fallback),
+  co-located GPU A display/game/PipeWire capture helpers, and live split-role
+  badges, saturation advisory, and `Cross-Adapter Transfer` flame-graph
+  telemetry in the Multi-GPU Inspector (0% idle overhead in single-GPU mode;
+  [gpu-offload.md](gpu-offload.md)). *Windows, Linux*, 2026-12-16. Issues
+  [#6894](https://github.com/obs-rust/obs-studio/issues/6894),
+  [#6977](https://github.com/obs-rust/obs-studio/issues/6977),
+  [#6978](https://github.com/obs-rust/obs-studio/issues/6978),
+  [#6979](https://github.com/obs-rust/obs-studio/issues/6979),
+  [#6980](https://github.com/obs-rust/obs-studio/issues/6980),
+  [#6981](https://github.com/obs-rust/obs-studio/issues/6981),
+  [#6982](https://github.com/obs-rust/obs-studio/issues/6982), PRs
+  [#6984](https://github.com/obs-rust/obs-studio/pull/6984),
+  [#6985](https://github.com/obs-rust/obs-studio/pull/6985),
+  [#6986](https://github.com/obs-rust/obs-studio/pull/6986),
+  [#6987](https://github.com/obs-rust/obs-studio/pull/6987),
+  [#6989](https://github.com/obs-rust/obs-studio/pull/6989).
 
 ### Video capture
 
@@ -3273,6 +3323,12 @@ area.
 
 ### Stability
 
+- **Looking up a source, canvas, output, encoder or service while it is
+  removed.** A plugin, script or obs-websocket request that looks one up by
+  name or UUID while OBS is destroying it now gets nothing back, as if it
+  were already gone, instead of a pointer without a reference that crashes
+  OBS when the caller releases it or the destroy finishes. *All*, pending
+  merge. Issue [#6486](https://github.com/obs-rust/obs-studio/issues/6486).
 - **Video output formats without a GPU conversion.** A plugin or script
   that resets video (or creates a canvas or view) with GPU conversion off,
   or with an output format OBS has no GPU conversion for, no longer
@@ -3817,9 +3873,28 @@ area.
   its own bindings are removed no longer loses one of the new bindings.
   *All*, pending merge. Issue
   [#6516](https://github.com/obs-rust/obs-studio/issues/6516).
+- Dragging a filter in the Filters dialog while a script, plugin or
+  obs-websocket client removes a filter from the same source no longer
+  risks a crash, and neither does a script or plugin that calls
+  `obs_source_filter_set_index()` with an index past the last filter:
+  such a move is ignored. *All*, pending merge. Issue
+  [#6511](https://github.com/obs-rust/obs-studio/issues/6511).
 
 ### Security hardening
 
+- **Stream secrets left out of the log.** When an SRT, RIST, MPEG-TS or
+  custom FFmpeg output fails to connect or close, the log shows the server's
+  address and port but no longer its passphrase, stream ID, user name and
+  password, or stream key, so a log shared for help does not give them away.
+  *All*, pending merge. Issue
+  [#6932](https://github.com/obs-rust/obs-studio/issues/6932).
+- **Settings private to their user.** OBS's settings folder, which holds
+  stream keys, service sign-in tokens and the obs-websocket password, and a
+  profiles folder moved elsewhere, are no longer readable by other users of
+  the computer. Existing installs are fixed on their next start. Another
+  account or a shared group that used to read OBS's settings or logs can no
+  longer do so. *Linux, macOS, FreeBSD*, pending merge. Issue
+  [#6526](https://github.com/obs-rust/obs-studio/issues/6526).
 - Malformed data from an RTMP server (a zero or negative chunk size, deep or
   broken AMF data, oversized fields) can no longer hang the stream, crash
   OBS or corrupt memory. *All*, 2026-10-11. Issues

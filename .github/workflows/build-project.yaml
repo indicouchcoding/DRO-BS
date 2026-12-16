@@ -153,6 +153,8 @@ env:
   # Clean CI builds avoid Cargo incremental metadata overhead (#6885); local dev
   # keeps incremental enabled (ci/test_tier2_run.py).
   CARGO_INCREMENTAL: "0"
+  # Ephemeral and Dell CI jobs skip crash-recovery fsyncs (#6885).
+  SOLDR_DURABILITY: none
   # Queue validation executes commands; compiler artifacts may still be restored.
   SOLDR_VERDICTS: ${{ (github.event_name == 'merge_group' || github.event_name == 'pull_request') && 'off' || 'auto' }}
   # A Windows runner's Python decodes with the ANSI code page, so the ci/
@@ -535,13 +537,13 @@ jobs:
       # step below to `soldr rustup` without adding this, and both app builds
       # then died with `command not found: soldr` (#2699).
       - name: Set Up soldr 🦀
-        uses: zackees/setup-soldr@301830f80e2e1868eb6e70f5dcdffdce861c9144 # forge-ci/setup-soldr#770: job-env soldr override (Dell patched soldr); preserves cook-base-v4
+        uses: zackees/setup-soldr@a14f71b8c925674dc21ae65766f5b4d8ebb8e7b5 # forge-ci/setup-soldr#785: patched soldr 0.9.68+patch.f4e073915414 (Forge v0.2.0, Dylint 6.6.0, stability fixes)
         with:
           job-status: ${{ job.status }}
           # One scope for every caller (push.yaml, ci.yml), so PRs replay
           # the verdicts master publishes (forge-ci/setup-soldr#604).
           verdict-scope: build-project
-          version: 0.9.65
+          version: 0.9.68+patch.f4e073915414
           build-cache: false
           # Fleet cache (forge-ci/cache): the tier that a merge_group run may
           # publish to, which actions/cache structurally cannot. Inert unless
@@ -756,6 +758,9 @@ jobs:
     env:
       # zccache is the ubuntu-ci preset's compiler launcher (setup_zccache).
       ZCCACHE_CACHE_DIR: ${{ github.workspace }}/.zccache
+      # Fail-fast Forge v0.2.0 codegen backend on native GNU Linux builds (#6884);
+      # --release staticlib LTO builds pin llvm locally in rust-target.cmake.
+      SOLDR_CODEGEN_BACKEND: forge
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -1516,13 +1521,13 @@ jobs:
       # step below to `soldr rustup` without adding this, and both app builds
       # then died with `The term 'soldr' is not recognized` (#2699).
       - name: Set Up soldr 🦀
-        uses: zackees/setup-soldr@301830f80e2e1868eb6e70f5dcdffdce861c9144 # forge-ci/setup-soldr#770: job-env soldr override (Dell patched soldr); preserves cook-base-v4
+        uses: zackees/setup-soldr@a14f71b8c925674dc21ae65766f5b4d8ebb8e7b5 # forge-ci/setup-soldr#785: patched soldr 0.9.68+patch.f4e073915414 (Forge v0.2.0, Dylint 6.6.0, stability fixes)
         with:
           job-status: ${{ job.status }}
           # One scope for every caller (push.yaml, ci.yml), so PRs replay
           # the verdicts master publishes (forge-ci/setup-soldr#604).
           verdict-scope: build-project
-          version: 0.9.65
+          version: 0.9.68+patch.f4e073915414
           build-cache: false
           # Cook the workspace dependencies the app build compiles anyway.
           prebuild-deps-flags: --release
@@ -1787,6 +1792,13 @@ jobs:
     # A docs-only PR or queue run changes no Rust, C or CMake: skipped, and
     # passing CI Gate; the Format job still runs the ci/ self-tests (#2079).
     if: (github.event_name == 'merge_group' || needs.ci-mode.outputs.skip_rust-tests-linux != 'true') && needs.check-event.outputs.docs_only != 'true'
+    env:
+      # Fail-fast Forge v0.2.0 codegen backend on native GNU Linux CI builds (#6884).
+      # Cross-target steps inside ci/local_gate.py (e.g. windows_gnu_no_run) override
+      # to auto so non-native targets never fail fast.
+      SOLDR_CODEGEN_BACKEND: forge
+      # Persistent Dell lanes flush at job boundaries; hosted runners flush per command (#6885).
+      SOLDR_CACHE_LIFECYCLE: ${{ inputs.mq-heavy-labels != '' && 'job' || 'command' }}
     defaults:
       run:
         shell: bash
@@ -1853,14 +1865,14 @@ jobs:
       # merge-group runs restore. Local act/act2 saves stay enabled.
       - name: Set Up soldr 🦀
         id: setup-soldr
-        uses: zackees/setup-soldr@301830f80e2e1868eb6e70f5dcdffdce861c9144 # forge-ci/setup-soldr#770: job-env soldr override (Dell patched soldr); preserves cook-base-v4
+        uses: zackees/setup-soldr@a14f71b8c925674dc21ae65766f5b4d8ebb8e7b5 # forge-ci/setup-soldr#785: patched soldr 0.9.68+patch.f4e073915414 (Forge v0.2.0, Dylint 6.6.0, stability fixes)
         with:
           job-status: ${{ job.status }}
           # One scope for every caller (push.yaml, ci.yml), so PRs replay
           # the verdicts master publishes (forge-ci/setup-soldr#604).
           verdict-scope: build-project
           # soldr 0.9.54 embeds zccache 1.15.14+ (has zackees/zccache#1937).
-          version: 0.9.65
+          version: 0.9.68+patch.f4e073915414
           build-cache: false
           # Fast Gate's consumer is `cargo test`, so cook the `test` profile
           # it compiles in: a `--release` cook on core runs left that build
@@ -2158,6 +2170,8 @@ jobs:
     runs-on: ${{ inputs.mq-heavy-labels != '' && fromJSON(inputs.mq-heavy-labels) || 'ubuntu-26.04' }}
     needs: [check-event, ci-mode]
     if: ${{ (github.event_name != 'pull_request' || needs.ci-mode.outputs.fast_path != 'true') && !inputs.flatpak-measurement-only && needs.check-event.outputs.cross_targets != '' }}
+    env:
+      SOLDR_CACHE_LIFECYCLE: ${{ inputs.mq-heavy-labels != '' && 'job' || 'command' }}
     defaults:
       run:
         shell: bash
@@ -2189,11 +2203,11 @@ jobs:
         run: git submodule update --init --depth 1 deps/libdshowcapture/src
 
       - name: Set Up soldr 🦀
-        uses: zackees/setup-soldr@301830f80e2e1868eb6e70f5dcdffdce861c9144 # forge-ci/setup-soldr#770: job-env soldr override (Dell patched soldr); preserves cook-base-v4
+        uses: zackees/setup-soldr@a14f71b8c925674dc21ae65766f5b4d8ebb8e7b5 # forge-ci/setup-soldr#785: patched soldr 0.9.68+patch.f4e073915414 (Forge v0.2.0, Dylint 6.6.0, stability fixes)
         with:
           job-status: ${{ job.status }}
           verdict-scope: build-project
-          version: 0.9.65
+          version: 0.9.68+patch.f4e073915414
           build-cache: false
           # Compile-only C/C++ lane; opt-in Rust linking uses a cross-target
           # release tree, not this host dev cook (#3767).
@@ -2268,6 +2282,8 @@ jobs:
     # Independent of Fast Gate: no outputs/artifacts consumed (Refs #4990).
     needs: [check-event, ci-mode]
     if: ${{ !inputs.flatpak-measurement-only && !inputs.native-cache-measurement-only && always() && !cancelled() && ((github.event_name == 'pull_request' && needs.check-event.outputs.docs_only != 'true' && needs.ci-mode.outputs.skip_rust-cross-lint != 'true') || (github.event_name == 'merge_group' && needs.check-event.outputs.cross_lint == 'true' && !(needs.check-event.outputs.macos == 'true' && needs.check-event.outputs.deferred == 'true' && needs.check-event.outputs.windows_link == 'true' && needs.check-event.outputs.docs_only != 'true')) || (github.event_name != 'pull_request' && github.event_name != 'merge_group' && (needs.check-event.outputs.deferred != 'true' || needs.check-event.outputs.macos == 'true' || needs.check-event.outputs.windows == 'true' || needs.check-event.outputs.cross_lint == 'true'))) }}
+    env:
+      SOLDR_CACHE_LIFECYCLE: ${{ inputs.mq-heavy-labels != '' && 'job' || 'command' }}
     defaults:
       run:
         shell: bash
@@ -2295,13 +2311,13 @@ jobs:
           clean: ${{ steps.compiled-seed.outputs.clean != 'false' }}
 
       - name: Set Up soldr 🦀
-        uses: zackees/setup-soldr@301830f80e2e1868eb6e70f5dcdffdce861c9144 # forge-ci/setup-soldr#770: job-env soldr override (Dell patched soldr); preserves cook-base-v4
+        uses: zackees/setup-soldr@a14f71b8c925674dc21ae65766f5b4d8ebb8e7b5 # forge-ci/setup-soldr#785: patched soldr 0.9.68+patch.f4e073915414 (Forge v0.2.0, Dylint 6.6.0, stability fixes)
         with:
           job-status: ${{ job.status }}
           # One scope for every caller (push.yaml, ci.yml), so PRs replay
           # the verdicts master publishes (forge-ci/setup-soldr#604).
           verdict-scope: build-project
-          version: 0.9.65
+          version: 0.9.68+patch.f4e073915414
           build-cache: false
           # One Linux layer with Fast Gate: a second profile is a second 1.2 GB
           # entry of the `deps` family (#2661).
@@ -2376,6 +2392,8 @@ jobs:
     needs: [check-event, ci-mode]
     # Category links retain their existing member-admission policy.
     if: ${{ (github.event_name != 'pull_request' || needs.ci-mode.outputs.fast_path != 'true') && !inputs.flatpak-measurement-only && !inputs.native-cache-measurement-only && needs.check-event.outputs.deferred == 'true' && needs.check-event.outputs.docs_only != 'true' && needs.check-event.outputs.windows_link == 'true' }}
+    env:
+      SOLDR_CACHE_LIFECYCLE: ${{ inputs.mq-heavy-labels != '' && 'job' || 'command' }}
     defaults:
       run:
         shell: bash
@@ -2404,12 +2422,12 @@ jobs:
           persist-credentials: false
 
       - name: Set Up soldr 🦀
-        uses: zackees/setup-soldr@301830f80e2e1868eb6e70f5dcdffdce861c9144 # forge-ci/setup-soldr#770: job-env soldr override (Dell patched soldr); preserves cook-base-v4
+        uses: zackees/setup-soldr@a14f71b8c925674dc21ae65766f5b4d8ebb8e7b5 # forge-ci/setup-soldr#785: patched soldr 0.9.68+patch.f4e073915414 (Forge v0.2.0, Dylint 6.6.0, stability fixes)
         with:
           job-status: ${{ job.status }}
           # Same scope and layer as rust-cross-lint, so it replays master's cache.
           verdict-scope: build-project
-          version: 0.9.65
+          version: 0.9.68+patch.f4e073915414
           build-cache: false
           prebuild-deps-flags: --profile dev -- --tests
           cache-key-suffix: linux-host-v3
@@ -2459,12 +2477,12 @@ jobs:
           persist-credentials: false
 
       - name: Set Up soldr 🦀
-        uses: zackees/setup-soldr@301830f80e2e1868eb6e70f5dcdffdce861c9144 # forge-ci/setup-soldr#770: job-env soldr override (Dell patched soldr); preserves cook-base-v4
+        uses: zackees/setup-soldr@a14f71b8c925674dc21ae65766f5b4d8ebb8e7b5 # forge-ci/setup-soldr#785: patched soldr 0.9.68+patch.f4e073915414 (Forge v0.2.0, Dylint 6.6.0, stability fixes)
         with:
           job-status: ${{ job.status }}
           # Same scope and layer as rust-windows-link, so it replays its cache.
           verdict-scope: build-project
-          version: 0.9.65
+          version: 0.9.68+patch.f4e073915414
           build-cache: false
           prebuild-deps-flags: --profile dev -- --tests
           cache-key-suffix: linux-host-v3
@@ -2505,6 +2523,8 @@ jobs:
       matrix:
         alias: [win-x64, mac-arm64]
         exclude: ${{ fromJSON(github.event_name == 'merge_group' && needs.check-event.outputs.windows == 'true' && '[{"alias":"win-x64"}]' || '[]') }}
+    env:
+      SOLDR_CACHE_LIFECYCLE: ${{ inputs.mq-heavy-labels != '' && 'job' || 'command' }}
     defaults:
       run:
         shell: bash
@@ -2538,12 +2558,12 @@ jobs:
         run: git submodule update --init --depth 1 plugins/obs-websocket
 
       - name: Set Up soldr 🦀
-        uses: zackees/setup-soldr@301830f80e2e1868eb6e70f5dcdffdce861c9144 # forge-ci/setup-soldr#770: job-env soldr override (Dell patched soldr); preserves cook-base-v4
+        uses: zackees/setup-soldr@a14f71b8c925674dc21ae65766f5b4d8ebb8e7b5 # forge-ci/setup-soldr#785: patched soldr 0.9.68+patch.f4e073915414 (Forge v0.2.0, Dylint 6.6.0, stability fixes)
         with:
           job-status: ${{ job.status }}
           # Same scope and layer as rust-cross-lint, so it replays master's cache.
           verdict-scope: build-project
-          version: 0.9.65
+          version: 0.9.68+patch.f4e073915414
           build-cache: false
           # Cross-release archives and Corrosion use separate target trees (#5224).
           prebuild-deps: none
@@ -2596,11 +2616,11 @@ jobs:
           persist-credentials: false
 
       - name: Set Up soldr 🦀
-        uses: zackees/setup-soldr@301830f80e2e1868eb6e70f5dcdffdce861c9144 # forge-ci/setup-soldr#770: job-env soldr override (Dell patched soldr); preserves cook-base-v4
+        uses: zackees/setup-soldr@a14f71b8c925674dc21ae65766f5b4d8ebb8e7b5 # forge-ci/setup-soldr#785: patched soldr 0.9.68+patch.f4e073915414 (Forge v0.2.0, Dylint 6.6.0, stability fixes)
         with:
           job-status: ${{ job.status }}
           verdict-scope: build-project
-          version: 0.9.65
+          version: 0.9.68+patch.f4e073915414
           build-cache: false
           # Cross target tree; no host Rust consumer reuses a cook (#5844).
           prebuild-deps: none
@@ -2642,6 +2662,8 @@ jobs:
     runs-on: ${{ inputs.mq-heavy-labels != '' && fromJSON(inputs.mq-heavy-labels) || 'ubuntu-26.04' }}
     needs: [check-event, ci-mode]
     if: ${{ !inputs.flatpak-measurement-only && !inputs.native-cache-measurement-only && ((github.event_name == 'pull_request' && needs.check-event.outputs.docs_only != 'true' && needs.ci-mode.outputs.skip_rust-cross-lint != 'true') || (github.event_name != 'merge_group' && needs.check-event.outputs.full == 'true')) }}
+    env:
+      SOLDR_CACHE_LIFECYCLE: ${{ inputs.mq-heavy-labels != '' && 'job' || 'command' }}
     defaults:
       run:
         shell: bash
@@ -2669,13 +2691,13 @@ jobs:
           clean: ${{ steps.compiled-seed.outputs.clean != 'false' }}
 
       - name: Set Up soldr 🦀
-        uses: zackees/setup-soldr@301830f80e2e1868eb6e70f5dcdffdce861c9144 # forge-ci/setup-soldr#770: job-env soldr override (Dell patched soldr); preserves cook-base-v4
+        uses: zackees/setup-soldr@a14f71b8c925674dc21ae65766f5b4d8ebb8e7b5 # forge-ci/setup-soldr#785: patched soldr 0.9.68+patch.f4e073915414 (Forge v0.2.0, Dylint 6.6.0, stability fixes)
         with:
           job-status: ${{ job.status }}
           # One scope for every caller (push.yaml, ci.yml), so PRs replay
           # the verdicts master publishes (forge-ci/setup-soldr#604).
           verdict-scope: build-project
-          version: 0.9.65
+          version: 0.9.68+patch.f4e073915414
           build-cache: false
           # One Linux layer with Fast Gate: a second profile is a second 1.2 GB
           # entry of the `deps` family (#2661).
@@ -2724,6 +2746,7 @@ jobs:
     if: ${{ always() && !cancelled() && (github.event_name == 'merge_group' || needs.ci-mode.outputs.skip_rust-tests-macos != 'true') && needs.check-event.outputs.macos == 'true' }}
     env:
       COMMON_PARENT: /opt/obs-ci-${{ github.run_id }}-${{ github.run_attempt }}
+      SOLDR_CACHE_LIFECYCLE: ${{ inputs.mq-heavy-labels != '' && 'job' || 'command' }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
@@ -2753,11 +2776,11 @@ jobs:
           fi
 
       - name: Set Up soldr 🦀
-        uses: zackees/setup-soldr@301830f80e2e1868eb6e70f5dcdffdce861c9144 # forge-ci/setup-soldr#770: job-env soldr override (Dell patched soldr); preserves cook-base-v4
+        uses: zackees/setup-soldr@a14f71b8c925674dc21ae65766f5b4d8ebb8e7b5 # forge-ci/setup-soldr#785: patched soldr 0.9.68+patch.f4e073915414 (Forge v0.2.0, Dylint 6.6.0, stability fixes)
         with:
           job-status: ${{ job.status }}
           verdict-scope: build-project
-          version: 0.9.65
+          version: 0.9.68+patch.f4e073915414
           build-cache: false
           prebuild-deps-flags: --profile dev -- --tests
           cache-key-suffix: linux-host-v3
@@ -2962,14 +2985,14 @@ jobs:
       # merge-group runs restore. Local act/act2 saves stay enabled.
       - name: Set Up soldr 🦀
         id: setup-soldr
-        uses: zackees/setup-soldr@301830f80e2e1868eb6e70f5dcdffdce861c9144 # forge-ci/setup-soldr#770: job-env soldr override (Dell patched soldr); preserves cook-base-v4
+        uses: zackees/setup-soldr@a14f71b8c925674dc21ae65766f5b4d8ebb8e7b5 # forge-ci/setup-soldr#785: patched soldr 0.9.68+patch.f4e073915414 (Forge v0.2.0, Dylint 6.6.0, stability fixes)
         with:
           job-status: ${{ job.status }}
           # One scope for every caller (push.yaml, ci.yml), so PRs replay
           # the verdicts master publishes (forge-ci/setup-soldr#604).
           verdict-scope: build-project
           # soldr 0.9.54 embeds zccache 1.15.14+ (has zackees/zccache#1937).
-          version: 0.9.65
+          version: 0.9.68+patch.f4e073915414
           build-cache: false
           prebuild-deps-flags: --profile dev -- --tests
           save-cache-remote: ${{ github.ref == 'refs/heads/master' }}
@@ -3138,6 +3161,11 @@ jobs:
       tier2-linux-proof: ${{ needs.ci-mode.outputs.tier2-linux_name }}
     env:
       TIER2_PREBAKED: ${{ needs.check-event.outputs.tier2_prebaked }}
+      # Fail-fast Forge v0.2.0 codegen backend on native GNU Linux Tier 2 (#6884).
+      # --release staticlib LTO builds pin llvm locally in rust-target.cmake.
+      SOLDR_CODEGEN_BACKEND: forge
+      # Persistent Dell lanes flush at job boundaries; hosted runners flush per command (#6885).
+      SOLDR_CACHE_LIFECYCLE: ${{ (needs.reserve-tier2-linux-build.outputs.runs-on != '' || ((github.event_name != 'merge_group' || vars.FORGE_POOL_LEASE_CLASS == '' || vars.FORGE_POOL_LABELS == '') && inputs.mq-heavy-labels != '')) && 'job' || 'command' }}
     defaults:
       run:
         shell: bash
@@ -3396,13 +3424,13 @@ jobs:
       # the shims put soldr's cargo/rustc (rust-toolchain.toml) on PATH.
       - name: Set Up soldr 🦀
         id: setup-soldr
-        uses: zackees/setup-soldr@301830f80e2e1868eb6e70f5dcdffdce861c9144 # forge-ci/setup-soldr#770: job-env soldr override (Dell patched soldr); preserves cook-base-v4
+        uses: zackees/setup-soldr@a14f71b8c925674dc21ae65766f5b4d8ebb8e7b5 # forge-ci/setup-soldr#785: patched soldr 0.9.68+patch.f4e073915414 (Forge v0.2.0, Dylint 6.6.0, stability fixes)
         with:
           job-status: ${{ job.status }}
           # One scope for every caller (push.yaml, ci.yml), so PRs replay
           # the verdicts master publishes (forge-ci/setup-soldr#604).
           verdict-scope: build-project
-          version: 0.9.65
+          version: 0.9.68+patch.f4e073915414
           build-cache: false
           # Corrosion builds Rust in its own target dir under the CMake tree,
           # so a cooked workspace target/ is loaded (12 s) and never used
@@ -3979,6 +4007,7 @@ jobs:
     if: ${{ always() && !cancelled() && github.event_name != 'merge_group' && github.event_name != 'pull_request' && needs.ci-mode.outputs.skip_rust-tier2-macos != 'true' && needs.check-event.outputs.macos == 'true' }}
     env:
       COMMON_PARENT: /opt/obs-ci-${{ github.run_id }}-${{ github.run_attempt }}
+      SOLDR_CACHE_LIFECYCLE: ${{ inputs.mq-heavy-labels != '' && 'job' || 'command' }}
     defaults:
       run:
         shell: bash
@@ -4007,12 +4036,12 @@ jobs:
           uv run --no-project ci/macos_test_workspace.py place --source "${GITHUB_WORKSPACE}" --destination "${COMMON_PARENT}/src"
 
       - name: Set Up soldr 🦀
-        uses: zackees/setup-soldr@301830f80e2e1868eb6e70f5dcdffdce861c9144 # forge-ci/setup-soldr#770: job-env soldr override (Dell patched soldr); preserves cook-base-v4
+        uses: zackees/setup-soldr@a14f71b8c925674dc21ae65766f5b4d8ebb8e7b5 # forge-ci/setup-soldr#785: patched soldr 0.9.68+patch.f4e073915414 (Forge v0.2.0, Dylint 6.6.0, stability fixes)
         with:
           job-status: ${{ job.status }}
           # Cross-release archives and Corrosion use separate target trees (#5224).
           verdict-scope: build-project
-          version: 0.9.65
+          version: 0.9.68+patch.f4e073915414
           build-cache: false
           prebuild-deps: none
           cargo-registry-cache: true
@@ -4182,7 +4211,7 @@ jobs:
       # Production hybrid libobs builds Rust ports through Corrosion; shims select
       # pinned soldr. Native C/C++ caches remain separate from the Rust bypass.
       - name: Set Up soldr 🦀
-        uses: zackees/setup-soldr@301830f80e2e1868eb6e70f5dcdffdce861c9144 # forge-ci/setup-soldr#770: job-env soldr override (Dell patched soldr); preserves cook-base-v4
+        uses: zackees/setup-soldr@a14f71b8c925674dc21ae65766f5b4d8ebb8e7b5 # forge-ci/setup-soldr#785: patched soldr 0.9.68+patch.f4e073915414 (Forge v0.2.0, Dylint 6.6.0, stability fixes)
         with:
           job-status: ${{ job.status }}
           # One scope for every caller (push.yaml, ci.yml), so PRs replay
@@ -4190,7 +4219,7 @@ jobs:
           verdict-scope: build-project
           # soldr 0.9.59 embeds zccache 1.15.18, which names MSVC staticlib
           # outputs <crate>-<hash>.lib (zackees/zccache#1937).
-          version: 0.9.65
+          version: 0.9.68+patch.f4e073915414
           build-cache: false
           # validate.sh/.ps1 build Rust with --target <triple> into
           # build/cargo-native-* and through Corrosion, so a cooked workspace
@@ -4357,7 +4386,7 @@ jobs:
       # Production hybrid libobs builds Rust ports through Corrosion; shims select
       # pinned soldr. Native C/C++ caches remain separate from the Rust bypass.
       - name: Set Up soldr 🦀
-        uses: zackees/setup-soldr@301830f80e2e1868eb6e70f5dcdffdce861c9144 # forge-ci/setup-soldr#770: job-env soldr override (Dell patched soldr); preserves cook-base-v4
+        uses: zackees/setup-soldr@a14f71b8c925674dc21ae65766f5b4d8ebb8e7b5 # forge-ci/setup-soldr#785: patched soldr 0.9.68+patch.f4e073915414 (Forge v0.2.0, Dylint 6.6.0, stability fixes)
         with:
           job-status: ${{ job.status }}
           # One scope for every caller (push.yaml, ci.yml), so PRs replay
@@ -4365,7 +4394,7 @@ jobs:
           verdict-scope: build-project
           # soldr 0.9.59 embeds zccache 1.15.18, which names MSVC staticlib
           # outputs <crate>-<hash>.lib (zackees/zccache#1937).
-          version: 0.9.65
+          version: 0.9.68+patch.f4e073915414
           build-cache: false
           # validate.sh/.ps1 build Rust with --target <triple> into
           # build/cargo-native-* and through Corrosion, so a cooked workspace

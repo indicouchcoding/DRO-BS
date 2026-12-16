@@ -284,9 +284,12 @@ pub mod video_scaler_plan;
 pub mod video_stop_requested;
 pub mod video_unmap_last_surface;
 pub mod view;
+pub mod win_crash_handler;
 pub mod win_crash_report;
 pub mod win_symbol_paths;
 pub mod win_system_info;
+pub mod window_helpers_list;
+pub mod window_helpers_metadata;
 pub mod window_match;
 pub mod windows_keys;
 

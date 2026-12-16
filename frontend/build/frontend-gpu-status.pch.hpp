@@ -6,6 +6,8 @@
 #pragma once
 
 /* utility/GpuStatus.cpp */
+#include "frontend/components/GpuFlameGraphWidget.hpp"
+#include "frontend/dialogs/OBSGpuStatusDialog.hpp"
 #include "frontend/utility/GpuStatus.hpp"
 #include "frontend/utility/platform.hpp"
 
@@ -13,12 +15,34 @@
 #include "frontend/utility/obs-gpu-status.h"
 #endif
 
+#include <Idian/CollapsibleGroup.hpp>
+#include <Idian/Row.hpp>
+#include <Idian/RowInfo.hpp>
+#include <Idian/RowList.hpp>
+
 #include <OBSApp.hpp>
 #include <obs.h>
 
+#include <QApplication>
+#include <QCheckBox>
+#include <QClipboard>
+#include <QFrame>
+#include <QHBoxLayout>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLabel>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPixmap>
+#include <QPlainTextEdit>
+#include <QProgressBar>
+#include <QPushButton>
+#include <QScrollArea>
+#include <QTimer>
+#include <QToolButton>
+#include <QVBoxLayout>
 
+#include <algorithm>
 #include <cstring>
 #include <mutex>

@@ -25,6 +25,9 @@ mod frames;
 // obs-hardware-profile (DROBS): the frontend's other Rust, same category.
 #[path = "../../../obs-hardware-profile/tests/hardware_profile/main.rs"]
 mod hardware_profile;
+// obs-gpu-offload (#6894): cross-adapter GPU offload ring & telemetry.
+#[path = "../../../obs-gpu-offload/tests/gpu_offload/main.rs"]
+mod gpu_offload;
 mod iokit;
 mod locale;
 mod log_lines;
