@@ -735,6 +735,9 @@ not get a line.
   images and downloads only what is on screen. Connecting asks Twitch once
   for emotes, followers and stream title permissions too. *All*, DROBS. PR
   [indicouchcoding/DRO-BS#42](https://github.com/indicouchcoding/DRO-BS/pull/42).
+- **Destination logos.** The Destinations dock and its add/edit dialog show
+  the Twitch, YouTube and Kick logos beside each destination. *All*, DROBS.
+  PR [indicouchcoding/DRO-BS#44](https://github.com/indicouchcoding/DRO-BS/pull/44).
 - **Smaller browser source.** The browser source ships Chromium's English
   locale pack only, not all 55 (about 48 MB less to download and install).
   Chromium uses English for its own strings in any language, which only

@@ -8,6 +8,21 @@ constexpr const char *kFileName = "drobs-multistream.json";
 constexpr int kRetryCount = 20;
 constexpr int kRetrySeconds = 10;
 
+/* The platform's logo (the "Scene Deck" design); none for the others. */
+QIcon PlatformIcon(int platform)
+{
+	switch (platform) {
+	case OBS_MULTISTREAM_TWITCH:
+		return QIcon(":/res/images/drobs-dest-twitch.png");
+	case OBS_MULTISTREAM_YOUTUBE:
+		return QIcon(":/res/images/drobs-dest-youtube.png");
+	case OBS_MULTISTREAM_KICK:
+		return QIcon(":/res/images/drobs-dest-kick.png");
+	default:
+		return QIcon();
+	}
+}
+
 /* Where each platform shows the stream key. */
 const char *KeyLink(int platform)
 {
@@ -150,6 +165,7 @@ MultistreamDock::MultistreamDock(OBSBasic *main_) : QDockWidget(main_), main(mai
 	list->setColumnCount(2);
 	list->setHeaderLabels({QTStr("DROBS.Multistream.Destination"), QTStr("DROBS.Multistream.Status")});
 	list->setRootIsDecorated(false);
+	list->setIconSize(QSize(16, 16));
 	list->setUniformRowHeights(true);
 	list->setSelectionMode(QAbstractItemView::SingleSelection);
 	list->header()->setStretchLastSection(true);
@@ -430,6 +446,7 @@ void MultistreamDock::UpdateRow(Destination &d)
 	QString platform = QString::fromUtf8(obs_multistream_platform_name(d.platform));
 	item->setText(0, d.name.isEmpty() ? platform : d.name);
 	item->setToolTip(0, platform + " · " + d.server);
+	item->setIcon(0, PlatformIcon(d.platform));
 	item->setCheckState(0, d.enabled ? Qt::Checked : Qt::Unchecked);
 
 	QString status;
@@ -629,7 +646,7 @@ bool MultistreamDock::ShowEditor(Destination &d, bool adding)
 	for (int i = 0; i < OBS_MULTISTREAM_PLATFORM_COUNT; i++) {
 		/* Custom last: the named platforms are what most people want. */
 		const int p = (i + 1) % OBS_MULTISTREAM_PLATFORM_COUNT;
-		platform->addItem(QString::fromUtf8(obs_multistream_platform_name(p)), p);
+		platform->addItem(PlatformIcon(p), QString::fromUtf8(obs_multistream_platform_name(p)), p);
 	}
 	platform->setCurrentIndex(platform->findData(d.platform));
 
