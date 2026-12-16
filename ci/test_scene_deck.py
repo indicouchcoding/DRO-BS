@@ -22,6 +22,28 @@ def text(path: str) -> str:
 
 
 class SceneDeck(unittest.TestCase):
+    def test_tiles_rename_duplicate_remove_and_reorder(self) -> None:
+        # The deck replaces the Scenes dock in the DRO-BS layout, so a tile's
+        # right-click menu has what that dock's had.
+        deck = text("frontend/components/SceneDeck.cpp.hpp")
+        self.assertIn("customContextMenuRequested", deck)
+        for action in ("Rename", "Duplicate", "Filters", "MoveLeft", "MoveRight", "MoveFirst", "MoveLast", "Remove"):
+            self.assertIn(f"DeckSceneAction::{action}", deck)
+
+    def test_actions_never_switch_the_live_scene(self) -> None:
+        # Acting on a tile other than the live one selects it in the hidden
+        # scene list with its signals blocked (no scene switch), then puts
+        # the selection back; duplicating does not switch to the copy.
+        main = text("frontend/widgets/OBSBasic.cpp.hpp")
+        body = main[main.index("void OBSBasic::WithDeckSceneSelected") :]
+        body = body[: body.index("\n}\n")]
+        self.assertIn("ui->scenes->blockSignals(true)", body)
+        self.assertIn("ui->sources->RefreshItems()", body)
+        dup = main[main.index("void OBSBasic::DeckDuplicateScene") :]
+        dup = dup[: dup.index("\n}\n")]
+        self.assertIn("obs_scene_duplicate", dup)
+        self.assertNotIn("SetCurrentScene", dup)
+
     def test_component_is_registered(self) -> None:
         self.assertTrue((ROOT / "frontend/components/SceneDeck.hpp").is_file())
         self.assertIn(
