@@ -119,7 +119,7 @@ void SceneDeck::Refresh()
 		tile.view = App()->thumbnails()->createView(button, source);
 		tile.pixmap = tile.view->getPixmap();
 		connect(tile.view, &ThumbnailView::updated, this,
-			[this, i](QPixmap pixmap) { SetTilePixmap(i, pixmap); });
+			[this, i](const QPixmap &pixmap) { SetTilePixmap(i, pixmap); });
 		connect(button, &QToolButton::clicked, this, [this, weak = tile.scene]() {
 			ShowScene(weak);
 			UpdateTiles();
