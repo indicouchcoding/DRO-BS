@@ -654,6 +654,12 @@ not get a line.
   (theme and text: *All*), DROBS. PR
   [indicouchcoding/DRO-BS#15](https://github.com/indicouchcoding/DRO-BS/pull/15),
   [#37](https://github.com/indicouchcoding/DRO-BS/pull/37).
+- **One-line mixer rows.** A horizontal audio mixer shows each source on
+  one line, as in the "Scene Deck" design: mute and monitor, the name, the
+  meter over a full-width volume slider, and the volume in dB. The
+  vertical mixer is unchanged; `DROBS/MixerRows=false` in the user config
+  brings back the two-line layout. *All*, DROBS. PR
+  [indicouchcoding/DRO-BS#40](https://github.com/indicouchcoding/DRO-BS/pull/40).
 - **Smaller browser source.** The browser source ships Chromium's English
   locale pack only, not all 55 (about 48 MB less to download and install).
   Chromium uses English for its own strings in any language, which only

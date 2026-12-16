@@ -226,6 +226,64 @@ void VolumeControl::obsSourceDestroy(void *data, calldata_t *)
 				  Qt::QueuedConnection);
 }
 
+namespace {
+
+/* DRO-BS: a horizontal mixer shows one line per source (buildDrobsRow);
+ * DROBS/MixerRows=false brings back upstream's two-line layout. */
+bool DrobsMixerRows()
+{
+	config_t *config = App()->GetUserConfig();
+	return !config_has_user_value(config, "DROBS", "MixerRows") || config_get_bool(config, "DROBS", "MixerRows");
+}
+
+} // namespace
+
+/* DRO-BS mixer row (the "Scene Deck" design): mute and monitor, the name,
+ * the meter over a full-width volume slider, the volume in dB. */
+void VolumeControl::buildDrobsRow(QBoxLayout *newLayout)
+{
+	setMaximumWidth(QWIDGETSIZE_MAX);
+	setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
+	newLayout->setDirection(QBoxLayout::LeftToRight);
+	newLayout->setContentsMargins(4, 4, 4, 4);
+	newLayout->setSpacing(10);
+
+	volumeMeter->setVertical(false);
+	volumeMeter->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Preferred);
+	slider->setOrientation(Qt::Horizontal);
+	slider->setLayoutDirection(Qt::LeftToRight);
+	slider->setDisplayTicks(false);
+
+	QVBoxLayout *textLayout = new QVBoxLayout;
+	textLayout->setContentsMargins(0, 0, 0, 0);
+	textLayout->setSpacing(0);
+	nameButton->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
+	nameButton->setMinimumWidth(90);
+	nameButton->setMaximumWidth(150);
+	textLayout->addWidget(nameButton);
+	textLayout->addWidget(categoryLabel);
+
+	QFrame *meterFrame = new QFrame;
+	meterFrame->setObjectName("volMeterFrame");
+	QVBoxLayout *meterLayout = new QVBoxLayout;
+	meterLayout->setContentsMargins(0, 0, 0, 0);
+	meterLayout->setSpacing(4);
+	meterFrame->setLayout(meterLayout);
+	meterLayout->addWidget(volumeMeter);
+	meterLayout->addWidget(slider);
+
+	volumeLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+	volumeLabel->setMinimumWidth(64);
+
+	newLayout->addWidget(muteButton);
+	newLayout->addWidget(monitorButton);
+	newLayout->addItem(textLayout);
+	newLayout->addWidget(meterFrame, 1);
+	newLayout->addWidget(volumeLabel);
+
+	volumeMeter->setFocusProxy(slider);
+}
+
 void VolumeControl::setLayoutVertical(bool verticalLayout)
 {
 	QBoxLayout *newLayout = new QBoxLayout(QBoxLayout::TopToBottom);
@@ -302,6 +360,8 @@ void VolumeControl::setLayoutVertical(bool verticalLayout)
 		newLayout->setStretch(4, 0);
 
 		volumeMeter->setFocusProxy(slider);
+	} else if (DrobsMixerRows()) {
+		buildDrobsRow(newLayout);
 	} else {
 		setMaximumWidth(QWIDGETSIZE_MAX);
 		setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
