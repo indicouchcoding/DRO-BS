@@ -52,6 +52,7 @@
 #include <util/source-profiler.h>
 
 #ifdef OBS_CHAT
+#include <docks/ActivityDock.hpp>
 #include <docks/ChatDock.hpp>
 #endif
 #ifdef OBS_MULTISTREAM

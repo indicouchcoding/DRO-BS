@@ -59,13 +59,20 @@ private:
 };
 
 class ChatDock : public QDockWidget {
+	Q_OBJECT
+
 public:
 	explicit ChatDock(OBSBasic *main);
 	~ChatDock() override;
 
 	/* Creates the dock and adds it to the Docks menu, hidden the first
 	 * time. */
-	static void Create(OBSBasic *main);
+	static ChatDock *Create(OBSBasic *main);
+
+signals:
+	/* A sub, gift, raid or cheer: who, and what they did, for the
+	 * Activity dock ("raided with 38 viewers"). */
+	void Activity(const QString &who, const QString &what);
 
 private:
 	/* A chat line in parts, so a chatter's name and 7TV badge can be
@@ -173,5 +180,7 @@ private:
 	static QString TextHtml(const obs_chat_event *event);
 	QString BadgesHtml(const obs_chat_event *event) const;
 	static QString AlertHeadline(const obs_chat_event *event);
+	/* An alert as the Activity dock words it, without the name. */
+	static QString ActivityText(const obs_chat_event *event);
 	static QString HighlightHtml(const QString &headline);
 };

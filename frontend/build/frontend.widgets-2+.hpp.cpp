@@ -6,6 +6,7 @@
 #include "frontend/widgets/OBSBasic_ContextToolbar.cpp.hpp"
 #include "frontend/widgets/OBSBasic_DeviceBusy.cpp.hpp"
 #include "frontend/widgets/OBSBasic_Docks.cpp.hpp"
+#include "frontend/widgets/OBSBasic_DrobsLayout.cpp.hpp"
 #include "frontend/widgets/OBSBasic_Dropfiles.cpp.hpp"
 #include "frontend/widgets/OBSBasic_Hotkeys.cpp.hpp"
 #include "frontend/widgets/OBSBasic_Icons.cpp.hpp"

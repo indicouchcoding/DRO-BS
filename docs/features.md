@@ -654,6 +654,15 @@ not get a line.
   (theme and text: *All*), DROBS. PR
   [indicouchcoding/DRO-BS#15](https://github.com/indicouchcoding/DRO-BS/pull/15),
   [#37](https://github.com/indicouchcoding/DRO-BS/pull/37).
+- **DRO-BS dock layout and Activity.** Reset Docks (and a new install's
+  first start) arranges the docks as the "Scene Deck" design:
+  Destinations, the controls, Layers (the Sources dock) and the transitions
+  down the left, the mixer under the canvas, Activity right of the canvas
+  and Chat at the far right; the scene deck shows the scenes, so their dock
+  waits in the Docks menu. The Activity dock lists the subs, gifted subs,
+  raids and cheers the Chat dock reads, newest first, as the name and what
+  they did with the time. *All*, DROBS. PR
+  [indicouchcoding/DRO-BS#39](https://github.com/indicouchcoding/DRO-BS/pull/39).
 - **Smaller browser source.** The browser source ships Chromium's English
   locale pack only, not all 55 (about 48 MB less to download and install).
   Chromium uses English for its own strings in any language, which only
@@ -685,7 +694,7 @@ not get a line.
   is hidden); clicking it explains the fix and offers Low-Spec Mode or
   Optimize for This PC. *All*, DROBS. PR
   [indicouchcoding/DRO-BS#14](https://github.com/indicouchcoding/DRO-BS/pull/14).
-- **Multi-streaming.** The Multistream dock (Docks > Multistream) sends the
+- **Multi-streaming.** The Destinations dock (Docks > Destinations) sends the
   stream to more platforms at once: Twitch, YouTube, Kick, Facebook or any
   RTMP/RTMPS server. Each destination reuses the main stream's encoder, so
   it costs upload bandwidth only, no CPU or GPU; it starts and stops with
