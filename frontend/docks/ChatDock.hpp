@@ -31,6 +31,7 @@ class QPushButton;
 class QSslSocket;
 class QTimer;
 class QToolButton;
+class StreamInfoBar;
 struct obs_chat_event;
 struct obs_chat_catalog;
 
@@ -136,6 +137,10 @@ private:
 	QToolButton *emoteButton = nullptr;
 	EmotePicker *picker = nullptr;
 	bool canReadEmotes = false;
+	/* Stream info at the top; editable on the user's own channel with
+	 * channel:manage:broadcast. */
+	StreamInfoBar *streamInfo = nullptr;
+	bool canEditStream = false;
 	QString twitchEmotesFor;
 	bool refreshing = false;
 	std::vector<std::function<void(bool)>> refreshWaiters;
@@ -157,6 +162,9 @@ private:
 	/* Asks Twitch who the token belongs to and whether it may send. */
 	void ValidateTwitch(bool retried = false);
 	void UpdateSendUi();
+	void UpdateStreamInfo();
+	void Helix(const QByteArray &verb, const QString &url, const QByteArray &body,
+		   const std::function<void(int, const QByteArray &)> &done, bool retried = false);
 	void SendTyped();
 	void SendChat(const QString &text, bool retried = false);
 	void SendFinished(int outcome, const QString &why, int httpStatus, const QString &text, bool canRetry);

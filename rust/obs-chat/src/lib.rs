@@ -8,6 +8,7 @@
 pub mod emotes;
 pub mod ffi;
 pub mod seventv;
+pub mod stream_info;
 pub mod twitch_auth;
 
 /// One IRCv3 line.

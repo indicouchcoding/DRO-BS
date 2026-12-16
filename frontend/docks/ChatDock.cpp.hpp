@@ -258,6 +258,11 @@ ChatDock::ChatDock(OBSBasic *main) : QDockWidget(main)
 	status->setWordWrap(true);
 	layout->addWidget(status);
 
+	streamInfo =
+		new StreamInfoBar(content, [this](const QByteArray &verb, const QString &url, const QByteArray &body,
+						  const StreamInfoBar::Done &done) { Helix(verb, url, body, done); });
+	layout->addWidget(streamInfo);
+
 	view = new ChatView(content);
 	layout->addWidget(view, 1);
 
@@ -299,8 +304,10 @@ ChatDock::ChatDock(OBSBasic *main) : QDockWidget(main)
 
 	/* Animated emotes cost a repaint each frame: only while the dock is
 	 * on screen, and never in low-spec mode. */
-	connect(this, &QDockWidget::visibilityChanged, this,
-		[this, main](bool visible) { view->SetAnimating(visible && !main->LowSpecMode()); });
+	connect(this, &QDockWidget::visibilityChanged, this, [this, main](bool visible) {
+		view->SetAnimating(visible && !main->LowSpecMode());
+		streamInfo->SetActive(visible);
+	});
 
 	seventvRetry = new QTimer(this);
 	seventvRetry->setSingleShot(true);
@@ -645,6 +652,7 @@ void ChatDock::SignOutTwitch()
 	twitchUserId.clear();
 	canSend = false;
 	canReadEmotes = false;
+	canEditStream = false;
 	twitchEmotesFor.clear();
 	obs_chat_catalog_load_twitch_emotes(catalog, "", false, nullptr);
 	config_t *user = App()->GetUserConfig();
@@ -690,6 +698,7 @@ void ChatDock::ValidateTwitch(bool retried)
 			twitchUserId = Take(id);
 			twitchLogin = Take(login);
 			canSend = obs_chat_auth_has_scope(body.constData(), "user:write:chat");
+			canEditStream = obs_chat_auth_has_scope(body.constData(), "channel:manage:broadcast");
 			canReadEmotes = obs_chat_auth_has_scope(body.constData(), "user:read:emotes");
 			config_t *user = App()->GetUserConfig();
 			config_set_string(user, "DROBS", "TwitchLogin", twitchLogin.toUtf8().constData());
@@ -705,8 +714,17 @@ void ChatDock::ValidateTwitch(bool retried)
 	});
 }
 
+/* The stream info needs a token; it edits only the user's own channel. */
+void ChatDock::UpdateStreamInfo()
+{
+	const bool signedIn = !accessToken.isEmpty();
+	streamInfo->SetChannel(signedIn && wanted ? roomId : QString(),
+			       signedIn && canEditStream && !roomId.isEmpty() && roomId == twitchUserId);
+}
+
 void ChatDock::UpdateSendUi()
 {
+	UpdateStreamInfo();
 	/* Builds without a Twitch app can only read chat. */
 	input->setVisible(TwitchSignInAvailable());
 	QString hint;
@@ -793,6 +811,38 @@ void ChatDock::RetrySendAfterRefresh(const QString &text)
 		} else {
 			AppendNote(QTStr("DROBS.Chat.Twitch.Expired"));
 		}
+	});
+}
+
+/* A Helix request as the signed-in user; a 401 refreshes the token once. */
+void ChatDock::Helix(const QByteArray &verb, const QString &url, const QByteArray &body,
+		     const std::function<void(int, const QByteArray &)> &done, bool retried)
+{
+	if (accessToken.isEmpty()) {
+		done(401, QByteArray());
+		return;
+	}
+	QNetworkRequest request{QUrl(url)};
+	request.setRawHeader("Client-Id", kTwitchClientId);
+	request.setRawHeader("Authorization", "Bearer " + accessToken.toUtf8());
+	if (!body.isEmpty()) {
+		request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+	}
+	QNetworkReply *reply = api->sendCustomRequest(request, verb, body);
+	connect(reply, &QNetworkReply::finished, this, [this, reply, verb, url, body, done, retried]() {
+		reply->deleteLater();
+		const int httpStatus = HttpStatus(reply);
+		if (httpStatus == 401 && !retried) {
+			RefreshTwitchToken([this, verb, url, body, done](bool ok) {
+				if (ok) {
+					Helix(verb, url, body, done, true);
+				} else {
+					done(401, QByteArray());
+				}
+			});
+			return;
+		}
+		done(httpStatus, reply->readAll());
 	});
 }
 

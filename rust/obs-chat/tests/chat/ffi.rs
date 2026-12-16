@@ -275,3 +275,48 @@ fn picker_round_trip() {
         obs_chat_catalog_free(cat);
     }
 }
+
+#[test]
+fn stream_info_round_trip() {
+    use obs_chat::ffi::{
+        obs_chat_channel_info, obs_chat_channel_update_body, obs_chat_stream_live,
+    };
+    let channel =
+        CString::new(r#"{"data":[{"title":"hi","game_name":"Art","game_id":"509660"}]}"#).unwrap();
+    let stream =
+        CString::new(r#"{"data":[{"viewer_count":5,"started_at":"1970-01-01T00:01:00Z"}]}"#)
+            .unwrap();
+    let title = CString::new("hello").unwrap();
+    let game = CString::new("509660").unwrap();
+    // SAFETY: live C strings and writable outputs; strings freed once.
+    unsafe {
+        let (mut t, mut c, mut id) = (
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        );
+        assert!(obs_chat_channel_info(
+            channel.as_ptr(),
+            &mut t,
+            &mut c,
+            &mut id
+        ));
+        assert_eq!(
+            (s(t), s(c), s(id)),
+            ("hi".into(), "Art".into(), "509660".into())
+        );
+        for p in [t, c, id] {
+            obs_chat_string_free(p);
+        }
+        let (mut viewers, mut started) = (0u64, 0i64);
+        assert!(obs_chat_stream_live(
+            stream.as_ptr(),
+            &mut viewers,
+            &mut started
+        ));
+        assert_eq!((viewers, started), (5, 60));
+        let body = obs_chat_channel_update_body(title.as_ptr(), game.as_ptr());
+        assert_eq!(s(body), r#"{"game_id":"509660","title":"hello"}"#);
+        obs_chat_string_free(body);
+    }
+}

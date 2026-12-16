@@ -961,3 +961,93 @@ pub unsafe extern "C" fn obs_chat_send_result(
     }
     code
 }
+
+/// Writes a `GET /channels` answer's title, category name and category id
+/// (each freed with `obs_chat_string_free`); false without a channel.
+///
+/// # Safety
+/// `json` is null or a NUL-terminated string; each output is null or
+/// writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_chat_channel_info(
+    json: *const c_char,
+    title: *mut *mut c_char,
+    category: *mut *mut c_char,
+    category_id: *mut *mut c_char,
+) -> bool {
+    // SAFETY: the caller's contract.
+    let Some(info) = crate::stream_info::parse_channel(unsafe { text(json) }.unwrap_or("")) else {
+        return false;
+    };
+    for (out, value) in [
+        (title, info.title),
+        (category, info.category),
+        (category_id, info.category_id),
+    ] {
+        // SAFETY: the caller's contract.
+        if let Some(out) = unsafe { out.as_mut() } {
+            *out = owned(value);
+        }
+    }
+    true
+}
+
+/// Writes a `GET /streams` answer's viewers and start (seconds since
+/// 1970); false when the channel is offline.
+///
+/// # Safety
+/// `json` is null or a NUL-terminated string; each output is null or
+/// writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_chat_stream_live(
+    json: *const c_char,
+    viewers: *mut u64,
+    started_unix: *mut i64,
+) -> bool {
+    // SAFETY: the caller's contract.
+    let Some(live) = crate::stream_info::parse_stream(unsafe { text(json) }.unwrap_or("")) else {
+        return false;
+    };
+    // SAFETY: the caller's contract.
+    unsafe {
+        if let Some(out) = viewers.as_mut() {
+            *out = live.viewers;
+        }
+        if let Some(out) = started_unix.as_mut() {
+            *out = live.started_unix;
+        }
+    }
+    true
+}
+
+/// A `GET /search/categories` answer as `id\tname\n` lines. Free with
+/// `obs_chat_string_free`.
+///
+/// # Safety
+/// `json` is null or a NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_chat_categories(json: *const c_char) -> *mut c_char {
+    // SAFETY: the caller's contract.
+    let found = crate::stream_info::parse_categories(unsafe { text(json) }.unwrap_or(""));
+    let mut out = String::new();
+    for (id, name) in found {
+        out.push_str(&format!("{id}\t{}\n", name.replace(['\t', '\n'], " ")));
+    }
+    owned(out)
+}
+
+/// The `PATCH /channels` body for `title` and `category_id` (empty keeps
+/// the category); NULL for an empty or too long title. Free with
+/// `obs_chat_string_free`.
+///
+/// # Safety
+/// Both are null or NUL-terminated strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_chat_channel_update_body(
+    title: *const c_char,
+    category_id: *const c_char,
+) -> *mut c_char {
+    // SAFETY: the caller's contract.
+    let (title, id) = unsafe { (text(title).unwrap_or(""), text(category_id).unwrap_or("")) };
+    crate::stream_info::channel_update_body(title, id).map_or(std::ptr::null_mut(), owned)
+}
