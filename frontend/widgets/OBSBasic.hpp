@@ -829,6 +829,18 @@ private slots:
 	void on_actionOpenPluginManager_triggered();
 
 	/* -------------------------------------
+	 * MARK: - OBSBasic_Branding (DROBS)
+	 * -------------------------------------
+	 */
+private:
+	QPointer<QLabel> healthLabel;
+
+	/* The emblem and wordmark left of File, the health readout right of
+	 * Help. */
+	void InitDrobsBranding();
+	void UpdateDrobsHealth();
+
+	/* -------------------------------------
 	 * MARK: - OBSBasic_LowSpec (DROBS)
 	 * -------------------------------------
 	 */

@@ -1019,6 +1019,7 @@ void OBSBasic::OBSInit()
 	}
 
 	InitLowSpecMode();
+	InitDrobsBranding();
 
 #ifdef OBS_MULTISTREAM
 	/* Before the dock layout is restored, so it reopens where it was. */
