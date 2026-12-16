@@ -22,6 +22,9 @@ pub enum Provider {
     SevenTv,
     Bttv,
     Ffz,
+    /// Twitch's own emotes, listed only in the emote picker: Twitch marks
+    /// them in each message itself.
+    Twitch,
 }
 
 /// Whether an emote belongs to every channel or to the one being read.
@@ -230,6 +233,41 @@ pub fn parse_twitch_badges(json: &str) -> Vec<(String, BadgeArt)> {
         .collect()
 }
 
+/// Twitch emotes from Helix (`/chat/emotes/user`, `/chat/emotes/global`),
+/// each with its still 1x image, and the next page's cursor if any.
+pub fn parse_twitch_emotes(json: &str) -> (Vec<ThirdPartyEmote>, Option<String>) {
+    let Ok(root) = serde_json::from_str::<Value>(json) else {
+        return (Vec::new(), None);
+    };
+    let emotes = root
+        .get("data")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| {
+            let id = str_of(e, "id")?;
+            let name = str_of(e, "name").filter(|n| usable_name(n))?;
+            let animated = e
+                .get("format")
+                .and_then(Value::as_array)
+                .is_some_and(|f| f.iter().any(|v| v.as_str() == Some("animated")));
+            Some(ThirdPartyEmote {
+                provider: Provider::Twitch,
+                id: id.to_owned(),
+                name: name.to_owned(),
+                url: format!("https://static-cdn.jtvnw.net/emoticons/v2/{id}/static/dark/1.0"),
+                animated,
+                zero_width: false,
+            })
+        })
+        .collect();
+    let cursor = root
+        .get("pagination")
+        .and_then(|p| str_of(p, "cursor"))
+        .map(str::to_owned);
+    (emotes, cursor)
+}
+
 /// Emotes and badges for the channel being read.
 #[derive(Clone, Debug, Default)]
 pub struct Catalog {
@@ -237,6 +275,8 @@ pub struct Catalog {
     emotes: HashMap<String, (u8, ThirdPartyEmote)>,
     global_badges: HashMap<String, BadgeArt>,
     channel_badges: HashMap<String, BadgeArt>,
+    /// The signed-in user's Twitch emotes, for the picker only.
+    twitch_emotes: Vec<ThirdPartyEmote>,
     /// 7TV paints and badges, and who wears them.
     pub cosmetics: crate::seventv::Cosmetics,
 }
@@ -246,6 +286,8 @@ fn rank(provider: Provider, scope: Scope) -> u8 {
         Provider::SevenTv => 0,
         Provider::Bttv => 1,
         Provider::Ffz => 2,
+        /* Never in `emotes`; listed apart in the picker. */
+        Provider::Twitch => 0,
     };
     match scope {
         Scope::Channel => p,
@@ -279,6 +321,42 @@ impl Catalog {
 
     pub fn emote(&self, name: &str) -> Option<&ThirdPartyEmote> {
         self.emotes.get(name).map(|(_, e)| e)
+    }
+
+    /// Replaces (or, for a later page, extends) the Twitch emotes the
+    /// picker lists. They never change how messages are drawn.
+    pub fn set_twitch_emotes(&mut self, emotes: Vec<ThirdPartyEmote>, append: bool) {
+        if !append {
+            self.twitch_emotes.clear();
+        }
+        self.twitch_emotes.extend(emotes);
+    }
+
+    /// The emote picker's list: Twitch emotes, then the channel's, then
+    /// global ones, each by name; `filter` keeps names that contain it
+    /// (any case). At most `limit`, so an old PC never draws thousands.
+    pub fn picker(&self, filter: &str, limit: usize) -> Vec<&ThirdPartyEmote> {
+        let filter = filter.trim().to_lowercase();
+        let keep = |name: &str| filter.is_empty() || name.to_lowercase().contains(&filter);
+        let mut seen = std::collections::HashSet::new();
+        let mut twitch: Vec<&ThirdPartyEmote> = self
+            .twitch_emotes
+            .iter()
+            .filter(|e| keep(&e.name) && seen.insert(e.name.as_str()))
+            .collect();
+        twitch.sort_by_cached_key(|e| e.name.to_lowercase());
+        let mut others: Vec<(u8, &ThirdPartyEmote)> = self
+            .emotes
+            .values()
+            .filter(|(_, e)| keep(&e.name) && !seen.contains(e.name.as_str()))
+            .map(|(r, e)| (*r, e))
+            .collect();
+        others.sort_by_cached_key(|(r, e)| (*r, e.name.to_lowercase()));
+        twitch
+            .into_iter()
+            .chain(others.into_iter().map(|(_, e)| e))
+            .take(limit)
+            .collect()
     }
 
     pub fn emote_count(&self) -> usize {

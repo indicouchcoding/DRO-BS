@@ -4,3 +4,4 @@
 
 #include "frontend/docks/ActivityDock.cpp.hpp"
 #include "frontend/docks/ChatDock.cpp.hpp"
+#include "frontend/docks/EmotePicker.cpp.hpp"

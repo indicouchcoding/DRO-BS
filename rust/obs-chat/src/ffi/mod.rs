@@ -53,6 +53,7 @@ pub const OBS_CHAT_SEGMENT_ZERO_WIDTH: u32 = 2;
 pub const OBS_CHAT_PROVIDER_7TV: c_int = 0;
 pub const OBS_CHAT_PROVIDER_BTTV: c_int = 1;
 pub const OBS_CHAT_PROVIDER_FFZ: c_int = 2;
+pub const OBS_CHAT_PROVIDER_TWITCH: c_int = 3;
 
 pub const OBS_CHAT_SCOPE_GLOBAL: c_int = 0;
 pub const OBS_CHAT_SCOPE_CHANNEL: c_int = 1;
@@ -429,9 +430,80 @@ pub unsafe extern "C" fn obs_chat_catalog_load(
         Provider::SevenTv => emotes::parse_seventv(json),
         Provider::Bttv => emotes::parse_bttv(json),
         Provider::Ffz => emotes::parse_ffz(json),
+        /* provider() never maps to it: Twitch emotes load apart. */
+        Provider::Twitch => Vec::new(),
     };
     cat.clear_emotes(p, sc);
     cat.add_emotes(sc, found)
+}
+
+/// Lists Helix's Twitch emotes in `json` in the picker, replacing the old
+/// list or, with `append`, adding a later page. `*cursor` gets the next
+/// page's cursor (free with `obs_chat_string_free`) or NULL. Returns how
+/// many emotes it read.
+///
+/// # Safety
+/// `catalog` is null or from `obs_chat_catalog_new`; `json` is null or a
+/// NUL-terminated string; `cursor` is null or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_chat_catalog_load_twitch_emotes(
+    catalog: *mut Catalog,
+    json: *const c_char,
+    append: bool,
+    cursor: *mut *mut c_char,
+) -> usize {
+    // SAFETY: the caller's contract.
+    let (found, next) = emotes::parse_twitch_emotes(unsafe { text(json) }.unwrap_or(""));
+    // SAFETY: the caller's contract.
+    if let Some(out) = unsafe { cursor.as_mut() } {
+        *out = next.map_or(std::ptr::null_mut(), owned);
+    }
+    let count = found.len();
+    // SAFETY: the caller's contract.
+    if let Some(cat) = unsafe { catalog.as_mut() } {
+        cat.set_twitch_emotes(found, append);
+    }
+    count
+}
+
+fn provider_code(p: Provider) -> c_int {
+    match p {
+        Provider::SevenTv => OBS_CHAT_PROVIDER_7TV,
+        Provider::Bttv => OBS_CHAT_PROVIDER_BTTV,
+        Provider::Ffz => OBS_CHAT_PROVIDER_FFZ,
+        Provider::Twitch => OBS_CHAT_PROVIDER_TWITCH,
+    }
+}
+
+/// The emote picker's list (see `Catalog::picker`), one emote per line:
+/// `provider\tname\turl\n`. Free with `obs_chat_string_free`; NULL for a
+/// NULL catalog.
+///
+/// # Safety
+/// `catalog` is null or from `obs_chat_catalog_new`; `filter` is null or a
+/// NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_chat_catalog_picker(
+    catalog: *const Catalog,
+    filter: *const c_char,
+    limit: usize,
+) -> *mut c_char {
+    // SAFETY: the caller's contract.
+    let Some(cat) = (unsafe { catalog.as_ref() }) else {
+        return std::ptr::null_mut();
+    };
+    // SAFETY: the caller's contract.
+    let filter = unsafe { text(filter) }.unwrap_or("");
+    let mut out = String::new();
+    for e in cat.picker(filter, limit) {
+        out.push_str(&format!(
+            "{}\t{}\t{}\n",
+            provider_code(e.provider),
+            e.name,
+            e.url
+        ));
+    }
+    owned(out)
 }
 
 /// Replaces the global or channel Twitch badge art with Helix's chat badges

@@ -57,6 +57,7 @@ extern "C" {
 #define OBS_CHAT_PROVIDER_7TV 0
 #define OBS_CHAT_PROVIDER_BTTV 1
 #define OBS_CHAT_PROVIDER_FFZ 2
+#define OBS_CHAT_PROVIDER_TWITCH 3 /* emote picker only */
 
 #define OBS_CHAT_SCOPE_GLOBAL 0
 #define OBS_CHAT_SCOPE_CHANNEL 1
@@ -101,6 +102,14 @@ size_t obs_chat_catalog_load_badges(struct obs_chat_catalog *catalog, int scope,
 /* A set/version badge's image URL (title in *title if not NULL); NULL when
  * unknown. Free both with obs_chat_string_free. */
 char *obs_chat_catalog_badge(const struct obs_chat_catalog *catalog, const char *key, char **title);
+/* Lists a Helix /chat/emotes/user or /chat/emotes/global response in the
+ * emote picker (replacing, or with `append` adding a page); *cursor gets
+ * the next page's cursor or NULL. Returns how many emotes it read. */
+size_t obs_chat_catalog_load_twitch_emotes(struct obs_chat_catalog *catalog, const char *json, bool append,
+					   char **cursor);
+/* The emote picker's list, at most `limit`, names containing `filter`:
+ * "provider\tname\turl\n" per emote. Free with obs_chat_string_free. */
+char *obs_chat_catalog_picker(const struct obs_chat_catalog *catalog, const char *filter, size_t limit);
 
 /* Twitch sign-in (device code grant, public client). */
 #define OBS_CHAT_TOKEN_GRANTED 0

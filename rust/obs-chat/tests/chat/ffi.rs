@@ -242,3 +242,36 @@ fn sending_through_the_c_abi() {
         assert!(reason.is_null());
     }
 }
+
+#[test]
+fn picker_round_trip() {
+    use obs_chat::ffi::{
+        OBS_CHAT_PROVIDER_TWITCH, obs_chat_catalog_free, obs_chat_catalog_load_twitch_emotes,
+        obs_chat_catalog_new, obs_chat_catalog_picker,
+    };
+    let json = CString::new(
+        r#"{"data":[{"id":"25","name":"Kappa","format":["static"]}],"pagination":{"cursor":"c2"}}"#,
+    )
+    .unwrap();
+    let filter = CString::new("kap").unwrap();
+    // SAFETY: live C strings; the catalog and strings are freed once.
+    unsafe {
+        let cat = obs_chat_catalog_new();
+        let mut cursor: *mut c_char = std::ptr::null_mut();
+        assert_eq!(
+            obs_chat_catalog_load_twitch_emotes(cat, json.as_ptr(), false, &mut cursor),
+            1
+        );
+        assert_eq!(s(cursor), "c2");
+        obs_chat_string_free(cursor);
+        let list = obs_chat_catalog_picker(cat, filter.as_ptr(), 50);
+        assert_eq!(
+            s(list),
+            format!(
+                "{OBS_CHAT_PROVIDER_TWITCH}\tKappa\thttps://static-cdn.jtvnw.net/emoticons/v2/25/static/dark/1.0\n"
+            )
+        );
+        obs_chat_string_free(list);
+        obs_chat_catalog_free(cat);
+    }
+}

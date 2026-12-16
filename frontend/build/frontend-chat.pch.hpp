@@ -15,6 +15,7 @@
 
 /* docks/ChatDock.cpp */
 #include "frontend/docks/ChatDock.hpp"
+#include "frontend/docks/EmotePicker.hpp"
 #include "frontend/utility/obs-chat.h"
 
 #include <OBSApp.hpp>
@@ -34,6 +35,7 @@
 #include <QLabel>
 #include <QLinearGradient>
 #include <QLineEdit>
+#include <QMenu>
 #include <QMovie>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
@@ -47,7 +49,9 @@
 #include <QSslSocket>
 #include <QTextDocument>
 #include <QTimer>
+#include <QToolButton>
 #include <QUrl>
+#include <QUrlQuery>
 #include <QVBoxLayout>
 #include <QtMath>
 
@@ -55,3 +59,24 @@
 #include <cmath>
 #include <utility>
 #include <vector>
+
+/* docks/EmotePicker.cpp */
+#include "frontend/docks/EmotePicker.hpp"
+
+#include <OBSApp.hpp>
+
+#include <QBuffer>
+#include <QIcon>
+#include <QImage>
+#include <QImageReader>
+#include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
+#include <QPixmap>
+#include <QScrollBar>
+#include <QTimer>
+#include <QUrl>
+#include <QVBoxLayout>
