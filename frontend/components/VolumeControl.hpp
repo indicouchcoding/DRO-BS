@@ -109,6 +109,8 @@ private:
 	static void obsSourceDestroy(void *data, calldata_t *params);
 
 	void setLayoutVertical(bool vertical);
+	/* DRO-BS: the one-line row a horizontal mixer uses. */
+	void buildDrobsRow(QBoxLayout *newLayout);
 	void showVolumeControlMenu(QPoint pos = QPoint(0, 0));
 	void updateDecayRate();
 	void updatePeakMeterType();
