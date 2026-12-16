@@ -253,9 +253,9 @@ ChatDock::ChatDock(OBSBasic *main) : QDockWidget(main)
 	status->setWordWrap(true);
 	layout->addWidget(status);
 
-	streamInfo = new StreamInfoBar(content,
-				       [this](const QByteArray &verb, const QString &url, const QByteArray &body,
-					      StreamInfoBar::Done done) { Helix(verb, url, body, std::move(done)); });
+	streamInfo =
+		new StreamInfoBar(content, [this](const QByteArray &verb, const QString &url, const QByteArray &body,
+						  const StreamInfoBar::Done &done) { Helix(verb, url, body, done); });
 	layout->addWidget(streamInfo);
 
 	view = new ChatView(content);
