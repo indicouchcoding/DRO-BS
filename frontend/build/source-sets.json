@@ -28,7 +28,8 @@
   "CHAT": [
     "build/frontend.chat+.hpp.cpp",
     "docks/ActivityDock.hpp",
-    "docks/ChatDock.hpp"
+    "docks/ChatDock.hpp",
+    "docks/EmotePicker.hpp"
   ],
   "DOCK_LAYOUT_RUST_HEADER": [
     "utility/obs-dock-layout.h"

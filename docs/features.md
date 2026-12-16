@@ -677,6 +677,14 @@ not get a line.
   vertical mixer is unchanged; `DROBS/MixerRows=false` in the user config
   brings back the two-line layout. *All*, DROBS. PR
   [indicouchcoding/DRO-BS#40](https://github.com/indicouchcoding/DRO-BS/pull/40).
+- **Chat send row and emote picker.** The Chat dock's Twitch row is gone:
+  a Twitch button beside the send box connects, and when connected offers
+  Reconnect and Disconnect. An emote button opens a searchable grid of the
+  user's Twitch emotes and the channel's and global 7TV, BetterTTV and
+  FrankerFaceZ emotes; clicking one types its name. The grid shows still
+  images and downloads only what is on screen. Connecting asks Twitch once
+  for emotes, followers and stream title permissions too. *All*, DROBS. PR
+  [indicouchcoding/DRO-BS#42](https://github.com/indicouchcoding/DRO-BS/pull/42).
 - **Smaller browser source.** The browser source ships Chromium's English
   locale pack only, not all 55 (about 48 MB less to download and install).
   Chromium uses English for its own strings in any language, which only

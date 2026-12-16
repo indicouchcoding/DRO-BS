@@ -295,7 +295,10 @@ fn twitch_emotes_parse_with_a_static_1x_url_and_a_cursor() {
     assert_eq!(emotes[1].provider, Provider::Twitch);
     assert!(emotes[1].animated);
     /* The picker shows the still frame: lighter on an old PC. */
-    assert_eq!(emotes[1].url, "https://static-cdn.jtvnw.net/emoticons/v2/emotesv2_abc/static/dark/1.0");
+    assert_eq!(
+        emotes[1].url,
+        "https://static-cdn.jtvnw.net/emoticons/v2/emotesv2_abc/static/dark/1.0"
+    );
     assert_eq!(parse_twitch_emotes(r#"{"data": []}"#).1, None);
     assert!(parse_twitch_emotes("not json").0.is_empty());
 }
@@ -320,12 +323,29 @@ fn picker_lists_twitch_then_channel_then_global_and_filters() {
     catalog.set_twitch_emotes(twitch[..1].to_vec(), false);
     catalog.set_twitch_emotes(twitch[1..].to_vec(), true);
 
-    let names: Vec<_> = catalog.picker("", 100).iter().map(|e| e.name.clone()).collect();
+    let names: Vec<_> = catalog
+        .picker("", 100)
+        .iter()
+        .map(|e| e.name.clone())
+        .collect();
     assert_eq!(
         names,
-        ["indiHype", "Kappa", "blobDance", "KEKW", "Clap", "RainTime", "FeelsBirthdayMan", "OhMyGoodness"]
+        [
+            "indiHype",
+            "Kappa",
+            "blobDance",
+            "KEKW",
+            "Clap",
+            "RainTime",
+            "FeelsBirthdayMan",
+            "OhMyGoodness"
+        ]
     );
-    let found: Vec<_> = catalog.picker("ke", 100).iter().map(|e| e.name.clone()).collect();
+    let found: Vec<_> = catalog
+        .picker("ke", 100)
+        .iter()
+        .map(|e| e.name.clone())
+        .collect();
     assert_eq!(found, ["KEKW"]);
     assert_eq!(catalog.picker("", 3).len(), 3);
 

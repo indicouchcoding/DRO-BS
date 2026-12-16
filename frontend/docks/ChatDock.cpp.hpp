@@ -19,6 +19,8 @@ constexpr qsizetype kMaxMovies = 48;
 constexpr qint64 kMaxDownloadBytes = qint64{4} * 1024 * 1024;
 /* No IRC line is this long; anything longer is not IRC. */
 constexpr qsizetype kMaxBufferBytes = qsizetype{64} * 1024;
+/* Pages of the user's Twitch emotes to read (Helix sends about 100 each). */
+constexpr int kMaxTwitchEmotePages = 9;
 
 QString EmoteUrl(const QString &id)
 {
@@ -51,9 +53,12 @@ constexpr const char *kTwitchClientId = DROBS_TWITCH_CLIENT_ID;
 #else
 constexpr const char *kTwitchClientId = "";
 #endif
-/* What the chat dock asks Twitch for: reading chat, which it does anyway.
- * Badge art itself needs no scope, only a user token. */
-constexpr const char *kTwitchScopes = "chat:read user:write:chat";
+/* What the chat dock asks Twitch for: reading and sending chat, the
+ * user's emotes for the picker, and, for the Activity dock and the stream
+ * info, new followers and editing the title and category. Asked for at once,
+ * so a user connects only once. Badge art needs no scope, only a token. */
+constexpr const char *kTwitchScopes =
+	"chat:read user:write:chat user:read:emotes moderator:read:followers channel:manage:broadcast";
 
 bool TwitchSignInAvailable()
 {
@@ -248,24 +253,39 @@ ChatDock::ChatDock(OBSBasic *main) : QDockWidget(main)
 	status->setWordWrap(true);
 	layout->addWidget(status);
 
-	auto *twitchRow = new QHBoxLayout();
+	view = new ChatView(content);
+	layout->addWidget(view, 1);
+
+	/* Only the sign-in code and errors: hidden otherwise. */
 	twitchStatus = new QLabel(content);
 	twitchStatus->setWordWrap(true);
 	twitchStatus->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::LinksAccessibleByMouse);
 	twitchStatus->setOpenExternalLinks(true);
-	twitchButton = new QPushButton(content);
-	twitchRow->addWidget(twitchStatus, 1);
-	twitchRow->addWidget(twitchButton);
-	layout->addLayout(twitchRow);
+	twitchStatus->hide();
+	layout->addWidget(twitchStatus);
 
-	view = new ChatView(content);
-	layout->addWidget(view, 1);
-
+	auto *sendRow = new QHBoxLayout();
+	sendRow->setSpacing(4);
+	accountButton = new QToolButton(content);
+	accountButton->setObjectName("drobsChatAccount");
+	accountButton->setIcon(QIcon(":/res/images/drobs-dest-twitch.png"));
+	accountButton->setIconSize(QSize(18, 18));
+	accountButton->setAutoRaise(true);
 	input = new QLineEdit(content);
 	input->setMaxLength(500);
 	input->setClearButtonEnabled(true);
-	layout->addWidget(input);
+	emoteButton = new QToolButton(content);
+	emoteButton->setObjectName("drobsChatEmotes");
+	emoteButton->setIcon(QIcon(":/res/images/drobs-emote.svg"));
+	emoteButton->setIconSize(QSize(18, 18));
+	emoteButton->setAutoRaise(true);
+	emoteButton->setToolTip(QTStr("DROBS.Chat.Emotes"));
+	sendRow->addWidget(accountButton);
+	sendRow->addWidget(input, 1);
+	sendRow->addWidget(emoteButton);
+	layout->addLayout(sendRow);
 	connect(input, &QLineEdit::returnPressed, this, &ChatDock::SendTyped);
+	connect(emoteButton, &QToolButton::clicked, this, &ChatDock::OpenEmotePicker);
 
 	setWidget(content);
 
@@ -287,17 +307,7 @@ ChatDock::ChatDock(OBSBasic *main) : QDockWidget(main)
 	pollTimer = new QTimer(this);
 	pollTimer->setSingleShot(true);
 	connect(pollTimer, &QTimer::timeout, this, &ChatDock::PollTwitchToken);
-	connect(twitchButton, &QPushButton::clicked, this, [this]() {
-		if (!accessToken.isEmpty()) {
-			SignOutTwitch();
-		} else if (!deviceCode.isEmpty()) {
-			deviceCode.clear();
-			pollTimer->stop();
-			UpdateTwitchUi();
-		} else {
-			StartTwitchSignIn();
-		}
-	});
+	connect(accountButton, &QToolButton::clicked, this, &ChatDock::AccountClicked);
 	config_t *user = App()->GetUserConfig();
 	auto saved_string = [user](const char *key) {
 		const char *value = config_get_string(user, "DROBS", key);
@@ -381,19 +391,141 @@ void ChatDock::LoadEmotes(const QString &url, int provider, int scope)
 void ChatDock::UpdateTwitchUi(const QString &note)
 {
 	const bool available = TwitchSignInAvailable();
-	twitchButton->setVisible(available);
-	twitchStatus->setVisible(available);
+	accountButton->setVisible(available);
+	emoteButton->setVisible(available);
 	if (!available) {
+		twitchStatus->hide();
 		return;
 	}
 	if (!accessToken.isEmpty()) {
-		twitchButton->setText(QTStr("DROBS.Chat.Twitch.SignOut"));
-		twitchStatus->setText(QTStr("DROBS.Chat.Twitch.SignedIn").arg(twitchLogin.toHtmlEscaped()));
+		accountButton->setToolTip(QTStr("DROBS.Chat.Twitch.SignedIn").arg(twitchLogin.toHtmlEscaped()));
 	} else if (!deviceCode.isEmpty()) {
-		twitchButton->setText(QTStr("Cancel"));
+		accountButton->setToolTip(QTStr("DROBS.Chat.Twitch.Cancel"));
+		/* The code stays on screen until the user approves or cancels. */
+		return;
 	} else {
-		twitchButton->setText(QTStr("DROBS.Chat.Twitch.Connect"));
-		twitchStatus->setText(note.isEmpty() ? QTStr("DROBS.Chat.Twitch.Why") : note);
+		accountButton->setToolTip(QTStr("DROBS.Chat.Twitch.Why"));
+	}
+	/* Signed out shows nothing until something needs saying. */
+	twitchStatus->setText(note);
+	twitchStatus->setVisible(!note.isEmpty());
+}
+
+/* Signed out, it connects; while a code waits, it cancels; signed in, it
+ * offers reconnecting (new permissions) and disconnecting. */
+void ChatDock::AccountClicked()
+{
+	if (!deviceCode.isEmpty()) {
+		deviceCode.clear();
+		pollTimer->stop();
+		UpdateTwitchUi();
+		return;
+	}
+	if (accessToken.isEmpty()) {
+		StartTwitchSignIn();
+		return;
+	}
+	QMenu menu(this);
+	menu.addAction(QTStr("DROBS.Chat.Twitch.SignedIn").arg(twitchLogin))->setEnabled(false);
+	menu.addSeparator();
+	menu.addAction(QTStr("DROBS.Chat.Twitch.Reconnect"), this, [this]() {
+		SignOutTwitch();
+		StartTwitchSignIn();
+	});
+	menu.addAction(QTStr("DROBS.Chat.Twitch.SignOut"), this, &ChatDock::SignOutTwitch);
+	menu.exec(accountButton->mapToGlobal(QPoint(0, 0)) - QPoint(0, menu.sizeHint().height()));
+}
+
+void ChatDock::OpenEmotePicker()
+{
+	if (!picker) {
+		picker = new EmotePicker(
+			this,
+			[this](const QString &filter) {
+				return Take(obs_chat_catalog_picker(catalog, filter.toUtf8().constData(),
+								    EmotePicker::kLimit));
+			},
+			[this](const QUrl &url) { return view->CachedImage(url); });
+		picker->picked = [this](const QString &name) {
+			InsertEmote(name);
+		};
+	}
+	/* The user's Twitch emotes, once per user and channel. */
+	const QString key = twitchUserId + '/' + roomId + (canReadEmotes ? "/mine" : "/global");
+	if (!accessToken.isEmpty() && twitchEmotesFor != key) {
+		twitchEmotesFor = key;
+		LoadTwitchEmotes();
+	}
+	picker->Popup(emoteButton->mapToGlobal(QPoint(emoteButton->width(), 0)));
+}
+
+void ChatDock::InsertEmote(const QString &name)
+{
+	const QString before = input->text().left(input->cursorPosition());
+	const bool needSpace = !before.isEmpty() && !before.endsWith(' ');
+	input->insert((needSpace ? " " : "") + name + ' ');
+	input->setFocus();
+}
+
+void ChatDock::LoadTwitchEmotes(const QString &cursor, int page, bool retried)
+{
+	/* An old token can't list the user's emotes: Twitch's global ones. */
+	const bool mine = canReadEmotes && !twitchUserId.isEmpty();
+	QUrl url(mine ? "https://api.twitch.tv/helix/chat/emotes/user"
+		      : "https://api.twitch.tv/helix/chat/emotes/global");
+	QUrlQuery query;
+	if (mine) {
+		query.addQueryItem("user_id", twitchUserId);
+		if (!roomId.isEmpty()) {
+			query.addQueryItem("broadcaster_id", roomId);
+		}
+	}
+	if (!cursor.isEmpty()) {
+		query.addQueryItem("after", cursor);
+	}
+	url.setQuery(query);
+	QNetworkRequest request{url};
+	request.setRawHeader("Client-Id", kTwitchClientId);
+	request.setRawHeader("Authorization", "Bearer " + accessToken.toUtf8());
+	QNetworkReply *reply = api->get(request);
+	const QString forKey = twitchEmotesFor;
+	connect(reply, &QNetworkReply::finished, this, [this, reply, cursor, page, retried, forKey]() {
+		reply->deleteLater();
+		TwitchEmotesArrived(reply, forKey, cursor, page, retried);
+	});
+}
+
+void ChatDock::TwitchEmotesArrived(QNetworkReply *reply, const QString &forKey, const QString &cursor, int page,
+				   bool retried)
+{
+	if (forKey != twitchEmotesFor) {
+		return;
+	}
+	const int status = HttpStatus(reply);
+	if (status == 401 && !retried) {
+		RefreshTwitchToken([this, cursor, page](bool ok) {
+			if (ok) {
+				LoadTwitchEmotes(cursor, page, true);
+			}
+		});
+		return;
+	}
+	if (status != 200) {
+		blog(LOG_INFO, "[Chat] Twitch emotes: HTTP %d", status);
+		twitchEmotesFor.clear();
+		return;
+	}
+	char *next = nullptr;
+	const size_t count =
+		obs_chat_catalog_load_twitch_emotes(catalog, reply->readAll().constData(), page > 0, &next);
+	const QString nextCursor = Take(next);
+	blog(LOG_INFO, "[Chat] %zu Twitch emotes (page %d)", count, page + 1);
+	if (picker && picker->isVisible()) {
+		picker->Refill();
+	}
+	/* A user with many subs has a few pages; stop somewhere sane. */
+	if (!nextCursor.isEmpty() && page < kMaxTwitchEmotePages) {
+		LoadTwitchEmotes(nextCursor, page + 1);
 	}
 }
 
@@ -401,10 +533,10 @@ void ChatDock::StartTwitchSignIn()
 {
 	QNetworkReply *reply = api->post(FormRequest("https://id.twitch.tv/oauth2/device"),
 					 Form({{"client_id", kTwitchClientId}, {"scopes", kTwitchScopes}}));
-	twitchButton->setEnabled(false);
+	accountButton->setEnabled(false);
 	connect(reply, &QNetworkReply::finished, this, [this, reply]() {
 		reply->deleteLater();
-		twitchButton->setEnabled(true);
+		accountButton->setEnabled(true);
 		char *code = nullptr, *userCode = nullptr, *uri = nullptr;
 		uint64_t interval = 5, expires = 1800;
 		const QByteArray body = reply->readAll();
@@ -419,6 +551,7 @@ void ChatDock::StartTwitchSignIn()
 		pollSeconds = static_cast<int>(std::clamp<uint64_t>(interval, 1, 60));
 		pollDeadline = QDateTime::currentSecsSinceEpoch() + static_cast<qint64>(expires);
 		UpdateTwitchUi();
+		twitchStatus->show();
 		twitchStatus->setText(
 			QTStr("DROBS.Chat.Twitch.Code")
 				.arg(QString("<a href=\"%1\">twitch.tv/activate</a>").arg(page.toHtmlEscaped()),
@@ -504,6 +637,9 @@ void ChatDock::SignOutTwitch()
 	twitchLogin.clear();
 	twitchUserId.clear();
 	canSend = false;
+	canReadEmotes = false;
+	twitchEmotesFor.clear();
+	obs_chat_catalog_load_twitch_emotes(catalog, "", false, nullptr);
 	config_t *user = App()->GetUserConfig();
 	for (const char *key : {"TwitchAccessToken", "TwitchRefreshToken", "TwitchLogin", "TwitchUserId"}) {
 		config_remove_value(user, "DROBS", key);
@@ -547,6 +683,7 @@ void ChatDock::ValidateTwitch(bool retried)
 			twitchUserId = Take(id);
 			twitchLogin = Take(login);
 			canSend = obs_chat_auth_has_scope(body.constData(), "user:write:chat");
+			canReadEmotes = obs_chat_auth_has_scope(body.constData(), "user:read:emotes");
 			config_t *user = App()->GetUserConfig();
 			config_set_string(user, "DROBS", "TwitchLogin", twitchLogin.toUtf8().constData());
 			config_set_string(user, "DROBS", "TwitchUserId", twitchUserId.toUtf8().constData());

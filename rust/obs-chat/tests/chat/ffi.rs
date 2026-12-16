@@ -258,7 +258,10 @@ fn picker_round_trip() {
     unsafe {
         let cat = obs_chat_catalog_new();
         let mut cursor: *mut c_char = std::ptr::null_mut();
-        assert_eq!(obs_chat_catalog_load_twitch_emotes(cat, json.as_ptr(), false, &mut cursor), 1);
+        assert_eq!(
+            obs_chat_catalog_load_twitch_emotes(cat, json.as_ptr(), false, &mut cursor),
+            1
+        );
         assert_eq!(s(cursor), "c2");
         obs_chat_string_free(cursor);
         let list = obs_chat_catalog_picker(cat, filter.as_ptr(), 50);

@@ -19,6 +19,7 @@
 #include <functional>
 #include <vector>
 
+class EmotePicker;
 class OBSBasic;
 class QLabel;
 class QLineEdit;
@@ -28,6 +29,7 @@ class QNetworkAccessManager;
 class QPushButton;
 class QSslSocket;
 class QTimer;
+class QToolButton;
 struct obs_chat_event;
 struct obs_chat_catalog;
 
@@ -44,6 +46,8 @@ public:
 	/* An image drawn here (a painted name), kept across Rebuild(). */
 	void SetImage(const QUrl &url, const QImage &image);
 	bool HasImage(const QUrl &url) const { return images.contains(url.toString()); }
+	/* An image already downloaded (first frame), or a null image. */
+	QImage CachedImage(const QUrl &url) const { return images.value(url.toString()); }
 
 protected:
 	QVariant loadResource(int type, const QUrl &url) override;
@@ -108,8 +112,10 @@ private:
 	bool globalsLoaded = false;
 	QString roomId;
 
-	/* Twitch sign-in (badge art): device code grant, public client. */
-	QPushButton *twitchButton = nullptr;
+	/* Twitch sign-in (badge art): device code grant, public client. The
+	 * account button beside the send box connects and disconnects; the
+	 * note above it shows the sign-in code and errors only. */
+	QToolButton *accountButton = nullptr;
 	QLabel *twitchStatus = nullptr;
 	QTimer *pollTimer = nullptr;
 	QString deviceCode;
@@ -123,6 +129,12 @@ private:
 	bool canSend = false;
 	bool sending = false;
 	QLineEdit *input = nullptr;
+	/* The emote picker beside the send box; the token may list the
+	 * user's own Twitch emotes (user:read:emotes). */
+	QToolButton *emoteButton = nullptr;
+	EmotePicker *picker = nullptr;
+	bool canReadEmotes = false;
+	QString twitchEmotesFor;
 	bool refreshing = false;
 	std::vector<std::function<void(bool)>> refreshWaiters;
 	bool globalBadgesLoaded = false;
@@ -132,6 +144,14 @@ private:
 	void TwitchGranted(const QString &access, const QString &refresh);
 	void SignOutTwitch();
 	void UpdateTwitchUi(const QString &note = QString());
+	void AccountClicked();
+	void OpenEmotePicker();
+	void InsertEmote(const QString &name);
+	/* The user's Twitch emotes (or, for an older token, Twitch's global
+	 * ones) for the picker, a page at a time. */
+	void LoadTwitchEmotes(const QString &cursor = QString(), int page = 0, bool retried = false);
+	void TwitchEmotesArrived(QNetworkReply *reply, const QString &forKey, const QString &cursor, int page,
+				 bool retried);
 	/* Asks Twitch who the token belongs to and whether it may send. */
 	void ValidateTwitch(bool retried = false);
 	void UpdateSendUi();
