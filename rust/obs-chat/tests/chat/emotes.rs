@@ -3,6 +3,7 @@
 
 use obs_chat::emotes::{
     BadgeArt, Catalog, Provider, Scope, parse_bttv, parse_ffz, parse_seventv, parse_twitch_badges,
+    parse_twitch_emotes,
 };
 use obs_chat::{Emote, Segment, parse_twitch};
 
@@ -272,4 +273,63 @@ fn messages_carry_badge_versions_room_and_user() {
     );
     assert_eq!(room.kind, obs_chat::EventKind::RoomState);
     assert_eq!(room.room_id, "123456");
+}
+
+const TWITCH_USER_EMOTES: &str = r#"{
+  "data": [
+    {"id": "25", "name": "Kappa", "emote_type": "globals", "format": ["static"]},
+    {"id": "emotesv2_abc", "name": "indiHype", "emote_type": "subscriptions", "format": ["static", "animated"]},
+    {"id": "", "name": "NoId"},
+    {"id": "9", "name": "two words"}
+  ],
+  "template": "https://static-cdn.jtvnw.net/emoticons/v2/{{id}}/{{format}}/{{theme_mode}}/{{scale}}",
+  "pagination": {"cursor": "next-page"}
+}"#;
+
+#[test]
+fn twitch_emotes_parse_with_a_static_1x_url_and_a_cursor() {
+    let (emotes, cursor) = parse_twitch_emotes(TWITCH_USER_EMOTES);
+    assert_eq!(cursor.as_deref(), Some("next-page"));
+    let names: Vec<_> = emotes.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(names, ["Kappa", "indiHype"]);
+    assert_eq!(emotes[1].provider, Provider::Twitch);
+    assert!(emotes[1].animated);
+    /* The picker shows the still frame: lighter on an old PC. */
+    assert_eq!(emotes[1].url, "https://static-cdn.jtvnw.net/emoticons/v2/emotesv2_abc/static/dark/1.0");
+    assert_eq!(parse_twitch_emotes(r#"{"data": []}"#).1, None);
+    assert!(parse_twitch_emotes("not json").0.is_empty());
+}
+
+#[test]
+fn twitch_emotes_never_turn_chat_words_into_emotes() {
+    /* Twitch marks its own emotes in each message; a name in the picker
+     * must not make the word an emote for everyone. */
+    let mut catalog = Catalog::default();
+    catalog.set_twitch_emotes(parse_twitch_emotes(TWITCH_USER_EMOTES).0, false);
+    assert!(catalog.emote("Kappa").is_none());
+    assert_eq!(catalog.emote_count(), 0);
+}
+
+#[test]
+fn picker_lists_twitch_then_channel_then_global_and_filters() {
+    let mut catalog = Catalog::default();
+    catalog.add_emotes(Scope::Global, parse_seventv(SEVENTV_GLOBAL));
+    catalog.add_emotes(Scope::Global, parse_bttv(BTTV_GLOBAL));
+    catalog.add_emotes(Scope::Channel, parse_bttv(BTTV_CHANNEL));
+    let (twitch, _) = parse_twitch_emotes(TWITCH_USER_EMOTES);
+    catalog.set_twitch_emotes(twitch[..1].to_vec(), false);
+    catalog.set_twitch_emotes(twitch[1..].to_vec(), true);
+
+    let names: Vec<_> = catalog.picker("", 100).iter().map(|e| e.name.clone()).collect();
+    assert_eq!(
+        names,
+        ["indiHype", "Kappa", "blobDance", "KEKW", "Clap", "RainTime", "FeelsBirthdayMan", "OhMyGoodness"]
+    );
+    let found: Vec<_> = catalog.picker("ke", 100).iter().map(|e| e.name.clone()).collect();
+    assert_eq!(found, ["KEKW"]);
+    assert_eq!(catalog.picker("", 3).len(), 3);
+
+    /* A reload replaces the Twitch list. */
+    catalog.set_twitch_emotes(Vec::new(), false);
+    assert_eq!(catalog.picker("", 100)[0].name, "blobDance");
 }
