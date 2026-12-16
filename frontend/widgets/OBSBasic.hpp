@@ -194,6 +194,8 @@ template<typename T> static void SetOBSRef(QListWidgetItem *item, T &&val)
 	} while (false)
 #endif
 
+class SceneDeck;
+
 class OBSBasic : public OBSMainWindow {
 	Q_OBJECT
 	Q_PROPERTY(QIcon imageIcon READ GetImageIcon WRITE SetImageIcon DESIGNABLE true)
@@ -827,6 +829,17 @@ private slots:
 
 private slots:
 	void on_actionOpenPluginManager_triggered();
+
+	/* -------------------------------------
+	 * MARK: - Scene deck (DROBS)
+	 * -------------------------------------
+	 */
+private:
+	QPointer<SceneDeck> sceneDeck;
+
+	/* Scene tiles with live previews above the canvas; View > Scene Deck
+	 * shows or hides them (DROBS/SceneDeck). */
+	void InitSceneDeck();
 
 	/* -------------------------------------
 	 * MARK: - OBSBasic_LowSpec (DROBS)
