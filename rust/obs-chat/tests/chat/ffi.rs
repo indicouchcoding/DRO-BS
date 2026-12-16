@@ -320,3 +320,25 @@ fn stream_info_round_trip() {
         obs_chat_string_free(body);
     }
 }
+
+#[test]
+fn follows_round_trip() {
+    use obs_chat::ffi::obs_chat_new_follows;
+    let first =
+        CString::new(r#"{"data":[{"user_name":"Al","followed_at":"1970-01-01T00:01:00Z"}]}"#)
+            .unwrap();
+    let later = CString::new(
+        r#"{"data":[{"user_name":"Bo","followed_at":"1970-01-01T00:02:00Z"},{"user_name":"Al","followed_at":"1970-01-01T00:01:00Z"}]}"#,
+    )
+    .unwrap();
+    // SAFETY: live C strings, a writable i64; strings freed once.
+    unsafe {
+        let mut newest = -1i64;
+        let none = obs_chat_new_follows(first.as_ptr(), &mut newest);
+        assert_eq!((s(none), newest), (String::new(), 60));
+        obs_chat_string_free(none);
+        let names = obs_chat_new_follows(later.as_ptr(), &mut newest);
+        assert_eq!((s(names), newest), ("Bo\n".to_owned(), 120));
+        obs_chat_string_free(names);
+    }
+}
