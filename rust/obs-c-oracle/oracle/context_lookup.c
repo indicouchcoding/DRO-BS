@@ -44,6 +44,10 @@ struct oracle_cl_case {
 	uint8_t omit_public; /* leave obs->data.public_sources empty */
 	uint8_t empty;       /* leave every table empty */
 	const char *query;   /* the argument; NULL only for the uuid kinds */
+	uint8_t unnamed;     /* bit 0: the "fade" transition's name is NULL,
+			      bit 1: the "dying" one's, as a private source
+			      created without a name keeps it (#6964); both
+			      are listed only in the uuid table */
 };
 
 /* One lookup through a shim: kind, the canvas it lends (kind 4), the query. */
@@ -293,6 +297,8 @@ static void cl_arm(const struct oracle_cl_case *c)
 
 		cl_copy(cl_source_names[i], sizeof(cl_source_names[i]), seed->name);
 		source->context.name = cl_source_names[i];
+		if ((i == 0 && (c->unnamed & 0x1)) || (i == 4 && (c->unnamed & 0x2)))
+			source->context.name = NULL;
 		source->context.uuid = seed->uuid;
 		source->context.private = seed->private != 0;
 		source->info.type = (enum obs_source_type)seed->type;
@@ -519,11 +525,11 @@ struct obs_source *obs_context_lookup_uuid_next(const struct obs_source *source)
 	return cl_inner_uuid_next(source);
 }
 
-void obs_context_lookup_addref_safe(uint32_t kind, struct obs_context_data *context);
-void obs_context_lookup_addref_safe(uint32_t kind, struct obs_context_data *context)
+struct obs_context_data *obs_context_lookup_addref_safe(uint32_t kind, struct obs_context_data *context);
+struct obs_context_data *obs_context_lookup_addref_safe(uint32_t kind, struct obs_context_data *context)
 {
 	cl_check_locked();
-	cl_inner_addref_safe(kind, context);
+	return cl_inner_addref_safe(kind, context);
 }
 
 struct obs_source *obs_context_lookup_source_addref_safe(struct obs_source *source);
@@ -582,6 +588,8 @@ static bool cl_valid(const struct oracle_cl_case *c)
 		return false;
 	/* A NULL name on a non-empty name list is the original C's UB. */
 	if (!c->query && c->kind >= 2)
+		return false;
+	if (c->unnamed > 0x3)
 		return false;
 	return true;
 }
@@ -663,7 +671,10 @@ unsigned oracle_context_lookup_adapters(void)
 	struct obs_context_data *found = obs_context_lookup_find_uuid(0, cl_source_seeds[4].uuid);
 	cl_expect(13, found == &pool[4].context);
 
-	obs_context_lookup_addref_safe(0, &pool[1].context);
+	cl_expect(26, obs_context_lookup_addref_safe(0, &pool[1].context) == &pool[1].context);
+	/* The dying transition refuses the reference, and the adapter returns that
+	 * NULL for the lookup to return (#6486). */
+	cl_expect(27, obs_context_lookup_addref_safe(0, found) == NULL);
 	obs_context_lookup_source_addref_safe(&pool[3]);
 	cl_expect(14, cl_refs.sources[1] == 2);
 	cl_expect(15, cl_refs.sources[3] == 2);
@@ -674,7 +685,7 @@ unsigned oracle_context_lookup_adapters(void)
 	found = obs_context_lookup_find_uuid(1, cl_canvas_seeds[1].uuid);
 	cl_expect(17, found == &cl_canvas_pool[1].context);
 	cl_expect(18, obs_context_lookup_first(1, NULL) == &cl_canvas_pool[0].context);
-	obs_context_lookup_addref_safe(1, found);
+	cl_expect(28, obs_context_lookup_addref_safe(1, found) == found);
 	cl_expect(19, cl_refs.canvases[1] == 2);
 	obs_context_lookup_unlock(1, NULL);
 

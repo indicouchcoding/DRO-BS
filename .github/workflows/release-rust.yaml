@@ -66,6 +66,8 @@ concurrency:
 env:
   # Clean release builds avoid Cargo incremental metadata overhead (#6885).
   CARGO_INCREMENTAL: "0"
+  # Ephemeral CI runners skip crash-recovery fsyncs (#6885).
+  SOLDR_DURABILITY: none
 jobs:
   check:
     timeout-minutes: 15
@@ -186,6 +188,13 @@ jobs:
       # The full release string: the build embeds it (log banner, About, bundle,
       # VERSIONINFO) and "Collect and verify" checks the package for it (#631).
       OBS_RUST_VERSION: ${{ needs.check.outputs.version }}
+      # Keep final release packaging on LLVM (#6886): Forge v0.2.0 regresses
+      # SIMD/audio hot loops past the 1.10x release-criteria bound
+      # (volmeter/true_peak 3.17x vs C / 6.66x slower than LLVM;
+      # audio_mix/time_to_frames 1.26x vs C), while dev/test/CI Linux jobs
+      # keep Forge fail-fast (#6884). Non-Linux legs pass explicit 'auto'
+      # because soldr rejects an empty SOLDR_CODEGEN_BACKEND=.
+      SOLDR_CODEGEN_BACKEND: ${{ matrix.os == 'linux' && 'llvm' || 'auto' }}
     steps:
       # fetch-depth 0: versionconfig.cmake derives the base OBS version from tags.
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -255,10 +264,10 @@ jobs:
 
       # Corrosion runs cargo inside the CMake build; same soldr as build-project.yaml.
       - name: Set up soldr 🦀
-        uses: zackees/setup-soldr@301830f80e2e1868eb6e70f5dcdffdce861c9144 # forge-ci/setup-soldr#770: job-env soldr override (Dell patched soldr); preserves cook-base-v4
+        uses: zackees/setup-soldr@a14f71b8c925674dc21ae65766f5b4d8ebb8e7b5 # forge-ci/setup-soldr#785: patched soldr 0.9.68+patch.f4e073915414 (Forge v0.2.0, Dylint 6.6.0, stability fixes)
         with:
           job-status: ${{ job.status }}
-          version: 0.9.65
+          version: 0.9.68+patch.f4e073915414
           build-cache: false
           prebuild-deps-flags: --release
           cache-key-suffix: ${{ matrix.os == 'linux' && 'linux-host-v3' || '' }}

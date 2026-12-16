@@ -7,6 +7,8 @@ pub mod host;
 pub mod pipe;
 pub mod sync;
 pub mod utf8;
+pub mod window_helpers;
+pub mod window_helpers_metadata;
 
 pub use pipe::Pipe;
 pub use sync::{Event, Sem, set_thread_name};

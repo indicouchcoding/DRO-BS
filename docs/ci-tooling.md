@@ -93,7 +93,7 @@ What not to do:
 Known pitfall: zccache has replayed stale Rust compiler output. Both the build
 and release workflows set `SOLDR_RUSTC_WRAPPER=none` for setup/cook and native
 Rust consumers; the local gate sets it too (`OBS_GATE_ZCCACHE=1` opts back in
-locally). Pinned soldr 0.9.65 defaults to the managed wrapper without this
+locally). Pinned soldr 0.9.68+patch.f4e073915414 defaults to the managed wrapper without this
 override, and [zccache#1943](https://github.com/zackees/zccache/issues/1943)
 remains unresolved. This safeguard preserves standalone C/C++ compiler
 caching and soldr cook/target archives. All seven setup-soldr callsites also
@@ -152,6 +152,56 @@ restored-target fingerprint hazard documented in the cache audit. If a
 build behaves impossibly, retry with that variable set before debugging the
 code.
 
+#### Forge codegen backend (`SOLDR_CODEGEN_BACKEND`)
+
+Native GNU Linux CI build, test, and Tier 2 jobs in `build-project.yaml` set
+`SOLDR_CODEGEN_BACKEND=forge` (#6884) so `soldr` fails fast if the Forge v0.2.0
+codegen backend cannot load for the pinned `nightly-2026-11-13` toolchain
+(rather than silently falling back to LLVM). macOS, Windows, and cross-compile
+jobs leave `SOLDR_CODEGEN_BACKEND` unset (`auto`), and cross-target helpers in
+`ci/local_gate.py` override an inherited `forge` value to `auto` so non-native
+targets never fail fast.
+
+Final release packaging (`release-rust.yaml` `build` on Linux) pins
+`SOLDR_CODEGEN_BACKEND=llvm` (#6886): controlled Criterion A/B runtime
+benchmarks showed Forge v0.2.0 regressing two release-gated hot loops past
+`docs/rust-port/release-criteria.md`'s 1.10x Rust/C bound
+(`volmeter/true_peak/1024`: 3.17x vs C / 6.66x slower than LLVM;
+`audio_mix/time_to_frames`: 1.26x vs C / 1.56x slower than LLVM), while LLVM on
+`nightly-2026-11-13` passes 35/35 non-exempt benchmarks.
+
+Local builds through `ci/local_gate.py` default to `auto` (leaving
+`SOLDR_CODEGEN_BACKEND` unset) and preserve any caller override. To force LLVM
+as a fallback escape hatch when diagnosing a codegen issue, run with:
+
+```bash
+SOLDR_CODEGEN_BACKEND=llvm soldr cargo test --workspace
+```
+
+Because `rustc_codegen_forge` v0.2.0 rejects `-C lto` on `staticlib` crates,
+`--release` `staticlib` LTO builds (`libobs-rust` via
+`libobs/cmake/rust-target.cmake`, `obs-preflight-ffi`, `ci/mcp_build.py`, and
+the Linux `--release` dependency cook in `release-rust.yaml`) also explicitly
+pin `SOLDR_CODEGEN_BACKEND=llvm` at the step or target level.
+
+#### Dell E640 daemon & cache tuning (`SOLDR_DURABILITY`, `SOLDR_CACHE_LIFECYCLE`)
+
+Clean CI workflows (`build-project.yaml` and `release-rust.yaml`) set
+`CARGO_INCREMENTAL="0"` and `SOLDR_DURABILITY=none` (#6885) so ephemeral and
+Dell CI runners skip unnecessary incremental metadata and crash-recovery
+fsyncs. Local developer builds keep Cargo incremental compilation enabled
+(`ci/test_tier2_run.py` guards this).
+
+Dell-routable lanes in `build-project.yaml` also set
+`SOLDR_CACHE_LIFECYCLE=job` when scheduled on persistent self-hosted Dell
+runners (leaving background cache persistence to the long-lived `soldr` daemon
+instead of flushing after every command) and `SOLDR_CACHE_LIFECYCLE=command`
+on GitHub-hosted fallback runners.
+
+`ZCCACHE_STAGED_REFLINK_DIR` remains deferred until upstream
+`forge-ci/soldr#4986` lands in a pinned `soldr` release and XFS/reflink Dell
+slot mounts are available.
+
 #### Linux C/C++ and PCH caching
 
 Ubuntu app compiler snapshots restore only within the same runner, architecture,
@@ -169,7 +219,7 @@ input header's recorded mtime before clang loads it; real content changes
 remain subject to clang's validation. This fixes `#pragma once` redefinitions
 after touches or checkouts without relaxing PCH validation.
 
-The pinned soldr 0.9.65 embeds zccache 1.15.26, including the wrapper
+The pinned soldr 0.9.68+patch.f4e073915414 embeds zccache 1.15.29, including the wrapper
 selected by the optional `ENABLE_ZCCACHE` CMake module. Updating the standalone
 installer alone does not update that embedded wrapper. Matching the versions
 does not establish Rust compiler-cache correctness: the Rust wrapper bypass
