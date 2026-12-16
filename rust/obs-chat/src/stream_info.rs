@@ -109,3 +109,33 @@ pub fn channel_update_body(title: &str, category_id: &str) -> Option<String> {
     body.insert("title".to_owned(), Value::from(title));
     serde_json::to_string(&Value::Object(body)).ok()
 }
+
+/// The followers in a `GET /channels/followers` answer (newest first) who
+/// followed after `*newest`, oldest first, and moves `*newest` to the
+/// newest follow. With no `*newest` yet the list is only a baseline: no
+/// one is new, so opening DRO-BS does not replay old follows.
+pub fn new_follows(json: &str, newest: &mut Option<i64>) -> Vec<String> {
+    let Ok(root) = serde_json::from_str::<Value>(json) else {
+        return Vec::new();
+    };
+    let Some(data) = root.get("data").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let follows: Vec<(String, i64)> = data
+        .iter()
+        .filter_map(|f| {
+            let at = parse_rfc3339(f.get("followed_at")?.as_str()?)?;
+            Some((string(f, "user_name"), at))
+        })
+        .filter(|(name, _)| !name.is_empty())
+        .collect();
+    let Some(latest) = follows.iter().map(|(_, at)| *at).max() else {
+        return Vec::new();
+    };
+    let Some(since) = newest.replace(latest.max(newest.unwrap_or(latest))) else {
+        return Vec::new();
+    };
+    let mut fresh: Vec<(String, i64)> = follows.into_iter().filter(|(_, at)| *at > since).collect();
+    fresh.sort_by_key(|(_, at)| *at);
+    fresh.into_iter().map(|(name, _)| name).collect()
+}

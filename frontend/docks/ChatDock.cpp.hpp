@@ -19,6 +19,8 @@ constexpr qsizetype kMaxMovies = 48;
 constexpr qint64 kMaxDownloadBytes = qint64{4} * 1024 * 1024;
 /* No IRC line is this long; anything longer is not IRC. */
 constexpr qsizetype kMaxBufferBytes = qsizetype{64} * 1024;
+/* New followers show in Activity within this; one small Helix call. */
+constexpr int kFollowPollMs = 30 * 1000;
 /* Pages of the user's Twitch emotes to read (Helix sends about 100 each). */
 constexpr int kMaxTwitchEmotePages = 9;
 
@@ -315,6 +317,10 @@ ChatDock::ChatDock(OBSBasic *main) : QDockWidget(main)
 	redrawTimer = new QTimer(this);
 	redrawTimer->setSingleShot(true);
 	connect(redrawTimer, &QTimer::timeout, this, &ChatDock::Rebuild);
+
+	followTimer = new QTimer(this);
+	followTimer->setInterval(kFollowPollMs);
+	connect(followTimer, &QTimer::timeout, this, &ChatDock::PollFollows);
 
 	pollTimer = new QTimer(this);
 	pollTimer->setSingleShot(true);
@@ -653,6 +659,7 @@ void ChatDock::SignOutTwitch()
 	canSend = false;
 	canReadEmotes = false;
 	canEditStream = false;
+	canReadFollows = false;
 	twitchEmotesFor.clear();
 	obs_chat_catalog_load_twitch_emotes(catalog, "", false, nullptr);
 	config_t *user = App()->GetUserConfig();
@@ -699,6 +706,7 @@ void ChatDock::ValidateTwitch(bool retried)
 			twitchLogin = Take(login);
 			canSend = obs_chat_auth_has_scope(body.constData(), "user:write:chat");
 			canEditStream = obs_chat_auth_has_scope(body.constData(), "channel:manage:broadcast");
+			canReadFollows = obs_chat_auth_has_scope(body.constData(), "moderator:read:followers");
 			canReadEmotes = obs_chat_auth_has_scope(body.constData(), "user:read:emotes");
 			config_t *user = App()->GetUserConfig();
 			config_set_string(user, "DROBS", "TwitchLogin", twitchLogin.toUtf8().constData());
@@ -718,8 +726,50 @@ void ChatDock::ValidateTwitch(bool retried)
 void ChatDock::UpdateStreamInfo()
 {
 	const bool signedIn = !accessToken.isEmpty();
-	streamInfo->SetChannel(signedIn && wanted ? roomId : QString(),
-			       signedIn && canEditStream && !roomId.isEmpty() && roomId == twitchUserId);
+	const bool own = signedIn && wanted && !roomId.isEmpty() && roomId == twitchUserId;
+	streamInfo->SetChannel(signedIn && wanted ? roomId : QString(), own && canEditStream);
+
+	/* Follows: the user's own channel, with moderator:read:followers. */
+	const QString followKey = own && canReadFollows ? roomId : QString();
+	if (followKey != followsFor) {
+		followsFor = followKey;
+		newestFollow = -1;
+		followTimer->stop();
+		if (!followKey.isEmpty()) {
+			PollFollows();
+			followTimer->start();
+		}
+	}
+}
+
+/* The newest followers; obs-chat keeps those since the last look. */
+void ChatDock::PollFollows()
+{
+	if (followsFor.isEmpty()) {
+		return;
+	}
+	const QString forRoom = followsFor;
+	Helix("GET", "https://api.twitch.tv/helix/channels/followers?first=20&broadcaster_id=" + forRoom, QByteArray(),
+	      [this, forRoom](int httpStatus, const QByteArray &body) {
+		      if (forRoom != followsFor) {
+			      return;
+		      }
+		      if (httpStatus == 401 || httpStatus == 403) {
+			      /* Not allowed (an older connection): stop asking. */
+			      followTimer->stop();
+			      return;
+		      }
+		      if (httpStatus != 200) {
+			      return;
+		      }
+		      int64_t newest = newestFollow;
+		      const QString names = Take(obs_chat_new_follows(body.constData(), &newest));
+		      newestFollow = newest;
+		      const QStringList followers = names.split('\n', Qt::SkipEmptyParts);
+		      for (const QString &name : followers) {
+			      emit Activity(name, QTStr("DROBS.Activity.Follow"));
+		      }
+	      });
 }
 
 void ChatDock::UpdateSendUi()

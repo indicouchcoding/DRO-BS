@@ -141,6 +141,11 @@ private:
 	 * channel:manage:broadcast. */
 	StreamInfoBar *streamInfo = nullptr;
 	bool canEditStream = false;
+	/* New followers into Activity (moderator:read:followers), polled. */
+	bool canReadFollows = false;
+	QTimer *followTimer = nullptr;
+	QString followsFor;
+	qint64 newestFollow = -1;
 	QString twitchEmotesFor;
 	bool refreshing = false;
 	std::vector<std::function<void(bool)>> refreshWaiters;
@@ -163,6 +168,7 @@ private:
 	void ValidateTwitch(bool retried = false);
 	void UpdateSendUi();
 	void UpdateStreamInfo();
+	void PollFollows();
 	void Helix(const QByteArray &verb, const QString &url, const QByteArray &body,
 		   const std::function<void(int, const QByteArray &)> &done, bool retried = false);
 	void SendTyped();

@@ -1051,3 +1051,31 @@ pub unsafe extern "C" fn obs_chat_channel_update_body(
     let (title, id) = unsafe { (text(title).unwrap_or(""), text(category_id).unwrap_or("")) };
     crate::stream_info::channel_update_body(title, id).map_or(std::ptr::null_mut(), owned)
 }
+
+/// New follows in a `GET /channels/followers` answer since `*newest`
+/// (seconds since 1970; -1 before the first list, which is only a
+/// baseline), one name per line, oldest first. Updates `*newest`. Free
+/// with `obs_chat_string_free`.
+///
+/// # Safety
+/// `json` is null or a NUL-terminated string; `newest` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_chat_new_follows(
+    json: *const c_char,
+    newest: *mut i64,
+) -> *mut c_char {
+    // SAFETY: the caller's contract.
+    let Some(slot) = (unsafe { newest.as_mut() }) else {
+        return owned(String::new());
+    };
+    let mut known = (*slot >= 0).then_some(*slot);
+    // SAFETY: the caller's contract.
+    let names = crate::stream_info::new_follows(unsafe { text(json) }.unwrap_or(""), &mut known);
+    *slot = known.unwrap_or(-1);
+    let mut out = String::new();
+    for name in names {
+        out.push_str(&name.replace('\n', " "));
+        out.push('\n');
+    }
+    owned(out)
+}

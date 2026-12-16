@@ -751,6 +751,10 @@ not get a line.
   (with category search). It refreshes once a minute, only while the dock
   is on screen. *All*, DROBS. PR
   [indicouchcoding/DRO-BS#45](https://github.com/indicouchcoding/DRO-BS/pull/45).
+- **Follows in Activity.** With Twitch connected on your own channel, new
+  followers show in the Activity dock within 30 seconds (one small Helix
+  call; opening DRO-BS does not replay old follows). *All*, DROBS. PR
+  [indicouchcoding/DRO-BS#46](https://github.com/indicouchcoding/DRO-BS/pull/46).
 - **Smaller browser source.** The browser source ships Chromium's English
   locale pack only, not all 55 (about 48 MB less to download and install).
   Chromium uses English for its own strings in any language, which only
