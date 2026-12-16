@@ -335,98 +335,6 @@ struct obs_context_data *obs_hotkey_seam_source_context(obs_source_t *source)
 	return &source->context;
 }
 
-extern void obs_hotkey_unregister_release_registerer(obs_hotkey_t *hotkey);
-extern void obs_hotkey_unregister_one(obs_hotkey_id id);
-#define release_registerer obs_hotkey_unregister_release_registerer
-#define unregister_hotkey obs_hotkey_unregister_one
-
-static inline void unregister_hotkey_pair(obs_hotkey_pair_id id)
-{
-	if (id >= obs->hotkeys.next_pair_id)
-		return;
-
-	obs_hotkey_pair_t *pair;
-	HASH_FIND_HKEY(obs->hotkeys.hotkey_pairs, id, pair);
-	if (!pair)
-		return;
-
-	unregister_hotkey(pair->id[0]);
-	unregister_hotkey(pair->id[1]);
-
-	HASH_DEL(obs->hotkeys.hotkey_pairs, pair);
-	bfree(pair);
-}
-
-/* Private call seam: retain pair teardown in this translation unit. */
-void obs_hotkey_unregister_pair_call(obs_hotkey_pair_id id);
-void obs_hotkey_unregister_pair_call(obs_hotkey_pair_id id)
-{
-	unregister_hotkey_pair(id);
-}
-
-static void context_release_hotkeys(struct obs_context_data *context)
-{
-	if (!context->hotkeys.num)
-		goto cleanup;
-
-	for (size_t i = 0; i < context->hotkeys.num; i++)
-		unregister_hotkey(context->hotkeys.array[i]);
-
-cleanup:
-	da_free(context->hotkeys);
-}
-
-static void context_release_hotkey_pairs(struct obs_context_data *context)
-{
-	if (!context->hotkey_pairs.num)
-		goto cleanup;
-
-	for (size_t i = 0; i < context->hotkey_pairs.num; i++)
-		unregister_hotkey_pair(context->hotkey_pairs.array[i]);
-
-cleanup:
-	da_free(context->hotkey_pairs);
-}
-
-void obs_hotkeys_context_release(struct obs_context_data *context)
-{
-	if (!lock())
-		return;
-
-	context_release_hotkeys(context);
-	context_release_hotkey_pairs(context);
-
-	obs_data_release(context->hotkey_data);
-	unlock();
-}
-
-void obs_hotkeys_free(void)
-{
-	obs_hotkey_t *hotkey, *tmp;
-	HASH_ITER (hh, obs->hotkeys.hotkeys, hotkey, tmp) {
-		HASH_DEL(obs->hotkeys.hotkeys, hotkey);
-		bfree(hotkey->name);
-		bfree(hotkey->description);
-		release_registerer(hotkey);
-		bfree(hotkey);
-	}
-
-	obs_hotkey_pair_t *pair, *tmp2;
-	HASH_ITER (hh, obs->hotkeys.hotkey_pairs, pair, tmp2) {
-		HASH_DEL(obs->hotkeys.hotkey_pairs, pair);
-		bfree(pair);
-	}
-
-	da_free(obs->hotkeys.bindings);
-
-	for (size_t i = 0; i < OBS_KEY_LAST_VALUE; i++) {
-		if (obs->hotkeys.translations[i]) {
-			bfree(obs->hotkeys.translations[i]);
-			obs->hotkeys.translations[i] = NULL;
-		}
-	}
-}
-
 struct obs_hotkey_binding_fields obs_hotkey_binding_fields(obs_hotkey_binding_t *binding)
 {
 	return (struct obs_hotkey_binding_fields){
@@ -534,6 +442,3 @@ void *obs_hotkey_thread(void *arg)
 #undef HASH_FIND_HKEY
 #undef NBSP
 #undef VOLUME_KEYS_FIXED
-
-#undef release_registerer
-#undef unregister_hotkey

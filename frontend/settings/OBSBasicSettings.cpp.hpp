@@ -900,14 +900,9 @@ OBSBasicSettings::OBSBasicSettings(QWidget *parent)
 
 	/* Lazily initialize only the initially visible General tab on open;
 	 * non-General tabs hydrate on first visit or on-demand cross-tab access. */
-	EnsurePageInitialized(Pages::GENERAL);
+	SettingsTabPolicy::OpenInitialTabs(loading, [this](int page) { EnsurePageInitialized(page); });
 	UpdateAutomaticReplayBufferCheckboxes();
 	ClearChanged();
-
-	/* `loading` starts true and EnsurePageInitialized() restores it, so clear
-	 * it here: on_listWidget_itemSelectionChanged() ignores clicks while it is
-	 * set, which left every tab but General uninitialized. */
-	loading = false;
 }
 
 OBSBasicSettings::~OBSBasicSettings()
@@ -3410,12 +3405,7 @@ void OBSBasicSettings::EnsurePageInitialized(int page)
 		return;
 	}
 
-	struct ScopedLoading {
-		bool &flag;
-		bool previous;
-		explicit ScopedLoading(bool &f) : flag(f), previous(f) { flag = true; }
-		~ScopedLoading() { flag = previous; }
-	} loadingGuard(loading);
+	SettingsTabPolicy::ScopedLoading loadingGuard(loading);
 
 	switch (page) {
 	case Pages::GENERAL:
