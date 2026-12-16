@@ -124,6 +124,7 @@
 /* components/SceneDeck.cpp */
 #include "frontend/components/SceneDeck.hpp"
 
+#include <QMenu>
 #include <QSignalBlocker>
 #include <QToolButton>
 

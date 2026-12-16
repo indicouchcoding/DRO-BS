@@ -124,6 +124,9 @@ void SceneDeck::Refresh()
 			ShowScene(weak);
 			UpdateTiles();
 		});
+		button->setContextMenuPolicy(Qt::CustomContextMenu);
+		connect(button, &QToolButton::customContextMenuRequested, this,
+			[this, i](const QPoint &pos) { ShowTileMenu(i, pos); });
 
 		row->insertWidget(static_cast<int>(i), button);
 		tiles.push_back(std::move(tile));
@@ -209,4 +212,37 @@ QPixmap SceneDeck::TileImage(const QPixmap &pixmap, bool live) const
 	painter.end();
 	image.setDevicePixelRatio(dpr);
 	return image;
+}
+
+/* What the Scenes dock's menu had, for the tile's own scene: the deck
+ * replaces that dock in the DRO-BS layout. Nothing here switches scenes. */
+void SceneDeck::ShowTileMenu(size_t index, const QPoint &pos)
+{
+	if (index >= tiles.size() || !tiles[index].button) {
+		return;
+	}
+	OBSSource scene = OBSGetStrongRef(tiles[index].scene);
+	if (!scene) {
+		return;
+	}
+	const bool first = index == 0;
+	const bool last = index + 1 == tiles.size();
+
+	QMenu menu(this);
+	auto add = [&](const QString &text, OBSBasic::DeckSceneAction action, bool enabled = true) {
+		QAction *item = menu.addAction(text, this,
+					       [this, scene, action]() { main->RunDeckSceneAction(scene, action); });
+		item->setEnabled(enabled);
+	};
+	add(QTStr("Rename"), OBSBasic::DeckSceneAction::Rename);
+	add(QTStr("Duplicate"), OBSBasic::DeckSceneAction::Duplicate);
+	add(QTStr("Filters"), OBSBasic::DeckSceneAction::Filters);
+	menu.addSeparator();
+	add(QTStr("DROBS.SceneDeck.MoveLeft"), OBSBasic::DeckSceneAction::MoveLeft, !first);
+	add(QTStr("DROBS.SceneDeck.MoveRight"), OBSBasic::DeckSceneAction::MoveRight, !last);
+	add(QTStr("DROBS.SceneDeck.MoveFirst"), OBSBasic::DeckSceneAction::MoveFirst, !first);
+	add(QTStr("DROBS.SceneDeck.MoveLast"), OBSBasic::DeckSceneAction::MoveLast, !last);
+	menu.addSeparator();
+	add(QTStr("Remove"), OBSBasic::DeckSceneAction::Remove);
+	menu.exec(tiles[index].button->mapToGlobal(pos));
 }

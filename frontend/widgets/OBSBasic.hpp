@@ -842,12 +842,25 @@ private:
 	 * MARK: - Scene deck (DROBS)
 	 * -------------------------------------
 	 */
+public:
+	/* What a scene deck tile's menu does to its scene. */
+	enum class DeckSceneAction { Rename, Duplicate, Filters, MoveLeft, MoveRight, MoveFirst, MoveLast, Remove };
+	/* Runs `action` on `scene` without switching the live scene, even when
+	 * the tile is not the current scene. */
+	void RunDeckSceneAction(obs_source_t *scene, DeckSceneAction action);
+
 private:
 	QPointer<SceneDeck> sceneDeck;
 
 	/* Scene tiles with live previews above the canvas; View > Scene Deck
 	 * shows or hides them (DROBS/SceneDeck). */
 	void InitSceneDeck();
+	QListWidgetItem *SceneListItem(obs_source_t *scene) const;
+	/* Runs `action` with `scene` selected in the (hidden) scene list, as
+	 * OBS's scene actions expect, then selects the scene that was. */
+	void WithDeckSceneSelected(obs_source_t *scene, const std::function<void()> &action);
+	void DeckRenameScene(obs_source_t *scene);
+	void DeckDuplicateScene(obs_source_t *scene);
 
 	/* -------------------------------------
 	 * MARK: - OBSBasic_DrobsLayout (DROBS)
