@@ -735,6 +735,12 @@ not get a line.
   images and downloads only what is on screen. Connecting asks Twitch once
   for emotes, followers and stream title permissions too. *All*, DROBS. PR
   [indicouchcoding/DRO-BS#42](https://github.com/indicouchcoding/DRO-BS/pull/42).
+- **Stream info in Chat.** With Twitch connected, the top of the Chat dock
+  shows whether the channel is live, its viewers and uptime, its title and
+  category; on your own channel a pencil edits the title and category
+  (with category search). It refreshes once a minute, only while the dock
+  is on screen. *All*, DROBS. PR
+  [indicouchcoding/DRO-BS#45](https://github.com/indicouchcoding/DRO-BS/pull/45).
 - **Smaller browser source.** The browser source ships Chromium's English
   locale pack only, not all 55 (about 48 MB less to download and install).
   Chromium uses English for its own strings in any language, which only

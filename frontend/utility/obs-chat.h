@@ -111,6 +111,18 @@ size_t obs_chat_catalog_load_twitch_emotes(struct obs_chat_catalog *catalog, con
  * "provider\tname\turl\n" per emote. Free with obs_chat_string_free. */
 char *obs_chat_catalog_picker(const struct obs_chat_catalog *catalog, const char *filter, size_t limit);
 
+/* Stream info (DRO-BS): a Helix GET /channels answer's title, category
+ * name and id (free each with obs_chat_string_free); false without one. */
+bool obs_chat_channel_info(const char *json, char **title, char **category, char **category_id);
+/* A GET /streams answer's viewers and start (seconds since 1970); false
+ * when offline. */
+bool obs_chat_stream_live(const char *json, uint64_t *viewers, int64_t *started_unix);
+/* A GET /search/categories answer as "id\tname\n" lines. */
+char *obs_chat_categories(const char *json);
+/* The PATCH /channels body; NULL for an empty or too long title. An empty
+ * category_id keeps the category. */
+char *obs_chat_channel_update_body(const char *title, const char *category_id);
+
 /* Twitch sign-in (device code grant, public client). */
 #define OBS_CHAT_TOKEN_GRANTED 0
 #define OBS_CHAT_TOKEN_PENDING 1   /* not approved yet: poll again */

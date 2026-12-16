@@ -16,6 +16,7 @@
 /* docks/ChatDock.cpp */
 #include "frontend/docks/ChatDock.hpp"
 #include "frontend/docks/EmotePicker.hpp"
+#include "frontend/docks/StreamInfoBar.hpp"
 #include "frontend/utility/obs-chat.h"
 
 #include <OBSApp.hpp>
@@ -80,3 +81,27 @@
 #include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
+
+/* docks/StreamInfoBar.cpp */
+#include "frontend/docks/StreamInfoBar.hpp"
+#include "frontend/utility/obs-chat.h"
+
+#include <OBSApp.hpp>
+
+#include <QDateTime>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFormLayout>
+#include <QFrame>
+#include <QHBoxLayout>
+#include <QIcon>
+#include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QPointer>
+#include <QTimer>
+#include <QToolButton>
+#include <QUrl>
+#include <QVBoxLayout>
+
+#include <algorithm>
