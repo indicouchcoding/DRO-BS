@@ -31,6 +31,7 @@
 #include <QHBoxLayout>
 #include <QImage>
 #include <QImageReader>
+#include <QInputDialog>
 #include <QFontMetrics>
 #include <QLabel>
 #include <QLinearGradient>
