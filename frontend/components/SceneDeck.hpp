@@ -16,7 +16,8 @@ class ThumbnailView;
 
 /* DRO-BS scene deck (the "Scene Deck" design): a row of scene tiles with
  * live previews above the canvas. Clicking a tile switches to that scene,
- * or previews it in Studio Mode. The previews come from the app's shared
+ * or previews it in Studio Mode; right-clicking one renames, duplicates,
+ * reorders or removes it without switching. The previews come from the app's shared
  * ThumbnailManager, so the deck adds no render pass of its own. */
 class SceneDeck : public QFrame {
 	Q_OBJECT
@@ -45,6 +46,8 @@ private:
 	std::vector<Tile> tiles;
 
 	void SetTilePixmap(size_t index, const QPixmap &pixmap);
+	/* Rename, duplicate, filters, reorder and remove for one tile. */
+	void ShowTileMenu(size_t index, const QPoint &pos);
 	void RefreshLive();
 	QPixmap TileImage(const QPixmap &pixmap, bool live) const;
 };

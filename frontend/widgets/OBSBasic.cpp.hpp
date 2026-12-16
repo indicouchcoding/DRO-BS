@@ -2283,3 +2283,156 @@ void OBSBasic::InitSceneDeck()
 		sceneDeck->setVisible(show);
 	});
 }
+
+QListWidgetItem *OBSBasic::SceneListItem(obs_source_t *scene) const
+{
+	for (int i = 0; i < ui->scenes->count(); i++) {
+		QListWidgetItem *item = ui->scenes->item(i);
+		if (obs_scene_get_source(GetOBSRef<OBSScene>(item)) == scene) {
+			return item;
+		}
+	}
+	return nullptr;
+}
+
+void OBSBasic::WithDeckSceneSelected(obs_source_t *scene, const std::function<void()> &action)
+{
+	QListWidgetItem *target = SceneListItem(scene);
+	if (!target) {
+		return;
+	}
+	if (target == ui->scenes->currentItem()) {
+		action();
+		return;
+	}
+
+	/* Select it with the list's signals blocked: selecting would switch
+	 * the live scene (or the preview in Studio Mode). */
+	OBSScene was = GetCurrentScene();
+	ui->scenes->blockSignals(true);
+	ui->scenes->setCurrentItem(target);
+	currentScene = GetOBSRef<OBSScene>(target).Get();
+	action();
+
+	/* Back to the scene that was selected; it may have moved, not gone. */
+	ui->scenes->blockSignals(true);
+	if (QListWidgetItem *back = was ? SceneListItem(obs_scene_get_source(was)) : nullptr) {
+		ui->scenes->setCurrentItem(back);
+		currentScene = was.Get();
+	}
+	ui->scenes->blockSignals(false);
+	ui->sources->RefreshItems();
+}
+
+void OBSBasic::DeckRenameScene(obs_source_t *scene)
+{
+	const std::string prev = obs_source_get_name(scene);
+	std::string name;
+	for (;;) {
+		if (!NameDialog::AskForName(this, QTStr("Rename"), QTStr("Basic.Main.AddSceneDlg.Text"), name,
+					    QT_UTF8(prev.c_str())) ||
+		    name == prev) {
+			return;
+		}
+		OBSSourceAutoRelease existing = obs_get_source_by_name(name.c_str());
+		if (name.empty()) {
+			OBSMessageBox::warning(this, QTStr("NoNameEntered.Title"), QTStr("NoNameEntered.Text"));
+		} else if (existing) {
+			OBSMessageBox::warning(this, QTStr("NameExists.Title"), QTStr("NameExists.Text"));
+		} else {
+			break;
+		}
+	}
+
+	auto undo = [prev](const std::string &uuid) {
+		OBSSourceAutoRelease source = obs_get_source_by_uuid(uuid.c_str());
+		obs_source_set_name(source, prev.c_str());
+	};
+	auto redo = [name](const std::string &uuid) {
+		OBSSourceAutoRelease source = obs_get_source_by_uuid(uuid.c_str());
+		obs_source_set_name(source, name.c_str());
+	};
+	const std::string uuid = obs_source_get_uuid(scene);
+	undo_s.add_action(QTStr("Undo.Rename").arg(name.c_str()), undo, redo, uuid, uuid);
+	obs_source_set_name(scene, name.c_str());
+}
+
+/* Like OBS's Duplicate, but it does not switch to the copy: a tile's menu
+ * must never change what is live. */
+void OBSBasic::DeckDuplicateScene(obs_source_t *scene)
+{
+	const QString format = QT_UTF8(obs_source_get_name(scene)) + " %1";
+	int i = 2;
+	for (;;) {
+		OBSSourceAutoRelease taken = obs_get_source_by_name(QT_TO_UTF8(format.arg(i)));
+		if (!taken) {
+			break;
+		}
+		++i;
+	}
+
+	std::string name;
+	for (;;) {
+		if (!NameDialog::AskForName(this, QTStr("Basic.Main.AddSceneDlg.Title"),
+					    QTStr("Basic.Main.AddSceneDlg.Text"), name, format.arg(i))) {
+			return;
+		}
+		OBSSourceAutoRelease existing = obs_get_source_by_name(name.c_str());
+		if (name.empty()) {
+			OBSMessageBox::warning(this, QTStr("NoNameEntered.Title"), QTStr("NoNameEntered.Text"));
+		} else if (existing) {
+			OBSMessageBox::warning(this, QTStr("NameExists.Title"), QTStr("NameExists.Text"));
+		} else {
+			break;
+		}
+	}
+
+	OBSSceneAutoRelease copy = obs_scene_duplicate(obs_scene_from_source(scene), name.c_str(), OBS_SCENE_DUP_REFS);
+	auto undo = [](const std::string &copyName) {
+		OBSSourceAutoRelease source = obs_get_source_by_name(copyName.c_str());
+		obs_source_remove(source);
+	};
+	auto redo = [name](const std::string &original) {
+		OBSSourceAutoRelease source = obs_get_source_by_name(original.c_str());
+		OBSSceneAutoRelease again =
+			obs_scene_duplicate(obs_scene_from_source(source), name.c_str(), OBS_SCENE_DUP_REFS);
+	};
+	undo_s.add_action(QTStr("Undo.Scene.Duplicate").arg(name.c_str()), undo, redo, name,
+			  obs_source_get_name(scene));
+}
+
+void OBSBasic::RunDeckSceneAction(obs_source_t *scene, DeckSceneAction action)
+{
+	if (!scene) {
+		return;
+	}
+	switch (action) {
+	case DeckSceneAction::Rename:
+		DeckRenameScene(scene);
+		break;
+	case DeckSceneAction::Duplicate:
+		DeckDuplicateScene(scene);
+		break;
+	case DeckSceneAction::Filters:
+		CreateFiltersWindow(scene);
+		break;
+	case DeckSceneAction::MoveLeft:
+		WithDeckSceneSelected(scene, [this]() { on_actionSceneUp_triggered(); });
+		break;
+	case DeckSceneAction::MoveRight:
+		WithDeckSceneSelected(scene, [this]() { on_actionSceneDown_triggered(); });
+		break;
+	case DeckSceneAction::MoveFirst:
+		WithDeckSceneSelected(scene, [this]() { MoveSceneToTop(); });
+		break;
+	case DeckSceneAction::MoveLast:
+		WithDeckSceneSelected(scene, [this]() { MoveSceneToBottom(); });
+		break;
+	case DeckSceneAction::Remove:
+		WithDeckSceneSelected(scene, [this]() { RemoveSelectedScene(); });
+		break;
+	}
+	if (sceneDeck) {
+		sceneDeck->Refresh();
+	}
+}
