@@ -146,15 +146,17 @@ class DrobsBranding(unittest.TestCase):
             self.assertIn(line, theme)
 
     def test_menu_bar_shows_drobs_branding(self) -> None:
-        # The emblem and wordmark sit left of File; the health readout right
-        # of Help (the menus themselves stay OBS's).
+        # The emblem and wordmark sit left of File (the menus themselves stay
+        # OBS's). Nothing right of Help: the status bar already shows CPU,
+        # GPU, dropped frames and fps.
         qrc = text("frontend/forms/obs.qrc")
         for image in ("images/drobs-emblem.png", "images/drobs-wordmark.png"):
             self.assertIn(f"<file>{image}</file>", qrc)
             self.assertTrue((ROOT / "frontend/forms" / image).is_file(), image)
         branding = text("frontend/widgets/OBSBasic_Branding.cpp.hpp")
         self.assertIn("Qt::TopLeftCorner", branding)
-        self.assertIn("Qt::TopRightCorner", branding)
+        self.assertNotIn("Qt::TopRightCorner", branding)
+        self.assertNotIn("UpdateDrobsHealth", text("frontend/widgets/OBSBasic.hpp"))
         self.assertIn(":/res/images/drobs-wordmark.png", branding)
         self.assertIn("InitDrobsBranding();", text("frontend/widgets/OBSBasic.cpp.hpp"))
         self.assertIn(
