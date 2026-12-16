@@ -1,0 +1,73 @@
+//! Stream info at the top of the Chat dock: Helix's channel, stream and
+//! category search answers, and the body that edits the title and category.
+
+use obs_chat::stream_info::{
+    channel_update_body, parse_categories, parse_channel, parse_rfc3339, parse_stream,
+};
+
+#[test]
+fn channel_title_and_category() {
+    let json = r#"{"data":[{"broadcaster_id":"141981764","broadcaster_login":"indli",
+        "game_id":"509658","game_name":"Just Chatting","title":"late night chill",
+        "tags":[]}]}"#;
+    let info = parse_channel(json).unwrap();
+    assert_eq!(info.title, "late night chill");
+    assert_eq!(info.category, "Just Chatting");
+    assert_eq!(info.category_id, "509658");
+    assert!(parse_channel(r#"{"data":[]}"#).is_none());
+    assert!(parse_channel("nope").is_none());
+}
+
+#[test]
+fn live_stream_viewers_and_start() {
+    let json = r#"{"data":[{"id":"1","user_id":"141981764","type":"live","viewer_count":38,
+        "started_at":"2026-12-16T15:04:05Z","title":"t"}],"pagination":{}}"#;
+    let live = parse_stream(json).unwrap();
+    assert_eq!(live.viewers, 38);
+    assert_eq!(live.started_unix, 1_797_433_445);
+    /* Offline: Helix answers an empty list. */
+    assert!(parse_stream(r#"{"data":[],"pagination":{}}"#).is_none());
+}
+
+#[test]
+fn rfc3339_times() {
+    assert_eq!(parse_rfc3339("1970-01-01T00:00:00Z"), Some(0));
+    assert_eq!(parse_rfc3339("2000-02-29T12:00:00Z"), Some(951_825_600));
+    assert_eq!(
+        parse_rfc3339("2026-12-16T15:04:05.123Z"),
+        Some(1_797_433_445)
+    );
+    assert_eq!(parse_rfc3339("2026-13-01T00:00:00Z"), None);
+    assert_eq!(parse_rfc3339("yesterday"), None);
+}
+
+#[test]
+fn category_search_results() {
+    let json = r#"{"data":[{"id":"509658","name":"Just Chatting","box_art_url":"x"},
+        {"id":"33214","name":"Fortnite"},{"id":"","name":"Broken"}]}"#;
+    assert_eq!(
+        parse_categories(json),
+        [
+            ("509658".to_owned(), "Just Chatting".to_owned()),
+            ("33214".to_owned(), "Fortnite".to_owned())
+        ]
+    );
+    assert!(parse_categories("{}").is_empty());
+}
+
+#[test]
+fn update_body_checks_the_title() {
+    assert_eq!(
+        channel_update_body("new \"title\"", "509658").as_deref(),
+        Some(r#"{"game_id":"509658","title":"new \"title\""}"#)
+    );
+    /* No category chosen: only the title changes. */
+    assert_eq!(
+        channel_update_body("t", "").as_deref(),
+        Some(r#"{"title":"t"}"#)
+    );
+    assert!(channel_update_body("   ", "1").is_none());
+    /* Twitch allows 140 characters. */
+    assert!(channel_update_body(&"x".repeat(141), "1").is_none());
+    assert!(channel_update_body(&"é".repeat(140), "1").is_some());
+}
