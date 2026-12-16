@@ -654,6 +654,14 @@ not get a line.
   (theme and text: *All*), DROBS. PR
   [indicouchcoding/DRO-BS#15](https://github.com/indicouchcoding/DRO-BS/pull/15),
   [#37](https://github.com/indicouchcoding/DRO-BS/pull/37).
+- **Scene deck.** A row of scene tiles with live previews sits above the
+  canvas: click one to switch scenes (or to preview it in Studio Mode), and
+  the scene on air carries an orange LIVE badge. The previews come from the
+  app's shared thumbnail renderer, so the deck adds no render pass of its
+  own; the live scene's tile refreshes every 1.5 s, the others at the
+  renderer's idle pace, and low-spec mode stops the live refresh. View >
+  Scene Deck hides it. *All*, DROBS. PR
+  [indicouchcoding/DRO-BS#38](https://github.com/indicouchcoding/DRO-BS/pull/38).
 - **Smaller browser source.** The browser source ships Chromium's English
   locale pack only, not all 55 (about 48 MB less to download and install).
   Chromium uses English for its own strings in any language, which only

@@ -6,6 +6,7 @@
 #include "frontend/components/OBSPreviewScalingComboBox.cpp.hpp"
 #include "frontend/components/OBSPreviewScalingLabel.cpp.hpp"
 #include "frontend/components/OBSSourceLabel.cpp.hpp"
+#include "frontend/components/SceneDeck.cpp.hpp"
 #include "frontend/components/SceneTree.cpp.hpp"
 #include "frontend/components/SourceSelectButton.cpp.hpp"
 #include "frontend/components/SourceToolbar.cpp.hpp"
