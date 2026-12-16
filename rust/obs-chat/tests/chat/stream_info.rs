@@ -2,7 +2,7 @@
 //! category search answers, and the body that edits the title and category.
 
 use obs_chat::stream_info::{
-    channel_update_body, parse_categories, parse_channel, parse_rfc3339, parse_stream,
+    channel_update_body, new_follows, parse_categories, parse_channel, parse_rfc3339, parse_stream,
 };
 
 #[test]
@@ -70,4 +70,29 @@ fn update_body_checks_the_title() {
     /* Twitch allows 140 characters. */
     assert!(channel_update_body(&"x".repeat(141), "1").is_none());
     assert!(channel_update_body(&"é".repeat(140), "1").is_some());
+}
+
+const FOLLOWERS: &str = r#"{"total":3,"data":[
+  {"user_id":"3","user_login":"cara","user_name":"Cara","followed_at":"2026-12-16T15:10:00Z"},
+  {"user_id":"2","user_login":"bo","user_name":"Bo","followed_at":"2026-12-16T15:05:00Z"},
+  {"user_id":"1","user_login":"al","user_name":"Al","followed_at":"2026-12-16T15:00:00Z"}
+],"pagination":{}}"#;
+
+#[test]
+fn the_first_follower_list_is_only_a_baseline() {
+    /* Opening DRO-BS must not replay old follows into Activity. */
+    let mut newest = None;
+    assert!(new_follows(FOLLOWERS, &mut newest).is_empty());
+    assert_eq!(newest, parse_rfc3339("2026-12-16T15:10:00Z"));
+}
+
+#[test]
+fn later_lists_bring_only_new_follows_oldest_first() {
+    let mut newest = parse_rfc3339("2026-12-16T15:00:00Z");
+    assert_eq!(new_follows(FOLLOWERS, &mut newest), ["Bo", "Cara"]);
+    assert_eq!(newest, parse_rfc3339("2026-12-16T15:10:00Z"));
+    assert!(new_follows(FOLLOWERS, &mut newest).is_empty());
+    /* An answer Twitch could not give keeps the baseline. */
+    assert!(new_follows("{}", &mut newest).is_empty());
+    assert_eq!(newest, parse_rfc3339("2026-12-16T15:10:00Z"));
 }

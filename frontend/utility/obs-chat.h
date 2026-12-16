@@ -122,6 +122,10 @@ char *obs_chat_categories(const char *json);
 /* The PATCH /channels body; NULL for an empty or too long title. An empty
  * category_id keeps the category. */
 char *obs_chat_channel_update_body(const char *title, const char *category_id);
+/* New follows in a GET /channels/followers answer since *newest (-1 before
+ * the first, which is only a baseline), one name per line, oldest first;
+ * updates *newest. */
+char *obs_chat_new_follows(const char *json, int64_t *newest);
 
 /* Twitch sign-in (device code grant, public client). */
 #define OBS_CHAT_TOKEN_GRANTED 0
