@@ -2,6 +2,7 @@
 
 #include "frontend/build/frontend-widgets.pch.hpp"
 
+#include "frontend/widgets/OBSBasic_Branding.cpp.hpp"
 #include "frontend/widgets/OBSBasic_ContextToolbar.cpp.hpp"
 #include "frontend/widgets/OBSBasic_DeviceBusy.cpp.hpp"
 #include "frontend/widgets/OBSBasic_Docks.cpp.hpp"
