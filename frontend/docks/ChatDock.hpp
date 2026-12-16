@@ -23,6 +23,7 @@ class EmotePicker;
 class OBSBasic;
 class QLabel;
 class QLineEdit;
+class QMenu;
 class QMovie;
 class QNetworkReply;
 class QNetworkAccessManager;
@@ -92,6 +93,7 @@ private:
 		QString after; /* ": text" */
 	};
 
+	QWidget *channelRow = nullptr;
 	QLineEdit *channelEdit = nullptr;
 	QPushButton *connectButton = nullptr;
 	QLabel *status = nullptr;
@@ -183,6 +185,10 @@ private:
 	void OnSocketGone();
 	void ScheduleRetry();
 	void SetStatus(const QString &text, bool error = false);
+	/* The channel row shows only while no channel is read. */
+	void UpdateChannelUi();
+	void AskForChannel();
+	void AddChannelActions(QMenu &menu);
 
 	void Handle(const obs_chat_event *event);
 	void HandleMessage(const obs_chat_event *event);

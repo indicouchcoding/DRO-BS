@@ -21,6 +21,25 @@ class ChatSendRow(unittest.TestCase):
         order = [row.index(f"sendRow->addWidget({w}") for w in ("accountButton", "input", "emoteButton")]
         self.assertEqual(order, sorted(order))
 
+    def test_channel_row_only_until_a_channel_is_read(self):
+        # Once chat reads a channel, the Twitch button's menu changes or
+        # leaves it; the row comes back only with no channel (or no Twitch
+        # button), and status lines only for errors.
+        self.assertIn("channelRow = new QWidget", DOCK)
+        update = DOCK[DOCK.index("void ChatDock::UpdateChannelUi") :]
+        update = update[: update.index("\n}\n")]
+        self.assertIn("channelRow->setVisible(!wanted || !TwitchSignInAvailable())", update)
+        status = DOCK[DOCK.index("void ChatDock::SetStatus") :]
+        status = status[: status.index("\n}\n")]
+        self.assertIn("status->setVisible(error || !wanted)", status)
+        self.assertIn("DROBS.Chat.ChangeChannel", DOCK)
+        self.assertIn("DROBS.Chat.Leave", DOCK)
+
+    def test_signed_in_without_a_channel_reads_your_own(self):
+        validate = DOCK[DOCK.index("void ChatDock::ValidateTwitch") :]
+        validate = validate[: validate.index("\nvoid ChatDock::")]
+        self.assertIn("Connect(twitchLogin)", validate)
+
     def test_picker_stays_light(self):
         # Still images only, fetched when scrolled into view.
         self.assertNotIn("QMovie", PICKER)

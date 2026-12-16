@@ -241,14 +241,19 @@ ChatDock::ChatDock(OBSBasic *main) : QDockWidget(main)
 	auto *layout = new QVBoxLayout(content);
 	layout->setContentsMargins(4, 4, 4, 4);
 
-	auto *top = new QHBoxLayout();
-	channelEdit = new QLineEdit(content);
+	/* Only until a channel is read: then the Twitch button's menu changes
+	 * or leaves it. */
+	channelRow = new QWidget(content);
+	auto *top = new QHBoxLayout(channelRow);
+	top->setContentsMargins(0, 0, 0, 0);
+	channelEdit = new QLineEdit(channelRow);
 	channelEdit->setPlaceholderText(QTStr("DROBS.Chat.ChannelPlaceholder"));
-	connectButton = new QPushButton(QTStr("DROBS.Chat.Connect"), content);
+	connectButton = new QPushButton(QTStr("DROBS.Chat.Connect"), channelRow);
 	top->addWidget(channelEdit, 1);
 	top->addWidget(connectButton);
-	layout->addLayout(top);
+	layout->addWidget(channelRow);
 
+	/* Errors and the first-run intro only. */
 	status = new QLabel(content);
 	status->setWordWrap(true);
 	layout->addWidget(status);
@@ -349,6 +354,7 @@ ChatDock::ChatDock(OBSBasic *main) : QDockWidget(main)
 		channelEdit->setText(QString::fromUtf8(saved));
 		Connect(channelEdit->text());
 	} else {
+		UpdateChannelUi();
 		SetStatus(QTStr("DROBS.Chat.Intro"));
 	}
 }
@@ -428,18 +434,19 @@ void ChatDock::AccountClicked()
 		UpdateTwitchUi();
 		return;
 	}
-	if (accessToken.isEmpty()) {
-		StartTwitchSignIn();
-		return;
-	}
 	QMenu menu(this);
-	menu.addAction(QTStr("DROBS.Chat.Twitch.SignedIn").arg(twitchLogin))->setEnabled(false);
-	menu.addSeparator();
-	menu.addAction(QTStr("DROBS.Chat.Twitch.Reconnect"), this, [this]() {
-		SignOutTwitch();
-		StartTwitchSignIn();
-	});
-	menu.addAction(QTStr("DROBS.Chat.Twitch.SignOut"), this, &ChatDock::SignOutTwitch);
+	if (accessToken.isEmpty()) {
+		menu.addAction(QTStr("DROBS.Chat.Twitch.Connect"), this, &ChatDock::StartTwitchSignIn);
+	} else {
+		menu.addAction(QTStr("DROBS.Chat.Twitch.SignedIn").arg(twitchLogin))->setEnabled(false);
+		menu.addSeparator();
+		menu.addAction(QTStr("DROBS.Chat.Twitch.Reconnect"), this, [this]() {
+			SignOutTwitch();
+			StartTwitchSignIn();
+		});
+		menu.addAction(QTStr("DROBS.Chat.Twitch.SignOut"), this, &ChatDock::SignOutTwitch);
+	}
+	AddChannelActions(menu);
 	menu.exec(accountButton->mapToGlobal(QPoint(0, 0)) - QPoint(0, menu.sizeHint().height()));
 }
 
@@ -696,6 +703,11 @@ void ChatDock::ValidateTwitch(bool retried)
 			config_t *user = App()->GetUserConfig();
 			config_set_string(user, "DROBS", "TwitchLogin", twitchLogin.toUtf8().constData());
 			config_set_string(user, "DROBS", "TwitchUserId", twitchUserId.toUtf8().constData());
+			/* Signed in with no channel chosen: read your own (not after
+			 * the user left chat on purpose). */
+			if (!wanted && !twitchLogin.isEmpty() && !config_get_bool(user, "DROBS", "ChatLeft")) {
+				Connect(twitchLogin);
+			}
 		}
 		UpdateTwitchUi();
 		UpdateSendUi();
@@ -970,6 +982,44 @@ void ChatDock::SetStatus(const QString &text, bool error)
 {
 	status->setText(text);
 	status->setStyleSheet(error ? "color: rgb(220, 60, 60);" : QString());
+	/* "Reading #channel" says what the dock already shows. */
+	status->setVisible(error || !wanted);
+}
+
+void ChatDock::UpdateChannelUi()
+{
+	/* A build without the Twitch button keeps the row: it is the only way
+	 * to change channels there. */
+	channelRow->setVisible(!wanted || !TwitchSignInAvailable());
+	connectButton->setText(QTStr(wanted ? "DROBS.Chat.Disconnect" : "DROBS.Chat.Connect"));
+	channelEdit->setEnabled(!wanted);
+}
+
+void ChatDock::AskForChannel()
+{
+	bool ok = false;
+	const QString typed = QInputDialog::getText(this, QTStr("DROBS.Chat.ChangeChannel"),
+						    QTStr("DROBS.Chat.ChannelPlaceholder"), QLineEdit::Normal, channel,
+						    &ok);
+	if (ok && !typed.trimmed().isEmpty()) {
+		Connect(typed);
+	}
+}
+
+/* Changing and leaving the channel read, under the account items. */
+void ChatDock::AddChannelActions(QMenu &menu)
+{
+	if (!wanted) {
+		return;
+	}
+	menu.addSeparator();
+	menu.addAction(QTStr("DROBS.Chat.ChangeChannel"), this, &ChatDock::AskForChannel);
+	menu.addAction(QTStr("DROBS.Chat.Leave").arg(channel), this, [this]() {
+		Disconnect();
+		config_t *user = App()->GetUserConfig();
+		config_remove_value(user, "DROBS", "ChatChannel");
+		config_set_bool(user, "DROBS", "ChatLeft", true);
+	});
 }
 
 void ChatDock::Connect(const QString &typed)
@@ -984,13 +1034,13 @@ void ChatDock::Connect(const QString &typed)
 
 	channelEdit->setText(channel);
 	config_set_string(App()->GetUserConfig(), "DROBS", "ChatChannel", channel.toUtf8().constData());
+	config_set_bool(App()->GetUserConfig(), "DROBS", "ChatLeft", false);
 
 	Disconnect();
 	wanted = true;
 	retrySeconds = 2;
 	useTls = QSslSocket::supportsSsl();
-	connectButton->setText(QTStr("DROBS.Chat.Disconnect"));
-	channelEdit->setEnabled(false);
+	UpdateChannelUi();
 	lines.clear();
 	view->clear();
 	LoadChannelEmotes(QString());
@@ -1011,8 +1061,7 @@ void ChatDock::Disconnect()
 	buffer.clear();
 	CloseSevenTvStream();
 	UpdateSendUi();
-	connectButton->setText(QTStr("DROBS.Chat.Connect"));
-	channelEdit->setEnabled(true);
+	UpdateChannelUi();
 	if (!channel.isEmpty()) {
 		SetStatus(QTStr("DROBS.Chat.Disconnected"));
 	}
