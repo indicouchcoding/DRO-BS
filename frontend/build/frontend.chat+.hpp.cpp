@@ -2,4 +2,5 @@
 
 #include "frontend/build/frontend-chat.pch.hpp"
 
+#include "frontend/docks/ActivityDock.cpp.hpp"
 #include "frontend/docks/ChatDock.cpp.hpp"

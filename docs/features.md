@@ -662,6 +662,15 @@ not get a line.
   renderer's idle pace, and low-spec mode stops the live refresh. View >
   Scene Deck hides it. *All*, DROBS. PR
   [indicouchcoding/DRO-BS#38](https://github.com/indicouchcoding/DRO-BS/pull/38).
+- **DRO-BS dock layout and Activity.** Reset Docks (and a new install's
+  first start) arranges the docks as the "Scene Deck" design:
+  Destinations, the controls, Layers (the Sources dock) and the transitions
+  down the left, the mixer under the canvas, Activity right of the canvas
+  and Chat at the far right; the scene deck shows the scenes, so their dock
+  waits in the Docks menu. The Activity dock lists the subs, gifted subs,
+  raids and cheers the Chat dock reads, newest first, as the name and what
+  they did with the time. *All*, DROBS. PR
+  [indicouchcoding/DRO-BS#39](https://github.com/indicouchcoding/DRO-BS/pull/39).
 - **One-line mixer rows.** A horizontal audio mixer shows each source on
   one line, as in the "Scene Deck" design: mute and monitor, the name, the
   meter over a full-width volume slider, and the volume in dB. The
@@ -699,7 +708,7 @@ not get a line.
   is hidden); clicking it explains the fix and offers Low-Spec Mode or
   Optimize for This PC. *All*, DROBS. PR
   [indicouchcoding/DRO-BS#14](https://github.com/indicouchcoding/DRO-BS/pull/14).
-- **Multi-streaming.** The Multistream dock (Docks > Multistream) sends the
+- **Multi-streaming.** The Destinations dock (Docks > Destinations) sends the
   stream to more platforms at once: Twitch, YouTube, Kick, Facebook or any
   RTMP/RTMPS server. Each destination reuses the main stream's encoder, so
   it costs upload bandwidth only, no CPU or GPU; it starts and stops with

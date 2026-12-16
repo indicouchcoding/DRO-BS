@@ -854,6 +854,15 @@ private:
 	void InitSceneDeck();
 
 	/* -------------------------------------
+	 * MARK: - OBSBasic_DrobsLayout (DROBS)
+	 * -------------------------------------
+	 */
+private:
+	/* The "Scene Deck" design's dock layout, after the upstream default
+	 * (Reset Docks, a new install's first start). */
+	void ApplyDrobsDockLayout();
+
+	/* -------------------------------------
 	 * MARK: - OBSBasic_LowSpec (DROBS)
 	 * -------------------------------------
 	 */

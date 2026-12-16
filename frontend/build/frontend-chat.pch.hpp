@@ -5,6 +5,14 @@
 
 #pragma once
 
+/* docks/ActivityDock.cpp */
+#include "frontend/docks/ActivityDock.hpp"
+
+#include <QHeaderView>
+#include <QTime>
+#include <QTreeWidget>
+#include <QVBoxLayout>
+
 /* docks/ChatDock.cpp */
 #include "frontend/docks/ChatDock.hpp"
 #include "frontend/utility/obs-chat.h"

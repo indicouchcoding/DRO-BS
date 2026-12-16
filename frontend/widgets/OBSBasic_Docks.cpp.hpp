@@ -95,6 +95,7 @@ void OBSBasic::on_resetDocks_triggered(bool force)
 	ui->sideDocks->setChecked(true);
 
 	dockLayout->Reset();
+	ApplyDrobsDockLayout();
 
 	activateWindow();
 }

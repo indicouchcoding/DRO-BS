@@ -1027,7 +1027,9 @@ void OBSBasic::OBSInit()
 	MultistreamDock::Create(this);
 #endif
 #ifdef OBS_CHAT
-	ChatDock::Create(this);
+	ChatDock *chat = ChatDock::Create(this);
+	ActivityDock *activity = ActivityDock::Create(this);
+	connect(chat, &ChatDock::Activity, activity, &ActivityDock::Add);
 #endif
 
 	disableSaving--;
