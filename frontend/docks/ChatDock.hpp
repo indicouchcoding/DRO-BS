@@ -162,7 +162,7 @@ private:
 	void UpdateSendUi();
 	void UpdateStreamInfo();
 	void Helix(const QByteArray &verb, const QString &url, const QByteArray &body,
-		   std::function<void(int, const QByteArray &)> done, bool retried = false);
+		   const std::function<void(int, const QByteArray &)> &done, bool retried = false);
 	void SendTyped();
 	void SendChat(const QString &text, bool retried = false);
 	void SendFinished(int outcome, const QString &why, int httpStatus, const QString &text, bool canRetry);

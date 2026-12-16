@@ -804,7 +804,7 @@ void ChatDock::RetrySendAfterRefresh(const QString &text)
 
 /* A Helix request as the signed-in user; a 401 refreshes the token once. */
 void ChatDock::Helix(const QByteArray &verb, const QString &url, const QByteArray &body,
-		     std::function<void(int, const QByteArray &)> done, bool retried)
+		     const std::function<void(int, const QByteArray &)> &done, bool retried)
 {
 	if (accessToken.isEmpty()) {
 		done(401, QByteArray());
