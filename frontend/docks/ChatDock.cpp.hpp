@@ -218,12 +218,13 @@ void ChatView::Loaded(const QUrl &url, const QByteArray &bytes)
 	viewport()->update();
 }
 
-void ChatDock::Create(OBSBasic *main)
+ChatDock *ChatDock::Create(OBSBasic *main)
 {
 	auto *dock = new ChatDock(main);
 	main->AddDockWidget(dock, Qt::RightDockWidgetArea);
 	/* The saved dock layout shows it again if the user had it open. */
 	dock->setVisible(false);
+	return dock;
 }
 
 ChatDock::ChatDock(OBSBasic *main) : QDockWidget(main)
@@ -1011,6 +1012,25 @@ QString ChatDock::AlertHeadline(const obs_chat_event *event)
 	}
 }
 
+QString ChatDock::ActivityText(const obs_chat_event *event)
+{
+	const uint64_t count = obs_chat_event_number(event, OBS_CHAT_NUMBER_COUNT);
+	switch (obs_chat_event_kind(event)) {
+	case OBS_CHAT_EVENT_SUB: {
+		const uint64_t months = obs_chat_event_number(event, OBS_CHAT_NUMBER_MONTHS);
+		return months > 1 ? QTStr("DROBS.Activity.Resub").arg(months) : QTStr("DROBS.Activity.Sub");
+	}
+	case OBS_CHAT_EVENT_GIFT:
+		return QTStr("DROBS.Activity.Gift").arg(Str(event, OBS_CHAT_FIELD_RECIPIENT));
+	case OBS_CHAT_EVENT_GIFT_BOMB:
+		return QTStr("DROBS.Activity.GiftBomb").arg(count);
+	case OBS_CHAT_EVENT_RAID:
+		return QTStr("DROBS.Activity.Raid").arg(count);
+	default:
+		return QString();
+	}
+}
+
 QString ChatDock::HighlightHtml(const QString &headline)
 {
 	return QString("<span style=\"background-color:#3b2763; color:#ffffff\">&nbsp;%1&nbsp;</span>").arg(headline);
@@ -1027,6 +1047,7 @@ void ChatDock::HandleMessage(const obs_chat_event *event)
 	line.before = BadgesHtml(event);
 	if (const uint64_t bits = obs_chat_event_number(event, OBS_CHAT_NUMBER_BITS)) {
 		line.before = HighlightHtml(QTStr("DROBS.Chat.Cheer").arg(bits)) + " " + line.before;
+		emit Activity(line.display, QTStr("DROBS.Activity.Cheer").arg(bits));
 	}
 	const QString text = TextHtml(event);
 	if (obs_chat_event_number(event, OBS_CHAT_NUMBER_ACTION)) {
@@ -1043,6 +1064,10 @@ void ChatDock::HandleAlert(const obs_chat_event *event)
 	line.id = Str(event, OBS_CHAT_FIELD_ID);
 	line.login = Str(event, OBS_CHAT_FIELD_LOGIN);
 	line.before = HighlightHtml(AlertHeadline(event));
+	const QString activity = ActivityText(event);
+	if (!activity.isEmpty()) {
+		emit Activity(Str(event, OBS_CHAT_FIELD_DISPLAY), activity);
+	}
 	const QString text = TextHtml(event);
 	if (!text.isEmpty()) {
 		line.after = " " + text;

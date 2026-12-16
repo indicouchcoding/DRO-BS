@@ -27,6 +27,7 @@
   ],
   "CHAT": [
     "build/frontend.chat+.hpp.cpp",
+    "docks/ActivityDock.hpp",
     "docks/ChatDock.hpp"
   ],
   "DOCK_LAYOUT_RUST_HEADER": [

@@ -72,6 +72,9 @@ void OBSBasic::InitDrobsBranding()
 	healthLabel->setContentsMargins(10, 0, 12, 0);
 	bar->setCornerWidget(healthLabel, Qt::TopRightCorner);
 
+	/* The design calls the Sources dock "Layers". */
+	ui->sourcesDock->setWindowTitle(QTStr("DROBS.Layers"));
+
 	QTimer *timer = new QTimer(this);
 	connect(timer, &QTimer::timeout, this, &OBSBasic::UpdateDrobsHealth);
 	timer->start(kHealthIntervalMs);
