@@ -1020,6 +1020,7 @@ void OBSBasic::OBSInit()
 
 	InitLowSpecMode();
 	InitDrobsBranding();
+	InitSceneDeck();
 
 #ifdef OBS_MULTISTREAM
 	/* Before the dock layout is restored, so it reopens where it was. */
@@ -2261,3 +2262,22 @@ void OBSBasic::on_actionOpenPluginManager_triggered()
 #undef SHUTDOWN_SEPARATOR
 #undef UNSUPPORTED_ERROR
 #undef UNKNOWN_ERROR
+
+void OBSBasic::InitSceneDeck()
+{
+	config_set_default_bool(App()->GetUserConfig(), "DROBS", "SceneDeck", true);
+
+	sceneDeck = new SceneDeck(this);
+	ui->verticalLayout->insertWidget(0, sceneDeck);
+	const bool show = config_get_bool(App()->GetUserConfig(), "DROBS", "SceneDeck");
+	sceneDeck->setVisible(show);
+
+	QAction *toggle = new QAction(QTStr("DROBS.SceneDeck"), this);
+	toggle->setCheckable(true);
+	toggle->setChecked(show);
+	ui->viewMenu->insertAction(ui->stats, toggle);
+	connect(toggle, &QAction::toggled, this, [this](bool show) {
+		config_set_bool(App()->GetUserConfig(), "DROBS", "SceneDeck", show);
+		sceneDeck->setVisible(show);
+	});
+}

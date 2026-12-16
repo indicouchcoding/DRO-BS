@@ -121,6 +121,12 @@
 /* components/OBSSourceLabel.cpp */
 #include "frontend/components/OBSSourceLabel.hpp"
 
+/* components/SceneDeck.cpp */
+#include "frontend/components/SceneDeck.hpp"
+
+#include <QSignalBlocker>
+#include <QToolButton>
+
 /* components/SceneTree.cpp */
 #include "frontend/components/SceneTree.hpp"
 
