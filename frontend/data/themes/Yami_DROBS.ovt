@@ -1,8 +1,9 @@
 /* ------------------------------------------------------------------------- *
- * DRO-BS: the default look of DRO-BS. Orange from the DRO-BS emblem on the
- * emblem's near-black. It only changes Yami's color variables and adds no
- * style rules, so it costs no more to draw than Yami itself, which matters
- * on the older PCs DROBS is built for.
+ * DRO-BS: the default look of DRO-BS (the "Scene Deck" design). Graphite
+ * panels on a near-black window, the emblem's orange as the one accent,
+ * softer text and rounder corners. It only changes Yami's variables and adds
+ * no style rules, so it costs no more to draw than Yami itself, which
+ * matters on the older PCs DRO-BS is built for.
  * ------------------------------------------------------------------------- */
 
 @OBSThemeMeta {
@@ -14,19 +15,21 @@
 }
 
 @OBSThemeVars {
-    /* Neutral greys, from the emblem's black tile. */
-    --grey1: #5E5E5E;
-    --grey2: #4D4D4D;
-    --grey3: #3D3D3D;
-    --grey4: #303030;
-    --grey5: #262626;
-    --grey6: #1E1E1E;
-    --grey7: #161616;
-    --grey8: #0E0E0E;
+    /* Graphite: a cool, slightly blue grey. grey7 is the window, grey6 the
+     * panels (docks, lists), grey5 raised controls, grey4 their borders. */
+    --grey1: #5A5F6A;
+    --grey2: #4A4F5A;
+    --grey3: #3A3F4A;
+    --grey4: #2E323C;
+    --grey5: #1D2027;
+    --grey6: #15171C;
+    --grey7: #0D0E11;
+    --grey8: #0A0B0D;
 
-    /* The emblem's orange. White text stays readable on --primary. */
-    --orange1: #FF9A52;
-    --orange2: #F2741F;
+    /* The emblem's orange. --primary stays dark enough for white text on
+     * selected list rows (4.3:1); the bright orange is for hover and focus. */
+    --orange1: #FF8A4C;
+    --orange2: #FF6B1A;
     --orange3: #C9520C;
     --orange4: #A2420A;
     --orange5: #7A3108;
@@ -44,5 +47,35 @@
     --primary_dark: var(--orange4);
     --primary_darker: var(--orange5);
 
-    --bg_preview: #0A0A0A;
+    --bg_preview: var(--grey8);
+
+    /* Off-white text and a muted grey that still reads on the panels
+     * (#9AA0AA on #15171C is 6.6:1). */
+    --text: #ECEDEF;
+    --text_light: #ECEDEF;
+    --text_muted: #9AA0AA;
+
+    /* Controls sit one step above the panels with a thin border. */
+    --input_bg: var(--grey5);
+    --input_bg_hover: var(--grey4);
+    --input_bg_focus: var(--grey8);
+    --input_border: var(--grey4);
+    --input_border_hover: var(--grey3);
+    --button_bg_hover: var(--grey4);
+    --button_bg_down: var(--grey8);
+    --button_border: var(--grey4);
+    --button_border_hover: var(--grey3);
+    --border_color: var(--grey5);
+    --list_item_bg_hover: var(--grey4);
+
+    /* Rounder corners. */
+    --border_radius: 8px;
+    --border_radius_small: 6px;
+    --border_radius_large: 12px;
+
+    --scrollbar_handle: var(--grey4);
+    --scrollbar_bg: var(--grey6);
+    --scrollbar_hover: var(--grey3);
+    --scrollbar_down: var(--grey2);
+    --scrollbar_border: var(--grey6);
 }

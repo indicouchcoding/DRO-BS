@@ -164,6 +164,10 @@
 
 #include <widgets/OBSBasicStats.hpp>
 
+/* widgets/OBSBasic_Branding.cpp */
+#include <QMenuBar>
+#include <QPixmap>
+
 /* widgets/OBSBasic_LowSpec.cpp */
 #include <components/VolumeMeter.hpp>
 #include <utility/HardwareProfile.hpp>

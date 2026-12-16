@@ -130,6 +130,38 @@ class DrobsBranding(unittest.TestCase):
             height = abs(int.from_bytes(data[22:26], "little", signed=True))
             self.assertEqual((width, height), size, rel)
 
+    def test_drobs_theme_is_the_scene_deck_look(self) -> None:
+        # The "Scene Deck" design: graphite panels on a near-black window,
+        # the emblem's orange, off-white text, rounder corners.
+        theme = text("frontend/data/themes/Yami_DROBS.ovt")
+        for line in (
+            "--grey7: #0D0E11;",
+            "--grey6: #15171C;",
+            "--grey5: #1D2027;",
+            "--orange2: #FF6B1A;",
+            "--text: #ECEDEF;",
+            "--text_muted: #9AA0AA;",
+            "--border_radius: 8px;",
+        ):
+            self.assertIn(line, theme)
+
+    def test_menu_bar_shows_drobs_branding(self) -> None:
+        # The emblem and wordmark sit left of File; the health readout right
+        # of Help (the menus themselves stay OBS's).
+        qrc = text("frontend/forms/obs.qrc")
+        for image in ("images/drobs-emblem.png", "images/drobs-wordmark.png"):
+            self.assertIn(f"<file>{image}</file>", qrc)
+            self.assertTrue((ROOT / "frontend/forms" / image).is_file(), image)
+        branding = text("frontend/widgets/OBSBasic_Branding.cpp.hpp")
+        self.assertIn("Qt::TopLeftCorner", branding)
+        self.assertIn("Qt::TopRightCorner", branding)
+        self.assertIn(":/res/images/drobs-wordmark.png", branding)
+        self.assertIn("InitDrobsBranding();", text("frontend/widgets/OBSBasic.cpp.hpp"))
+        self.assertIn(
+            '#include "frontend/widgets/OBSBasic_Branding.cpp.hpp"',
+            text("frontend/build/frontend.widgets-2+.hpp.cpp"),
+        )
+
     def test_tray_icons_match_app_icon(self) -> None:
         # The tray icons are the app icon plus a pause or record badge, so
         # their top third (no badge there) matches the app icon's.

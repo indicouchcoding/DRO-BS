@@ -1019,6 +1019,7 @@ void OBSBasic::OBSInit()
 	}
 
 	InitLowSpecMode();
+	InitDrobsBranding();
 	InitSceneDeck();
 
 #ifdef OBS_MULTISTREAM
