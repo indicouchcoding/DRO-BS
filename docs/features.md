@@ -695,8 +695,8 @@ not get a line.
 - **DRO-BS look and name.** New installs open in the DRO-BS theme (the
   "Scene Deck" design: graphite panels, the emblem's orange, off-white text
   and rounder corners; colors only, so it draws as fast as Yami). The menu
-  bar carries the DRO-BS emblem and wordmark, and a health readout (CPU,
-  GPU, the stream's dropped frames, fps) that turns yellow when they slip.
+  bar carries the DRO-BS emblem and wordmark (CPU, GPU, dropped frames and
+  fps stay in the status bar).
   The window title, About box, English UI text, MSI installer, Start menu
   shortcut, .exe details and release title spell the name DRO-BS; the
   installer pages and the recording and paused tray icons carry the emblem;
@@ -735,6 +735,13 @@ not get a line.
   images and downloads only what is on screen. Connecting asks Twitch once
   for emotes, followers and stream title permissions too. *All*, DROBS. PR
   [indicouchcoding/DRO-BS#42](https://github.com/indicouchcoding/DRO-BS/pull/42).
+- **Less chrome in Chat and the menu bar.** The Chat dock's channel row
+  and "Reading #channel" line hide once a channel is read; the Twitch
+  button's menu changes or leaves the channel, and connecting Twitch with no
+  channel chosen reads your own. Status lines show only for errors. The menu
+  bar's health readout is gone: the status bar already shows CPU, GPU,
+  dropped frames and fps. *All*, DROBS. PR
+  [indicouchcoding/DRO-BS#43](https://github.com/indicouchcoding/DRO-BS/pull/43).
 - **Smaller browser source.** The browser source ships Chromium's English
   locale pack only, not all 55 (about 48 MB less to download and install).
   Chromium uses English for its own strings in any language, which only
