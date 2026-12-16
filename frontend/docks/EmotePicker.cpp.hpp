@@ -96,7 +96,8 @@ void EmotePicker::Refill()
 {
 	grid->clear();
 	const QString listing = lister ? lister(search->text()) : QString();
-	for (const QString &line : listing.split('\n', Qt::SkipEmptyParts)) {
+	const QStringList lines = listing.split('\n', Qt::SkipEmptyParts);
+	for (const QString &line : lines) {
 		const QStringList parts = line.split('\t');
 		if (parts.size() != 3) {
 			continue;

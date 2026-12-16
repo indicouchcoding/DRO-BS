@@ -501,8 +501,8 @@ void ChatDock::TwitchEmotesArrived(QNetworkReply *reply, const QString &forKey, 
 	if (forKey != twitchEmotesFor) {
 		return;
 	}
-	const int status = HttpStatus(reply);
-	if (status == 401 && !retried) {
+	const int httpStatus = HttpStatus(reply);
+	if (httpStatus == 401 && !retried) {
 		RefreshTwitchToken([this, cursor, page](bool ok) {
 			if (ok) {
 				LoadTwitchEmotes(cursor, page, true);
@@ -510,8 +510,8 @@ void ChatDock::TwitchEmotesArrived(QNetworkReply *reply, const QString &forKey, 
 		});
 		return;
 	}
-	if (status != 200) {
-		blog(LOG_INFO, "[Chat] Twitch emotes: HTTP %d", status);
+	if (httpStatus != 200) {
+		blog(LOG_INFO, "[Chat] Twitch emotes: HTTP %d", httpStatus);
 		twitchEmotesFor.clear();
 		return;
 	}
