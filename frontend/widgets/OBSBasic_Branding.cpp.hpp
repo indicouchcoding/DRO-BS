@@ -102,7 +102,8 @@ void OBSBasic::InitDrobsCustomize()
 	/* Tick the theme in use, which Settings may have changed. */
 	connect(menu, &QMenu::aboutToShow, this, [group]() {
 		const OBSTheme *theme = App()->GetTheme();
-		for (QAction *action : group->actions()) {
+		const QList<QAction *> actions = group->actions();
+		for (QAction *action : actions) {
 			action->setChecked(theme && action->data().toString() == theme->id);
 		}
 	});
