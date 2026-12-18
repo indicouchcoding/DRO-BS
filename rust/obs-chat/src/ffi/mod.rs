@@ -1078,3 +1078,255 @@ pub unsafe extern "C" fn obs_chat_new_follows(
     }
     owned(out)
 }
+
+// ---- WebSocket (EventSub, Kick chat) ----
+
+/// `obs_chat_ws_reader_next`: no whole frame yet.
+pub const OBS_CHAT_WS_NONE: c_int = -1;
+/// `obs_chat_ws_reader_next`: the peer broke the protocol; close.
+pub const OBS_CHAT_WS_ERROR: c_int = -2;
+
+fn bytes_out(bytes: Vec<u8>, len: *mut usize) -> *mut u8 {
+    let boxed = bytes.into_boxed_slice();
+    // SAFETY: the caller's contract: `len` is null or writable.
+    if let Some(slot) = unsafe { len.as_mut() } {
+        *slot = boxed.len();
+    }
+    Box::into_raw(boxed).cast::<u8>()
+}
+
+/// # Safety
+/// `data` is null or `len` readable bytes.
+unsafe fn bytes_in<'a>(data: *const u8, len: usize) -> &'a [u8] {
+    if data.is_null() || len == 0 {
+        return &[];
+    }
+    // SAFETY: the caller's contract.
+    unsafe { std::slice::from_raw_parts(data, len) }
+}
+
+/// A masked client frame (`mask` big-endian) of `len` bytes from `data`;
+/// its size in `*out_len`. Free with `obs_chat_ws_bytes_free`.
+///
+/// # Safety
+/// `data` is null or `len` readable bytes; `out_len` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_chat_ws_frame(
+    opcode: c_int,
+    data: *const u8,
+    len: usize,
+    mask: u32,
+    out_len: *mut usize,
+) -> *mut u8 {
+    // SAFETY: the caller's contract.
+    let payload = unsafe { bytes_in(data, len) };
+    let frame = crate::websocket::client_frame((opcode & 0x0F) as u8, payload, mask.to_be_bytes());
+    bytes_out(frame, out_len)
+}
+
+/// # Safety
+/// `bytes` is null or from this crate with its `len`, not yet freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_chat_ws_bytes_free(bytes: *mut u8, len: usize) {
+    if !bytes.is_null() {
+        // SAFETY: the caller's contract: it came from Box<[u8]>::into_raw.
+        drop(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(bytes, len)) });
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn obs_chat_ws_reader_new() -> *mut crate::websocket::Reader {
+    Box::into_raw(Box::default())
+}
+
+/// # Safety
+/// `reader` is null or from `obs_chat_ws_reader_new`, not yet freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_chat_ws_reader_free(reader: *mut crate::websocket::Reader) {
+    if !reader.is_null() {
+        // SAFETY: the caller's contract.
+        drop(unsafe { Box::from_raw(reader) });
+    }
+}
+
+/// Bytes read from the socket.
+///
+/// # Safety
+/// `reader` is live; `data` is null or `len` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_chat_ws_reader_push(
+    reader: *mut crate::websocket::Reader,
+    data: *const u8,
+    len: usize,
+) {
+    // SAFETY: the caller's contract.
+    if let Some(r) = unsafe { reader.as_mut() } {
+        // SAFETY: the caller's contract.
+        r.push(unsafe { bytes_in(data, len) });
+    }
+}
+
+/// The next message's opcode with its payload in `*payload`/`*len` (free
+/// with `obs_chat_ws_bytes_free`), `OBS_CHAT_WS_NONE` or `OBS_CHAT_WS_ERROR`.
+///
+/// # Safety
+/// `reader` is live; `payload` and `len` are writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_chat_ws_reader_next(
+    reader: *mut crate::websocket::Reader,
+    payload: *mut *mut u8,
+    len: *mut usize,
+) -> c_int {
+    // SAFETY: the caller's contract.
+    let (Some(r), Some(out)) = (unsafe { reader.as_mut() }, unsafe { payload.as_mut() }) else {
+        return OBS_CHAT_WS_ERROR;
+    };
+    match r.next_frame() {
+        Ok(Some(frame)) => {
+            *out = bytes_out(frame.payload, len);
+            c_int::from(frame.opcode)
+        }
+        Ok(None) => OBS_CHAT_WS_NONE,
+        Err(_) => OBS_CHAT_WS_ERROR,
+    }
+}
+
+/// The HTTP upgrade request; NULL for a NULL argument. Free with
+/// `obs_chat_string_free`.
+///
+/// # Safety
+/// Each argument is null or a NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_chat_ws_handshake(
+    host: *const c_char,
+    path: *const c_char,
+    key: *const c_char,
+) -> *mut c_char {
+    // SAFETY: the caller's contract.
+    match unsafe { (text(host), text(path), text(key)) } {
+        (Some(h), Some(p), Some(k)) => owned(crate::websocket::handshake_request(h, p, k)),
+        _ => std::ptr::null_mut(),
+    }
+}
+
+// ---- Twitch EventSub ----
+
+pub const OBS_CHAT_EVENTSUB_OTHER: c_int = 0;
+pub const OBS_CHAT_EVENTSUB_WELCOME: c_int = 1;
+pub const OBS_CHAT_EVENTSUB_KEEPALIVE: c_int = 2;
+pub const OBS_CHAT_EVENTSUB_RECONNECT: c_int = 3;
+pub const OBS_CHAT_EVENTSUB_REVOKED: c_int = 4;
+pub const OBS_CHAT_EVENTSUB_FOLLOW: c_int = 5;
+pub const OBS_CHAT_EVENTSUB_REDEMPTION: c_int = 6;
+pub const OBS_CHAT_EVENTSUB_HYPE_TRAIN_BEGIN: c_int = 7;
+pub const OBS_CHAT_EVENTSUB_HYPE_TRAIN_END: c_int = 8;
+pub const OBS_CHAT_EVENTSUB_POLL_BEGIN: c_int = 9;
+pub const OBS_CHAT_EVENTSUB_POLL_END: c_int = 10;
+pub const OBS_CHAT_EVENTSUB_PREDICTION_BEGIN: c_int = 11;
+pub const OBS_CHAT_EVENTSUB_PREDICTION_END: c_int = 12;
+
+/// Reads one EventSub message: returns its `OBS_CHAT_EVENTSUB_*` kind, the
+/// message id in `*id`, up to three texts in `*a`, `*b`, `*c` and a number
+/// in `*number` (see obs-chat.h for which). Every non-null string out-pointer
+/// gets a string (maybe empty); free each with `obs_chat_string_free`.
+///
+/// # Safety
+/// `json` is null or a NUL-terminated string; each out-pointer is null or
+/// writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_chat_eventsub_parse(
+    json: *const c_char,
+    id: *mut *mut c_char,
+    a: *mut *mut c_char,
+    b: *mut *mut c_char,
+    c: *mut *mut c_char,
+    number: *mut i64,
+) -> c_int {
+    use crate::eventsub::EventSub as E;
+    // SAFETY: the caller's contract.
+    let (message_id, event) = crate::eventsub::parse(unsafe { text(json) }.unwrap_or(""));
+    let none = String::new;
+    let (kind, texts, n): (c_int, [String; 3], i64) = match event {
+        E::Welcome {
+            session_id,
+            keepalive_secs,
+        } => (
+            OBS_CHAT_EVENTSUB_WELCOME,
+            [session_id, none(), none()],
+            i64::try_from(keepalive_secs).unwrap_or(10),
+        ),
+        E::Keepalive => (OBS_CHAT_EVENTSUB_KEEPALIVE, [none(), none(), none()], 0),
+        E::Reconnect { url } => (OBS_CHAT_EVENTSUB_RECONNECT, [url, none(), none()], 0),
+        E::Revoked { kind } => (OBS_CHAT_EVENTSUB_REVOKED, [kind, none(), none()], 0),
+        E::Follow { user } => (OBS_CHAT_EVENTSUB_FOLLOW, [user, none(), none()], 0),
+        E::Redemption {
+            user,
+            reward,
+            cost,
+            input,
+        } => (OBS_CHAT_EVENTSUB_REDEMPTION, [user, reward, input], cost),
+        E::HypeTrainBegin { level } => (
+            OBS_CHAT_EVENTSUB_HYPE_TRAIN_BEGIN,
+            [none(), none(), none()],
+            level,
+        ),
+        E::HypeTrainEnd { level } => (
+            OBS_CHAT_EVENTSUB_HYPE_TRAIN_END,
+            [none(), none(), none()],
+            level,
+        ),
+        E::PollBegin { title } => (OBS_CHAT_EVENTSUB_POLL_BEGIN, [title, none(), none()], 0),
+        E::PollEnd { title, winner } => (OBS_CHAT_EVENTSUB_POLL_END, [title, winner, none()], 0),
+        E::PredictionBegin { title } => (
+            OBS_CHAT_EVENTSUB_PREDICTION_BEGIN,
+            [title, none(), none()],
+            0,
+        ),
+        E::PredictionEnd { title, winner } => {
+            (OBS_CHAT_EVENTSUB_PREDICTION_END, [title, winner, none()], 0)
+        }
+        E::Other => (OBS_CHAT_EVENTSUB_OTHER, [none(), none(), none()], 0),
+    };
+    let [ta, tb, tc] = texts;
+    for (slot, value) in [(id, message_id), (a, ta), (b, tb), (c, tc)] {
+        // SAFETY: the caller's contract.
+        if let Some(out) = unsafe { slot.as_mut() } {
+            *out = owned(value);
+        }
+    }
+    // SAFETY: the caller's contract.
+    if let Some(out) = unsafe { number.as_mut() } {
+        *out = n;
+    }
+    kind
+}
+
+/// The subscriptions to ask Helix for, one `type\tbody` line each. Free
+/// with `obs_chat_string_free`; NULL for a NULL argument.
+///
+/// # Safety
+/// Each argument is null or a NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_chat_eventsub_subscriptions(
+    broadcaster_id: *const c_char,
+    user_id: *const c_char,
+    session_id: *const c_char,
+) -> *mut c_char {
+    // SAFETY: the caller's contract.
+    let (Some(b), Some(u), Some(s)) =
+        (unsafe { (text(broadcaster_id), text(user_id), text(session_id)) })
+    else {
+        return std::ptr::null_mut();
+    };
+    let mut out = String::new();
+    for ((kind, _), body) in crate::eventsub::SUBSCRIPTIONS
+        .iter()
+        .zip(crate::eventsub::subscriptions(b, u, s))
+    {
+        out.push_str(kind);
+        out.push('\t');
+        out.push_str(&body);
+        out.push('\n');
+    }
+    owned(out)
+}

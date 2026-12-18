@@ -127,6 +127,47 @@ char *obs_chat_channel_update_body(const char *title, const char *category_id);
  * updates *newest. */
 char *obs_chat_new_follows(const char *json, int64_t *newest);
 
+/* WebSocket (DRO-BS: EventSub, Kick chat). The caller owns the TLS socket. */
+#define OBS_CHAT_WS_NONE -1  /* no whole frame yet */
+#define OBS_CHAT_WS_ERROR -2 /* the peer broke the protocol: close */
+struct obs_chat_ws_reader;
+/* The HTTP upgrade request. Free with obs_chat_string_free. */
+char *obs_chat_ws_handshake(const char *host, const char *path, const char *key);
+/* A masked client frame; its size in *out_len. Free with obs_chat_ws_bytes_free. */
+uint8_t *obs_chat_ws_frame(int opcode, const uint8_t *data, size_t len, uint32_t mask, size_t *out_len);
+void obs_chat_ws_bytes_free(uint8_t *bytes, size_t len);
+struct obs_chat_ws_reader *obs_chat_ws_reader_new(void);
+void obs_chat_ws_reader_free(struct obs_chat_ws_reader *reader);
+void obs_chat_ws_reader_push(struct obs_chat_ws_reader *reader, const uint8_t *data, size_t len);
+/* The next whole message's opcode (payload freed with obs_chat_ws_bytes_free),
+ * OBS_CHAT_WS_NONE or OBS_CHAT_WS_ERROR. */
+int obs_chat_ws_reader_next(struct obs_chat_ws_reader *reader, uint8_t **payload, size_t *len);
+
+/* Twitch EventSub messages. Texts a/b/c and the number, by kind:
+ * WELCOME a=session id, number=keepalive seconds; RECONNECT a=url;
+ * REVOKED a=subscription type; FOLLOW a=user;
+ * REDEMPTION a=user b=reward c=user input, number=cost;
+ * HYPE_TRAIN_BEGIN/END number=level; POLL_BEGIN/PREDICTION_BEGIN a=title;
+ * POLL_END/PREDICTION_END a=title b=winner (empty if canceled). */
+#define OBS_CHAT_EVENTSUB_OTHER 0
+#define OBS_CHAT_EVENTSUB_WELCOME 1
+#define OBS_CHAT_EVENTSUB_KEEPALIVE 2
+#define OBS_CHAT_EVENTSUB_RECONNECT 3
+#define OBS_CHAT_EVENTSUB_REVOKED 4
+#define OBS_CHAT_EVENTSUB_FOLLOW 5
+#define OBS_CHAT_EVENTSUB_REDEMPTION 6
+#define OBS_CHAT_EVENTSUB_HYPE_TRAIN_BEGIN 7
+#define OBS_CHAT_EVENTSUB_HYPE_TRAIN_END 8
+#define OBS_CHAT_EVENTSUB_POLL_BEGIN 9
+#define OBS_CHAT_EVENTSUB_POLL_END 10
+#define OBS_CHAT_EVENTSUB_PREDICTION_BEGIN 11
+#define OBS_CHAT_EVENTSUB_PREDICTION_END 12
+/* Every non-NULL string out-pointer gets a string; free each with
+ * obs_chat_string_free. */
+int obs_chat_eventsub_parse(const char *json, char **id, char **a, char **b, char **c, int64_t *number);
+/* "type\tbody\n" per Helix POST /eventsub/subscriptions to send. */
+char *obs_chat_eventsub_subscriptions(const char *broadcaster_id, const char *user_id, const char *session_id);
+
 /* Twitch sign-in (device code grant, public client). */
 #define OBS_CHAT_TOKEN_GRANTED 0
 #define OBS_CHAT_TOKEN_PENDING 1   /* not approved yet: poll again */
