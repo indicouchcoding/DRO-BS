@@ -54,6 +54,7 @@ pub const OBS_CHAT_PROVIDER_7TV: c_int = 0;
 pub const OBS_CHAT_PROVIDER_BTTV: c_int = 1;
 pub const OBS_CHAT_PROVIDER_FFZ: c_int = 2;
 pub const OBS_CHAT_PROVIDER_TWITCH: c_int = 3;
+pub const OBS_CHAT_PROVIDER_KICK: c_int = 4;
 
 pub const OBS_CHAT_SCOPE_GLOBAL: c_int = 0;
 pub const OBS_CHAT_SCOPE_CHANNEL: c_int = 1;
@@ -108,6 +109,10 @@ impl ObsChatEvent {
             Some(c) => c.segments(&e.text, &e.emotes),
             None => crate::segments(&e.text, &e.emotes),
         };
+        Self::with_segments(e, pieces)
+    }
+
+    fn with_segments(e: ChatEvent, pieces: Vec<Segment>) -> Self {
         let segments = pieces
             .into_iter()
             .map(|s| match s {
@@ -431,7 +436,7 @@ pub unsafe extern "C" fn obs_chat_catalog_load(
         Provider::Bttv => emotes::parse_bttv(json),
         Provider::Ffz => emotes::parse_ffz(json),
         /* provider() never maps to it: Twitch emotes load apart. */
-        Provider::Twitch => Vec::new(),
+        Provider::Twitch | Provider::Kick => Vec::new(),
     };
     cat.clear_emotes(p, sc);
     cat.add_emotes(sc, found)
@@ -472,6 +477,7 @@ fn provider_code(p: Provider) -> c_int {
         Provider::Bttv => OBS_CHAT_PROVIDER_BTTV,
         Provider::Ffz => OBS_CHAT_PROVIDER_FFZ,
         Provider::Twitch => OBS_CHAT_PROVIDER_TWITCH,
+        Provider::Kick => OBS_CHAT_PROVIDER_KICK,
     }
 }
 
@@ -1329,4 +1335,144 @@ pub unsafe extern "C" fn obs_chat_eventsub_subscriptions(
         out.push('\n');
     }
     owned(out)
+}
+
+// ---- Kick chat ----
+
+pub const OBS_CHAT_KICK_OTHER: c_int = 0;
+pub const OBS_CHAT_KICK_CONNECTED: c_int = 1;
+pub const OBS_CHAT_KICK_PING: c_int = 2;
+pub const OBS_CHAT_KICK_PONG: c_int = 3;
+pub const OBS_CHAT_KICK_SUBSCRIBED: c_int = 4;
+pub const OBS_CHAT_KICK_ERROR: c_int = 5;
+pub const OBS_CHAT_KICK_CHAT: c_int = 6;
+/// `obs_chat_kick_normalize`: a channel name, or a chatroom id.
+pub const OBS_CHAT_KICK_SLUG: c_int = 1;
+pub const OBS_CHAT_KICK_CHATROOM: c_int = 2;
+
+/// One message from Kick's Pusher socket as an `OBS_CHAT_KICK_*` kind.
+/// CONNECTED sets `*timeout` (seconds of quiet before a ping); CHAT, and
+/// ERROR (a NOTICE with the reason as text), set `*event`, freed with
+/// `obs_chat_event_free`; otherwise `*event` is NULL.
+///
+/// # Safety
+/// `json` is null or a NUL-terminated string; the out-pointers are null or
+/// writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_chat_kick_parse(
+    json: *const c_char,
+    timeout: *mut u64,
+    event: *mut *mut ObsChatEvent,
+) -> c_int {
+    use crate::kick::KickFrame as F;
+    // SAFETY: the caller's contract.
+    let frame = crate::kick::parse_kick(unsafe { text(json) }.unwrap_or(""));
+    let (kind, made) = match frame {
+        F::Connected { activity_timeout } => {
+            // SAFETY: the caller's contract.
+            if let Some(t) = unsafe { timeout.as_mut() } {
+                *t = activity_timeout;
+            }
+            (OBS_CHAT_KICK_CONNECTED, None)
+        }
+        F::Ping => (OBS_CHAT_KICK_PING, None),
+        F::Pong => (OBS_CHAT_KICK_PONG, None),
+        F::Subscribed => (OBS_CHAT_KICK_SUBSCRIBED, None),
+        F::Error(why) => {
+            let notice = ChatEvent {
+                kind: EventKind::Notice,
+                text: why,
+                ..ChatEvent::default()
+            };
+            (
+                OBS_CHAT_KICK_ERROR,
+                Some(ObsChatEvent::with_segments(notice, Vec::new())),
+            )
+        }
+        F::Chat(e, pieces) => (
+            OBS_CHAT_KICK_CHAT,
+            Some(ObsChatEvent::with_segments(*e, pieces)),
+        ),
+        F::Other => (OBS_CHAT_KICK_OTHER, None),
+    };
+    // SAFETY: the caller's contract.
+    if let Some(out) = unsafe { event.as_mut() } {
+        *out = made.map_or(std::ptr::null_mut(), |e| Box::into_raw(Box::new(e)));
+    }
+    kind
+}
+
+/// Kick's Pusher URL (static; do not free).
+#[unsafe(no_mangle)]
+pub extern "C" fn obs_chat_kick_url() -> *const c_char {
+    static URL: std::sync::LazyLock<CString> =
+        std::sync::LazyLock::new(|| c(crate::kick::PUSHER_URL));
+    URL.as_ptr()
+}
+
+/// A Pusher ping to send after a quiet spell (static; do not free).
+#[unsafe(no_mangle)]
+pub extern "C" fn obs_chat_kick_ping() -> *const c_char {
+    static PING: std::sync::LazyLock<CString> = std::sync::LazyLock::new(|| c(crate::kick::PING));
+    PING.as_ptr()
+}
+
+/// The answer to Pusher's ping (static; do not free).
+#[unsafe(no_mangle)]
+pub extern "C" fn obs_chat_kick_pong() -> *const c_char {
+    static PONG: std::sync::LazyLock<CString> = std::sync::LazyLock::new(|| c(crate::kick::PONG));
+    PONG.as_ptr()
+}
+
+/// The subscribe message for a chatroom; NULL for NULL. Free with
+/// `obs_chat_string_free`.
+///
+/// # Safety
+/// `chatroom_id` is null or a NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_chat_kick_subscribe(chatroom_id: *const c_char) -> *mut c_char {
+    // SAFETY: the caller's contract.
+    unsafe { text(chatroom_id) }
+        .map_or(std::ptr::null_mut(), |id| owned(crate::kick::subscribe(id)))
+}
+
+/// The chatroom id in a kick.com channel answer; NULL without one. Free
+/// with `obs_chat_string_free`.
+///
+/// # Safety
+/// `json` is null or a NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_chat_kick_chatroom_id(json: *const c_char) -> *mut c_char {
+    // SAFETY: the caller's contract.
+    unsafe { text(json) }
+        .and_then(crate::kick::chatroom_id)
+        .map_or(std::ptr::null_mut(), owned)
+}
+
+/// What the user typed: `OBS_CHAT_KICK_SLUG` or `OBS_CHAT_KICK_CHATROOM`
+/// with the value in `*value` (free with `obs_chat_string_free`), or 0 with
+/// `*value` NULL.
+///
+/// # Safety
+/// `typed` is null or a NUL-terminated string; `value` is null or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_chat_kick_normalize(
+    typed: *const c_char,
+    value: *mut *mut c_char,
+) -> c_int {
+    use crate::kick::KickTarget;
+    // SAFETY: the caller's contract.
+    let target = unsafe { text(typed) }.and_then(crate::kick::normalize_kick);
+    let (kind, v) = match target {
+        Some(KickTarget::Slug(s)) => (OBS_CHAT_KICK_SLUG, owned(s)),
+        Some(KickTarget::Chatroom(id)) => (OBS_CHAT_KICK_CHATROOM, owned(id)),
+        None => (0, std::ptr::null_mut()),
+    };
+    // SAFETY: the caller's contract.
+    match unsafe { value.as_mut() } {
+        Some(out) => *out = v,
+        // SAFETY: `v` came from `owned` above.
+        None => unsafe { obs_chat_string_free(v) },
+    }
+    kind
 }

@@ -6,6 +6,7 @@ mod emotes;
 mod eventsub;
 mod ffi;
 mod irc;
+mod kick;
 mod seventv;
 mod stream_info;
 mod twitch;

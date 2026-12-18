@@ -764,6 +764,13 @@ not get a line.
   WebSocket; follower polling stops once follows arrive live. Connections
   made before this ask for the new permissions once (Reconnect Twitch).
   *All*, DROBS.
+- **Kick chat beside Twitch's (multichat).** The Chat dock's account menu
+  has Add Kick chat...: type a Kick channel (or its chatroom number) and
+  its chat joins the same feed, read-only over Kick's public chat socket,
+  with Kick emotes; while it is on, every line starts with its site's logo.
+  Kick deletes and bans remove the Kick lines, and Kick subs, gifted subs
+  and hosts show in Activity as "name (Kick)". The channel is remembered.
+  *All*, DROBS.
 - **Scene Deck tile menu.** Right-clicking a scene tile renames,
   duplicates, opens filters for, moves (left, right, to start, to end) or
   removes that scene, as the Scenes dock's menu did; none of them switches

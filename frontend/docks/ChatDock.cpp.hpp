@@ -26,6 +26,11 @@ constexpr int kFollowPollMs = 30 * 1000;
 constexpr const char *kEventSubUrl = "wss://eventsub.wss.twitch.tv/ws";
 constexpr int kMaxEventSubRetrySeconds = 60;
 constexpr size_t kEventSubSeenIds = 64;
+/* Kick: retry ceiling, and the site logos drawn before each line while
+ * Kick chat is on. */
+constexpr int kMaxKickRetrySeconds = 60;
+constexpr const char *kKickLogo = "qrc:/res/images/drobs-dest-kick.png";
+constexpr const char *kTwitchLogo = "qrc:/res/images/drobs-dest-twitch.png";
 /* Pages of the user's Twitch emotes to read (Helix sends about 100 each). */
 constexpr int kMaxTwitchEmotePages = 9;
 
@@ -39,7 +44,7 @@ QString EmoteUrl(const QString &id)
 bool AllowedImageHost(const QString &host)
 {
 	return host == "static-cdn.jtvnw.net" || host == "cdn.7tv.app" || host == "cdn.betterttv.net" ||
-	       host == "cdn.frankerfacez.com";
+	       host == "cdn.frankerfacez.com" || host == "files.kick.com";
 }
 
 /* Badges are drawn smaller than emotes. */
@@ -333,6 +338,22 @@ ChatDock::ChatDock(OBSBasic *main) : QDockWidget(main)
 		blog(LOG_INFO, "[EventSub] No keepalive; reconnecting");
 		EventSubGone();
 	});
+	kickRetry = new QTimer(this);
+	kickRetry->setSingleShot(true);
+	connect(kickRetry, &QTimer::timeout, this, &ChatDock::OpenKick);
+	kickPing = new QTimer(this);
+	kickPing->setSingleShot(true);
+	connect(kickPing, &QTimer::timeout, this, [this]() {
+		if (kick) {
+			kick->SendText(obs_chat_kick_ping());
+		}
+	});
+	kickWatchdog = new QTimer(this);
+	kickWatchdog->setSingleShot(true);
+	connect(kickWatchdog, &QTimer::timeout, this, [this]() {
+		blog(LOG_INFO, "[Kick] No answer; reconnecting");
+		KickGone();
+	});
 	eventsubRetry = new QTimer(this);
 	eventsubRetry->setSingleShot(true);
 	connect(eventsubRetry, &QTimer::timeout, this, [this]() {
@@ -382,6 +403,11 @@ ChatDock::ChatDock(OBSBasic *main) : QDockWidget(main)
 		UpdateChannelUi();
 		SetStatus(QTStr("DROBS.Chat.Intro"));
 	}
+
+	const char *savedKick = config_get_string(App()->GetUserConfig(), "DROBS", "KickChannel");
+	if (savedKick && *savedKick) {
+		ConnectKick(QString::fromUtf8(savedKick));
+	}
 }
 
 ChatDock::~ChatDock()
@@ -392,6 +418,11 @@ ChatDock::~ChatDock()
 		socket->abort();
 	}
 	CloseSevenTvStream();
+	kickWanted = false;
+	if (kick) {
+		kick->disconnect(this);
+		kick->Close();
+	}
 	if (eventsub) {
 		eventsub->disconnect(this);
 		eventsub->Close();
@@ -1265,6 +1296,14 @@ void ChatDock::AskForChannel()
 /* Changing and leaving the channel read, under the account items. */
 void ChatDock::AddChannelActions(QMenu &menu)
 {
+	menu.addSeparator();
+	if (kickWanted) {
+		menu.addAction(QTStr("DROBS.Chat.Kick.Change"), this, &ChatDock::AskForKick);
+		menu.addAction(QTStr("DROBS.Chat.Kick.Stop").arg(kickChannel), this, &ChatDock::StopKick);
+	} else {
+		menu.addAction(QIcon(":/res/images/drobs-dest-kick.png"), QTStr("DROBS.Chat.Kick.Add"), this,
+			       &ChatDock::AskForKick);
+	}
 	if (!wanted) {
 		return;
 	}
@@ -1536,10 +1575,11 @@ void ChatDock::HandleMessage(const obs_chat_event *event)
 	line.userId = Str(event, OBS_CHAT_FIELD_USER_ID);
 	line.display = Str(event, OBS_CHAT_FIELD_DISPLAY);
 	line.color = SafeColor(Str(event, OBS_CHAT_FIELD_COLOR));
+	line.platform = handlingKick ? "kick" : "twitch";
 	line.before = BadgesHtml(event);
 	if (const uint64_t bits = obs_chat_event_number(event, OBS_CHAT_NUMBER_BITS)) {
 		line.before = HighlightHtml(QTStr("DROBS.Chat.Cheer").arg(bits)) + " " + line.before;
-		emit Activity(line.display, QTStr("DROBS.Activity.Cheer").arg(bits));
+		emit Activity(ActivityWho(line.display), QTStr("DROBS.Activity.Cheer").arg(bits));
 	}
 	const QString text = TextHtml(event);
 	if (obs_chat_event_number(event, OBS_CHAT_NUMBER_ACTION)) {
@@ -1555,10 +1595,11 @@ void ChatDock::HandleAlert(const obs_chat_event *event)
 	Line line;
 	line.id = Str(event, OBS_CHAT_FIELD_ID);
 	line.login = Str(event, OBS_CHAT_FIELD_LOGIN);
+	line.platform = handlingKick ? "kick" : "twitch";
 	line.before = HighlightHtml(AlertHeadline(event));
 	const QString activity = ActivityText(event);
 	if (!activity.isEmpty()) {
-		emit Activity(Str(event, OBS_CHAT_FIELD_DISPLAY), activity);
+		emit Activity(ActivityWho(Str(event, OBS_CHAT_FIELD_DISPLAY)), activity);
 	}
 	const QString text = TextHtml(event);
 	if (!text.isEmpty()) {
@@ -1670,7 +1711,13 @@ void ChatDock::Append(Line line)
 
 QString ChatDock::LineHtml(const Line &line)
 {
-	QString html = line.before;
+	QString html;
+	/* Twitch alone stays as it was; with Kick on, each line shows its site. */
+	if (!line.platform.isEmpty() && (kickWanted || line.platform != "twitch")) {
+		html = QString("<img src=\"%1\" height=\"14\" style=\"vertical-align:middle\"> ")
+			       .arg(line.platform == "kick" ? kKickLogo : kTwitchLogo);
+	}
+	html += line.before;
 	if (!line.display.isEmpty()) {
 		html += SevenTvBadgeHtml(line.userId) + PaintedName(line.userId, line.display, line.color);
 	}
@@ -1888,5 +1935,198 @@ void ChatDock::OnSevenTvData()
 	/* Many arrive together when the stream opens: redraw once. */
 	if (changed && !redrawTimer->isActive()) {
 		redrawTimer->start(300);
+	}
+}
+
+/* Activity names Kick's people "name (Kick)"; Twitch's stay plain. */
+QString ChatDock::ActivityWho(const QString &display) const
+{
+	return handlingKick ? QTStr("DROBS.Activity.OnKick").arg(display) : display;
+}
+
+void ChatDock::AskForKick()
+{
+	bool ok = false;
+	const QString typed = QInputDialog::getText(this, QTStr("DROBS.Chat.Kick.Add"), QTStr("DROBS.Chat.Kick.Prompt"),
+						    QLineEdit::Normal, kickChannel, &ok);
+	if (ok && !typed.trimmed().isEmpty()) {
+		ConnectKick(typed);
+	}
+}
+
+/* A Kick channel name (its chatroom looked up once and kept) or a chatroom
+ * number. */
+void ChatDock::ConnectKick(const QString &typed)
+{
+	char *value = nullptr;
+	const int kind = obs_chat_kick_normalize(typed.toUtf8().constData(), &value);
+	const QString normalized = Take(value);
+	if (!kind) {
+		AppendNote(QTStr("DROBS.Chat.Kick.Bad"));
+		return;
+	}
+	StopKick();
+	config_t *user = App()->GetUserConfig();
+	const QString savedChannel = QString::fromUtf8(config_get_string(user, "DROBS", "KickChannel"));
+	const QString savedRoom = QString::fromUtf8(config_get_string(user, "DROBS", "KickChatroom"));
+	kickWanted = true;
+	kickRetrySeconds = 2;
+	kickChannel = normalized;
+	config_set_string(user, "DROBS", "KickChannel", normalized.toUtf8().constData());
+	Rebuild();
+	if (kind == OBS_CHAT_KICK_CHATROOM) {
+		kickChatroom = normalized;
+	} else if (savedChannel == normalized && !savedRoom.isEmpty()) {
+		kickChatroom = savedRoom;
+	} else {
+		kickChatroom.clear();
+		LookUpKickChatroom(normalized);
+		return;
+	}
+	config_set_string(user, "DROBS", "KickChatroom", kickChatroom.toUtf8().constData());
+	OpenKick();
+}
+
+/* kick.com sits behind a bot check that may turn this away; then the user
+ * can type the chatroom number instead. */
+void ChatDock::LookUpKickChatroom(const QString &slug)
+{
+	QNetworkRequest request{QUrl("https://kick.com/api/v2/channels/" + slug)};
+	request.setRawHeader("Accept", "application/json");
+	request.setRawHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) DRO-BS");
+	QNetworkReply *reply = api->get(request);
+	connect(reply, &QNetworkReply::finished, this, [this, reply, slug]() {
+		reply->deleteLater();
+		if (!kickWanted || kickChannel != slug) {
+			return;
+		}
+		const QByteArray body = reply->readAll();
+		kickChatroom = Take(obs_chat_kick_chatroom_id(body.constData()));
+		if (kickChatroom.isEmpty()) {
+			blog(LOG_INFO, "[Kick] Channel lookup for %s: HTTP %d", slug.toUtf8().constData(),
+			     HttpStatus(reply));
+			AppendNote(QTStr("DROBS.Chat.Kick.LookupFailed").arg(slug));
+			StopKick();
+			return;
+		}
+		config_set_string(App()->GetUserConfig(), "DROBS", "KickChatroom", kickChatroom.toUtf8().constData());
+		OpenKick();
+	});
+}
+
+void ChatDock::OpenKick()
+{
+	if (!kickWanted || kickChatroom.isEmpty()) {
+		return;
+	}
+	if (kick) {
+		kick->disconnect(this);
+		kick->Close();
+		kick->deleteLater();
+	}
+	kick = new WebSocketClient(this);
+	connect(kick, &WebSocketClient::TextMessage, this, &ChatDock::KickMessage);
+	connect(kick, &WebSocketClient::Closed, this, &ChatDock::KickGone);
+	kickWatchdog->start(30 * 1000);
+	kick->Open(QUrl(QString::fromUtf8(obs_chat_kick_url())));
+}
+
+void ChatDock::KickMessage(const QByteArray &text)
+{
+	uint64_t timeout = 0;
+	obs_chat_event *event = nullptr;
+	const int kind = obs_chat_kick_parse(text.constData(), &timeout, &event);
+	/* Quiet for a while: ping; no answer to that either: reconnect. */
+	if (kind == OBS_CHAT_KICK_CONNECTED) {
+		kickPing->setInterval(static_cast<int>(timeout) * 1000);
+		kickWatchdog->setInterval(static_cast<int>(timeout + 30) * 1000);
+	}
+	kickPing->start();
+	kickWatchdog->start();
+
+	switch (kind) {
+	case OBS_CHAT_KICK_CONNECTED: {
+		const QString subscribe = Take(obs_chat_kick_subscribe(kickChatroom.toUtf8().constData()));
+		kick->SendText(subscribe.toUtf8());
+		break;
+	}
+	case OBS_CHAT_KICK_PING:
+		kick->SendText(obs_chat_kick_pong());
+		break;
+	case OBS_CHAT_KICK_SUBSCRIBED:
+		kickRetrySeconds = 2;
+		AppendNote(QTStr("DROBS.Chat.Kick.Connected").arg(kickChannel));
+		break;
+	case OBS_CHAT_KICK_ERROR:
+		blog(LOG_INFO, "[Kick] %s", obs_chat_event_string(event, OBS_CHAT_FIELD_TEXT));
+		break;
+	case OBS_CHAT_KICK_CHAT:
+		HandleKick(event);
+		break;
+	default:
+		break;
+	}
+	obs_chat_event_free(event);
+}
+
+/* Kick's chat events through the same paths as Twitch's. */
+void ChatDock::HandleKick(const obs_chat_event *event)
+{
+	switch (obs_chat_event_kind(event)) {
+	case OBS_CHAT_EVENT_CLEAR_ALL: {
+		/* Kick's clear empties Kick's lines only. */
+		const size_t before = lines.size();
+		lines.erase(std::remove_if(lines.begin(), lines.end(),
+					   [](const Line &l) { return l.platform == "kick"; }),
+			    lines.end());
+		if (lines.size() != before) {
+			Rebuild();
+		}
+		break;
+	}
+	case OBS_CHAT_EVENT_MESSAGE:
+	case OBS_CHAT_EVENT_SUB:
+	case OBS_CHAT_EVENT_GIFT:
+	case OBS_CHAT_EVENT_GIFT_BOMB:
+	case OBS_CHAT_EVENT_RAID:
+	case OBS_CHAT_EVENT_CLEAR_USER:
+	case OBS_CHAT_EVENT_DELETE:
+		handlingKick = true;
+		Handle(event);
+		handlingKick = false;
+		break;
+	default:
+		break;
+	}
+}
+
+void ChatDock::KickGone()
+{
+	kickPing->stop();
+	kickWatchdog->stop();
+	if (kick) {
+		kick->disconnect(this);
+		kick->Close();
+		kick->deleteLater();
+		kick = nullptr;
+	}
+	if (!kickWanted || kickRetry->isActive()) {
+		return;
+	}
+	blog(LOG_INFO, "[Kick] Disconnected; retrying in %d s", kickRetrySeconds);
+	kickRetry->start(kickRetrySeconds * 1000);
+	kickRetrySeconds = std::min(kickRetrySeconds * 2, kMaxKickRetrySeconds);
+}
+
+void ChatDock::StopKick()
+{
+	const bool was = kickWanted;
+	kickWanted = false;
+	kickRetry->stop();
+	KickGone();
+	kickChannel.clear();
+	config_remove_value(App()->GetUserConfig(), "DROBS", "KickChannel");
+	if (was) {
+		Rebuild();
 	}
 }
