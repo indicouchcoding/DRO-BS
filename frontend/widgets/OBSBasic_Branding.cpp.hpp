@@ -44,4 +44,9 @@ void OBSBasic::InitDrobsBranding()
 
 	/* The design calls the Sources dock "Layers". */
 	ui->sourcesDock->setWindowTitle(QTStr("DROBS.Layers"));
+
+	/* No DRO-BS website yet, and no Scene Collection menu for now: hidden,
+	 * not deleted, so the code behind them keeps working. */
+	ui->menuBasic_MainMenu_Help->removeAction(ui->actionWebsite);
+	ui->menubar->removeAction(ui->sceneCollectionMenu->menuAction());
 }
