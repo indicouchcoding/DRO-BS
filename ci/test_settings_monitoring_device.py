@@ -26,7 +26,8 @@ class MonitoringDevice(unittest.TestCase):
     def test_audio_page_fills_and_selects_it(self) -> None:
         self.assertIn("FillAudioMonitoringDevices()", body("InitAudioPage"))
         self.assertNotIn("FillAudioMonitoringDevices()", body("InitAdvancedPage"))
-        self.assertIn("ui->monitoringDevice", body("LoadAudioSettings"))
+        self.assertIn("LoadMonitoringDevice()", body("LoadAudioSettings"))
+        self.assertIn("ui->monitoringDevice", body("LoadMonitoringDevice"))
         self.assertNotIn("ui->monitoringDevice", body("LoadAdvancedSettings"))
 
     def test_a_change_saves_with_the_audio_page(self) -> None:

@@ -2611,6 +2611,20 @@ static AudioBackendInfo::ResolvedBackend PersistAndResolveAudioBackend(QComboBox
 	return AudioBackendInfo::ResolveBackend(normalized.c_str(), defaultInputSource);
 }
 
+/* The monitoring device is on the Audio page (its Advanced section), so the
+ * Audio page loads it: Settings only initializes the pages it opens. */
+void OBSBasicSettings::LoadMonitoringDevice()
+{
+	if (!obs_audio_monitoring_available()) {
+		return;
+	}
+	QString monDevName = config_get_string(main->Config(), "Audio", "MonitoringDeviceName");
+	QString monDevId = config_get_string(main->Config(), "Audio", "MonitoringDeviceId");
+	if (!SetComboByValue(ui->monitoringDevice, monDevId)) {
+		SetInvalidValue(ui->monitoringDevice, monDevName, monDevId);
+	}
+}
+
 void OBSBasicSettings::LoadAudioSettings()
 {
 	uint32_t sampleRate = static_cast<uint32_t>(config_get_uint(main->Config(), "Audio", "SampleRate"));
@@ -2621,15 +2635,7 @@ void OBSBasicSettings::LoadAudioSettings()
 
 	loading = true;
 
-	/* The monitoring device is on the Audio page (its Advanced section), so
-	 * the Audio page loads it: Settings only initializes the pages it opens. */
-	if (obs_audio_monitoring_available()) {
-		QString monDevName = config_get_string(main->Config(), "Audio", "MonitoringDeviceName");
-		QString monDevId = config_get_string(main->Config(), "Audio", "MonitoringDeviceId");
-		if (!SetComboByValue(ui->monitoringDevice, monDevId)) {
-			SetInvalidValue(ui->monitoringDevice, monDevName, monDevId);
-		}
-	}
+	LoadMonitoringDevice();
 
 	const char *str;
 	if (sampleRate == 48000) {
