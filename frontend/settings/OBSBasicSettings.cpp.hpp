@@ -557,7 +557,7 @@ OBSBasicSettings::OBSBasicSettings(QWidget *parent)
 	HookWidget(ui->disableOSXVSync,      CHECK_CHANGED,  ADV_CHANGED);
 	HookWidget(ui->resetOSXVSync,        CHECK_CHANGED,  ADV_CHANGED);
 	if (obs_audio_monitoring_available())
-		HookWidget(ui->monitoringDevice,     COMBO_CHANGED,  ADV_CHANGED);
+		HookWidget(ui->monitoringDevice,     COMBO_CHANGED,  AUDIO_CHANGED);
 #ifdef OBS_SETTINGS_WINDOWS
 	HookWidget(ui->disableAudioDucking,  CHECK_CHANGED,  ADV_CHANGED);
 #endif
@@ -2631,6 +2631,16 @@ void OBSBasicSettings::LoadAudioSettings()
 
 	loading = true;
 
+	/* The monitoring device is on the Audio page (its Advanced section), so
+	 * the Audio page loads it: Settings only initializes the pages it opens. */
+	if (obs_audio_monitoring_available()) {
+		QString monDevName = config_get_string(main->Config(), "Audio", "MonitoringDeviceName");
+		QString monDevId = config_get_string(main->Config(), "Audio", "MonitoringDeviceId");
+		if (!SetComboByValue(ui->monitoringDevice, monDevId)) {
+			SetInvalidValue(ui->monitoringDevice, monDevName, monDevId);
+		}
+	}
+
 	const char *str;
 	if (sampleRate == 48000) {
 		str = "48 kHz";
@@ -2717,12 +2727,6 @@ void OBSBasicSettings::LoadAdvancedSettings()
 	int sdrWhiteLevel = static_cast<int>(config_get_uint(main->Config(), "Video", "SdrWhiteLevel"));
 	int hdrNominalPeakLevel = static_cast<int>(config_get_uint(main->Config(), "Video", "HdrNominalPeakLevel"));
 
-	QString monDevName;
-	QString monDevId;
-	if (obs_audio_monitoring_available()) {
-		monDevName = config_get_string(main->Config(), "Audio", "MonitoringDeviceName");
-		monDevId = config_get_string(main->Config(), "Audio", "MonitoringDeviceId");
-	}
 	bool enableDelay = config_get_bool(main->Config(), "Output", "DelayEnable");
 	int delaySec = static_cast<int>(config_get_int(main->Config(), "Output", "DelaySec"));
 	bool preserveDelay = config_get_bool(main->Config(), "Output", "DelayPreserve");
@@ -2743,10 +2747,6 @@ void OBSBasicSettings::LoadAdvancedSettings()
 	loading = true;
 
 	LoadRendererList();
-
-	if (obs_audio_monitoring_available() && !SetComboByValue(ui->monitoringDevice, monDevId)) {
-		SetInvalidValue(ui->monitoringDevice, monDevName, monDevId);
-	}
 
 	ui->confirmOnExit->setChecked(confirmOnExit);
 
@@ -3304,6 +3304,9 @@ void OBSBasicSettings::InitOutputPage()
 
 void OBSBasicSettings::InitAudioPage()
 {
+	if (obs_audio_monitoring_available()) {
+		FillAudioMonitoringDevices();
+	}
 	LoadAudioSettings();
 	loading = true;
 	channelIndex = ui->channelSetup->currentIndex();
@@ -3338,10 +3341,6 @@ void OBSBasicSettings::InitAdvancedPage()
 	LoadColorRanges();
 	LoadColorSpaces();
 	LoadColorFormats();
-
-	if (obs_audio_monitoring_available()) {
-		FillAudioMonitoringDevices();
-	}
 
 	// Get Bind to IP Addresses
 	OBSProperties ppts = obs_get_output_properties("rtmp_output");
@@ -3735,8 +3734,6 @@ void OBSBasicSettings::SaveVideoSettings()
 
 void OBSBasicSettings::SaveAdvancedSettings()
 {
-	QString lastMonitoringDevice = config_get_string(main->Config(), "Audio", "MonitoringDeviceId");
-
 #ifdef OBS_SETTINGS_RENDERER
 	if (WidgetChanged(ui->renderer)) {
 		config_set_string(App()->GetAppConfig(), "Video", "Renderer",
@@ -3780,11 +3777,6 @@ void OBSBasicSettings::SaveAdvancedSettings()
 	SaveComboData(ui->colorRange, "Video", "ColorRange");
 	SaveSpinBox(ui->sdrWhiteLevel, "Video", "SdrWhiteLevel");
 	SaveSpinBox(ui->hdrNominalPeakLevel, "Video", "HdrNominalPeakLevel");
-	if (obs_audio_monitoring_available()) {
-		SaveCombo(ui->monitoringDevice, "Audio", "MonitoringDeviceName");
-		SaveComboData(ui->monitoringDevice, "Audio", "MonitoringDeviceId");
-	}
-
 #ifdef OBS_SETTINGS_WINDOWS
 	if (WidgetChanged(ui->disableAudioDucking)) {
 		bool disable = ui->disableAudioDucking->isChecked();
@@ -3811,18 +3803,6 @@ void OBSBasicSettings::SaveAdvancedSettings()
 	SaveComboData(ui->ipFamily, "Output", "IPFamily");
 	SaveCheckBox(ui->autoRemux, "Video", "AutoRemux");
 	SaveCheckBox(ui->dynBitrate, "Output", "DynamicBitrate");
-
-	if (obs_audio_monitoring_available()) {
-		QString newDevice = ui->monitoringDevice->currentData().toString();
-
-		if (lastMonitoringDevice != newDevice) {
-			obs_set_audio_monitoring_device(QT_TO_UTF8(ui->monitoringDevice->currentText()),
-							QT_TO_UTF8(newDevice));
-
-			blog(LOG_INFO, "Audio monitoring device:\n\tname: %s\n\tid: %s",
-			     QT_TO_UTF8(ui->monitoringDevice->currentText()), QT_TO_UTF8(newDevice));
-		}
-	}
 }
 
 static inline const char *OutputModeFromIdx(int idx)
@@ -4110,6 +4090,21 @@ void ResetGlobalAudioDevice(OBSBasic *main, const AudioBackendInfo::ResolvedBack
 
 void OBSBasicSettings::SaveAudioSettings()
 {
+	if (obs_audio_monitoring_available()) {
+		QString lastMonitoringDevice = config_get_string(main->Config(), "Audio", "MonitoringDeviceId");
+		QString newDevice = ui->monitoringDevice->currentData().toString();
+		SaveCombo(ui->monitoringDevice, "Audio", "MonitoringDeviceName");
+		SaveComboData(ui->monitoringDevice, "Audio", "MonitoringDeviceId");
+
+		if (lastMonitoringDevice != newDevice) {
+			obs_set_audio_monitoring_device(QT_TO_UTF8(ui->monitoringDevice->currentText()),
+							QT_TO_UTF8(newDevice));
+
+			blog(LOG_INFO, "Audio monitoring device:\n\tname: %s\n\tid: %s",
+			     QT_TO_UTF8(ui->monitoringDevice->currentText()), QT_TO_UTF8(newDevice));
+		}
+	}
+
 	QString sampleRateStr = ui->sampleRate->currentText();
 	const char *channelSetup = ChannelSetupFromIndex(ui->channelSetup->currentIndex());
 	int sampleRate = (sampleRateStr == "48 kHz") ? 48000 : 44100;
