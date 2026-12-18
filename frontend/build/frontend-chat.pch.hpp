@@ -19,6 +19,7 @@
 #include "frontend/docks/ChatDock.hpp"
 #include "frontend/docks/EmotePicker.hpp"
 #include "frontend/docks/StreamInfoBar.hpp"
+#include "frontend/docks/WebSocketClient.hpp"
 #include "frontend/utility/obs-chat.h"
 
 #include <OBSApp.hpp>
@@ -38,6 +39,7 @@
 #include <QFontMetrics>
 #include <QLabel>
 #include <QLinearGradient>
+#include <QLocale>
 #include <QLineEdit>
 #include <QMenu>
 #include <QMovie>
@@ -108,3 +110,16 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+
+/* docks/WebSocketClient.cpp */
+#include "frontend/docks/WebSocketClient.hpp"
+#include "frontend/utility/obs-chat.h"
+
+#include <obs.h>
+
+#include <QByteArray>
+#include <QCryptographicHash>
+#include <QList>
+#include <QRandomGenerator>
+#include <QSslSocket>
+#include <QUrl>

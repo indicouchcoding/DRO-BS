@@ -21,6 +21,11 @@ constexpr qint64 kMaxDownloadBytes = qint64{4} * 1024 * 1024;
 constexpr qsizetype kMaxBufferBytes = qsizetype{64} * 1024;
 /* New followers show in Activity within this; one small Helix call. */
 constexpr int kFollowPollMs = 30 * 1000;
+/* EventSub: where it lives, retry ceiling, and message ids kept to drop
+ * the repeats Twitch may send. */
+constexpr const char *kEventSubUrl = "wss://eventsub.wss.twitch.tv/ws";
+constexpr int kMaxEventSubRetrySeconds = 60;
+constexpr size_t kEventSubSeenIds = 64;
 /* Pages of the user's Twitch emotes to read (Helix sends about 100 each). */
 constexpr int kMaxTwitchEmotePages = 9;
 
@@ -60,7 +65,8 @@ constexpr const char *kTwitchClientId = "";
  * info, new followers and editing the title and category. Asked for at once,
  * so a user connects only once. Badge art needs no scope, only a token. */
 constexpr const char *kTwitchScopes =
-	"chat:read user:write:chat user:read:emotes moderator:read:followers channel:manage:broadcast";
+	"chat:read user:write:chat user:read:emotes moderator:read:followers channel:manage:broadcast "
+	"channel:read:redemptions channel:read:hype_train channel:read:polls channel:read:predictions";
 
 bool TwitchSignInAvailable()
 {
@@ -321,6 +327,19 @@ ChatDock::ChatDock(OBSBasic *main) : QDockWidget(main)
 	followTimer = new QTimer(this);
 	followTimer->setInterval(kFollowPollMs);
 	connect(followTimer, &QTimer::timeout, this, &ChatDock::PollFollows);
+	eventsubWatchdog = new QTimer(this);
+	eventsubWatchdog->setSingleShot(true);
+	connect(eventsubWatchdog, &QTimer::timeout, this, [this]() {
+		blog(LOG_INFO, "[EventSub] No keepalive; reconnecting");
+		EventSubGone();
+	});
+	eventsubRetry = new QTimer(this);
+	eventsubRetry->setSingleShot(true);
+	connect(eventsubRetry, &QTimer::timeout, this, [this]() {
+		if (!eventsubFor.isEmpty()) {
+			OpenEventSub(QUrl(kEventSubUrl));
+		}
+	});
 
 	pollTimer = new QTimer(this);
 	pollTimer->setSingleShot(true);
@@ -373,6 +392,10 @@ ChatDock::~ChatDock()
 		socket->abort();
 	}
 	CloseSevenTvStream();
+	if (eventsub) {
+		eventsub->disconnect(this);
+		eventsub->Close();
+	}
 	api->disconnect(this);
 	obs_chat_catalog_free(catalog);
 	catalog = nullptr;
@@ -634,6 +657,8 @@ void ChatDock::TwitchGranted(const QString &access, const QString &refresh)
 {
 	accessToken = access;
 	refreshToken = refresh;
+	/* A new connection may bring new scopes: subscribe again. */
+	UpdateEventSub(QString());
 	config_t *user = App()->GetUserConfig();
 	config_set_string(user, "DROBS", "TwitchAccessToken", accessToken.toUtf8().constData());
 	config_set_string(user, "DROBS", "TwitchRefreshToken", refreshToken.toUtf8().constData());
@@ -743,6 +768,170 @@ void ChatDock::UpdateStreamInfo()
 			PollFollows();
 			followTimer->start();
 		}
+	}
+	UpdateEventSub(own ? roomId : QString());
+}
+
+/* EventSub on the user's own channel (the token must be the broadcaster's). */
+void ChatDock::UpdateEventSub(const QString &room)
+{
+	if (room == eventsubFor) {
+		return;
+	}
+	eventsubFor = room;
+	eventsubRetry->stop();
+	eventsubWatchdog->stop();
+	if (eventsub) {
+		eventsub->disconnect(this);
+		eventsub->Close();
+		eventsub->deleteLater();
+		eventsub = nullptr;
+	}
+	eventsubMoved = false;
+	eventsubRetrySeconds = 2;
+	if (!room.isEmpty()) {
+		OpenEventSub(QUrl(kEventSubUrl));
+	}
+}
+
+void ChatDock::OpenEventSub(const QUrl &url)
+{
+	if (eventsub) {
+		eventsub->disconnect(this);
+		eventsub->Close();
+		eventsub->deleteLater();
+	}
+	eventsub = new WebSocketClient(this);
+	connect(eventsub, &WebSocketClient::TextMessage, this, &ChatDock::EventSubMessage);
+	connect(eventsub, &WebSocketClient::Closed, this, &ChatDock::EventSubGone);
+	/* Twitch closes a connection with no subscriptions after 10 s; the
+	 * welcome says the real keepalive. */
+	eventsubWatchdog->start(20 * 1000);
+	eventsub->Open(url);
+}
+
+void ChatDock::EventSubGone()
+{
+	eventsubWatchdog->stop();
+	if (eventsub) {
+		eventsub->disconnect(this);
+		eventsub->Close();
+		eventsub->deleteLater();
+		eventsub = nullptr;
+	}
+	if (eventsubFor.isEmpty() || eventsubRetry->isActive()) {
+		return;
+	}
+	eventsubMoved = false;
+	blog(LOG_INFO, "[EventSub] Disconnected; retrying in %d s", eventsubRetrySeconds);
+	eventsubRetry->start(eventsubRetrySeconds * 1000);
+	eventsubRetrySeconds = std::min(eventsubRetrySeconds * 2, kMaxEventSubRetrySeconds);
+}
+
+void ChatDock::EventSubMessage(const QByteArray &text)
+{
+	char *id = nullptr, *a = nullptr, *b = nullptr, *c = nullptr;
+	int64_t number = 0;
+	const int kind = obs_chat_eventsub_parse(text.constData(), &id, &a, &b, &c, &number);
+	const QString messageId = Take(id), first = Take(a), second = Take(b), third = Take(c);
+
+	if (!messageId.isEmpty()) {
+		if (std::find(eventsubSeen.begin(), eventsubSeen.end(), messageId) != eventsubSeen.end()) {
+			return;
+		}
+		eventsubSeen.push_back(messageId);
+		if (eventsubSeen.size() > kEventSubSeenIds) {
+			eventsubSeen.pop_front();
+		}
+	}
+	/* Any message proves the connection; keepalives fill the quiet. */
+	if (eventsubWatchdog->isActive()) {
+		eventsubWatchdog->start();
+	}
+
+	switch (kind) {
+	case OBS_CHAT_EVENTSUB_WELCOME:
+		eventsubRetrySeconds = 2;
+		eventsubWatchdog->start(static_cast<int>(number + 10) * 1000);
+		if (eventsubMoved) {
+			eventsubMoved = false;
+		} else {
+			SubscribeEventSub(first);
+		}
+		break;
+	case OBS_CHAT_EVENTSUB_RECONNECT:
+		blog(LOG_INFO, "[EventSub] Moving to a new connection");
+		eventsubMoved = true;
+		OpenEventSub(QUrl(first));
+		break;
+	case OBS_CHAT_EVENTSUB_REVOKED:
+		blog(LOG_WARNING, "[EventSub] %s revoked; reconnect Twitch", first.toUtf8().constData());
+		break;
+	case OBS_CHAT_EVENTSUB_FOLLOW:
+		emit Activity(first, QTStr("DROBS.Activity.Follow"));
+		break;
+	case OBS_CHAT_EVENTSUB_REDEMPTION: {
+		const QString points = QLocale().toString(static_cast<qlonglong>(number));
+		emit Activity(first, third.isEmpty() ? QTStr("DROBS.Activity.Redeemed").arg(second, points)
+						     : QTStr("DROBS.Activity.RedeemedWith").arg(second, points, third));
+		break;
+	}
+	case OBS_CHAT_EVENTSUB_HYPE_TRAIN_BEGIN:
+		emit Activity(QTStr("DROBS.Activity.HypeTrain"), QTStr("DROBS.Activity.HypeTrainBegin"));
+		break;
+	case OBS_CHAT_EVENTSUB_HYPE_TRAIN_END:
+		emit Activity(QTStr("DROBS.Activity.HypeTrain"),
+			      QTStr("DROBS.Activity.HypeTrainEnd").arg(static_cast<qlonglong>(number)));
+		break;
+	case OBS_CHAT_EVENTSUB_POLL_BEGIN:
+		emit Activity(QTStr("DROBS.Activity.Poll"), QTStr("DROBS.Activity.Started").arg(first));
+		break;
+	case OBS_CHAT_EVENTSUB_POLL_END:
+		emit Activity(QTStr("DROBS.Activity.Poll"), QTStr("DROBS.Activity.Won").arg(first, second));
+		break;
+	case OBS_CHAT_EVENTSUB_PREDICTION_BEGIN:
+		emit Activity(QTStr("DROBS.Activity.Prediction"), QTStr("DROBS.Activity.Started").arg(first));
+		break;
+	case OBS_CHAT_EVENTSUB_PREDICTION_END:
+		emit Activity(QTStr("DROBS.Activity.Prediction"),
+			      second.isEmpty() ? QTStr("DROBS.Activity.Canceled").arg(first)
+					       : QTStr("DROBS.Activity.Won").arg(first, second));
+		break;
+	default:
+		break;
+	}
+}
+
+/* Asks Helix for every event Activity shows; a missing scope (a connection
+ * from before EventSub) skips that one. Follows stop polling once live. */
+void ChatDock::SubscribeEventSub(const QString &session)
+{
+	const QString room = eventsubFor;
+	const QString listing = Take(obs_chat_eventsub_subscriptions(
+		room.toUtf8().constData(), twitchUserId.toUtf8().constData(), session.toUtf8().constData()));
+	const QStringList lines = listing.split('\n', Qt::SkipEmptyParts);
+	for (const QString &line : lines) {
+		const qsizetype tab = line.indexOf('\t');
+		const QString type = line.left(tab);
+		Helix("POST", "https://api.twitch.tv/helix/eventsub/subscriptions", line.mid(tab + 1).toUtf8(),
+		      [this, room, type](int httpStatus, const QByteArray &) {
+			      if (room != eventsubFor) {
+				      return;
+			      }
+			      if (httpStatus == 202 || httpStatus == 409) {
+				      blog(LOG_INFO, "[EventSub] Watching %s", type.toUtf8().constData());
+				      if (type == "channel.follow" && followTimer->isActive()) {
+					      followTimer->stop();
+				      }
+				      return;
+			      }
+			      blog(LOG_INFO, "[EventSub] %s: HTTP %d", type.toUtf8().constData(), httpStatus);
+			      if ((httpStatus == 401 || httpStatus == 403) && !eventsubHintLogged) {
+				      eventsubHintLogged = true;
+				      blog(LOG_WARNING, "[EventSub] Reconnect Twitch to show redemptions, hype "
+							"trains, polls and predictions in Activity");
+			      }
+		      });
 	}
 }
 
