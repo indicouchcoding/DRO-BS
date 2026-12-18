@@ -925,6 +925,36 @@ OBSTheme *OBSApp::GetTheme(const QString &name)
 	return &themes[name];
 }
 
+/* DRO-BS Customize > Custom Colors: the user's primary and accent, with the
+ * shades the DRO-BS theme uses, as variables for the DRO-BS Custom theme. */
+static void AddDrobsCustomColors(QHash<QString, OBSThemeVariable> &vars, config_t *config)
+{
+	const char *primaryName = config_get_string(config, "DROBS", "CustomPrimary");
+	const char *accentName = config_get_string(config, "DROBS", "CustomAccent");
+	QColor primary(QString::fromUtf8(primaryName ? primaryName : ""));
+	QColor accent(QString::fromUtf8(accentName ? accentName : ""));
+	if (!primary.isValid()) {
+		primary = QColor(0x2B, 0xD4, 0xA4);
+	}
+	if (!accent.isValid()) {
+		accent = QColor(0x7A, 0xA2, 0xFF);
+	}
+	const std::pair<const char *, QColor> colors[] = {
+		{"drobsPrimary", primary},
+		{"drobsPrimaryDark", primary.darker(125)},
+		{"drobsPrimaryDarker", primary.darker(160)},
+		{"drobsAccent", accent},
+		{"drobsAccentLight", accent.lighter(125)},
+	};
+	for (const auto &[name, color] : colors) {
+		OBSThemeVariable var;
+		var.name = name;
+		var.type = OBSThemeVariable::Color;
+		var.value = color;
+		vars[var.name] = std::move(var);
+	}
+}
+
 bool OBSApp::SetTheme(const QString &name)
 {
 	OBSTheme *theme = GetTheme(name);
@@ -961,6 +991,7 @@ bool OBSApp::SetTheme(const QString &name)
 
 	vars[fontScale.name] = std::move(fontScale);
 	vars[padding.name] = std::move(padding);
+	AddDrobsCustomColors(vars, App()->GetUserConfig());
 
 	/* Find and add high contrast adjustment layer if available */
 	if (HighContrastEnabled()) {

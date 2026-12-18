@@ -1,0 +1,35 @@
+/* ------------------------------------------------------------------------- *
+ * DRO-BS Midnight (Customize > Midnight): the DRO-BS look in midnight purple
+ * on near-black. Like DRO-BS itself it only sets Yami's variables, so it
+ * costs no more to draw than Yami.
+ * ------------------------------------------------------------------------- */
+
+@OBSThemeMeta {
+    name: 'DRO-BS Midnight';
+    id: 'io.github.indicouchcoding.DROBS.Midnight';
+    extends: 'io.github.indicouchcoding.DROBS';
+    author: 'DRO-BS';
+    dark: 'true';
+}
+
+@OBSThemeVars {
+    /* Black with a violet cast: grey7 the window, grey6 the panels. */
+    --grey1: #5D5670;
+    --grey2: #4A4459;
+    --grey3: #3A3447;
+    --grey4: #2D2838;
+    --grey5: #1E1A27;
+    --grey6: #16121F;
+    --grey7: #0E0B14;
+    --grey8: #09070D;
+
+    /* DRO-BS maps primary and Yami's blues to these; orange3 stays dark
+     * enough for white text on selected rows (6.2:1). */
+    --orange1: #B79CFF;
+    --orange2: #9370FF;
+    --orange3: #6A3FE0;
+    --orange4: #5530C0;
+    --orange5: #3E2392;
+
+    --text_muted: #A59DB8;
+}

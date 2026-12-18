@@ -1,0 +1,24 @@
+/* ------------------------------------------------------------------------- *
+ * DRO-BS Custom (Customize > Custom Colors): the DRO-BS look in the user's
+ * own primary and accent. OBSApp::SetTheme supplies --drobsPrimary and
+ * --drobsAccent (and their shades) from the DROBS section of the user
+ * config. Variables only, so no extra drawing cost.
+ * ------------------------------------------------------------------------- */
+
+@OBSThemeMeta {
+    name: 'DRO-BS Custom';
+    id: 'io.github.indicouchcoding.DROBS.Custom';
+    extends: 'io.github.indicouchcoding.DROBS';
+    author: 'DRO-BS';
+    dark: 'true';
+}
+
+@OBSThemeVars {
+    /* DRO-BS maps primary and Yami's blues to these: the accent for hover,
+     * focus and links, the primary for selection and pressed controls. */
+    --orange1: var(--drobsAccentLight);
+    --orange2: var(--drobsAccent);
+    --orange3: var(--drobsPrimary);
+    --orange4: var(--drobsPrimaryDark);
+    --orange5: var(--drobsPrimaryDarker);
+}
