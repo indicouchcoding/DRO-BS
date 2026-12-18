@@ -33,7 +33,6 @@ class DockPolish(unittest.TestCase):
         for name in ("kDrobsLayersStyle", "kDrobsControlsStyle", "kDrobsDestinationsStyle"):
             style = raw(name)
             self.assertIn("border-radius", style, name)
-            self.assertNotRegex(style, r"#[0-9A-Fa-f]{6}(?![0-9A-Fa-f])(?!.*white)", name) if False else None
         self.assertIn("SourceTreeItem", raw("kDrobsLayersStyle"))
         self.assertIn(".source-icon", raw("kDrobsLayersStyle"))
         self.assertIn("#streamButton", raw("kDrobsControlsStyle"))

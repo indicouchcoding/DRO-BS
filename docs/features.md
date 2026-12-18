@@ -794,6 +794,13 @@ not get a line.
   color and the source's category as a pill. They follow Customize, and the
   meters repaint no more often than before. *All*, DROBS. PR
   [indicouchcoding/DRO-BS#50](https://github.com/indicouchcoding/DRO-BS/pull/50).
+- **Layers, Controls and Destinations restyled; Scene Deck list.** Layers
+  are rounded rows with their type icon on a chip and a line between them;
+  Controls has a big Start Streaming in the theme color (red while live)
+  and rounded glass buttons; Destinations are rounded rows. The Scene Deck's
+  List/Tiles switch shows scenes as one row of name pills with no previews
+  (lighter), and remembers the choice. All follow Customize. *All*, DROBS.
+  PR [indicouchcoding/DRO-BS#51](https://github.com/indicouchcoding/DRO-BS/pull/51).
 - **Smaller browser source.** The browser source ships Chromium's English
   locale pack only, not all 55 (about 48 MB less to download and install).
   Chromium uses English for its own strings in any language, which only

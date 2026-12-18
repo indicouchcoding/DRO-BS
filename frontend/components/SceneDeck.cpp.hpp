@@ -8,6 +8,26 @@ constexpr int kThumbHeight = 99;
 /* The live scene's tile refreshes this often (other tiles follow the
  * ThumbnailManager's own idle pace); never in low-spec mode. */
 constexpr int kLiveRefreshMs = 1500;
+/* List mode: one row of scene-name pills. */
+constexpr int kPillHeight = 32;
+
+/* The deck's own look: name pills in list mode and the Tiles/List switch,
+ * in translucent greys and the theme's highlight. */
+constexpr const char *kSceneDeckStyle = R"(
+#sceneDeckPill, #sceneDeckViewToggle {
+	border: 1px solid rgba(127, 127, 127, 80);
+	border-radius: 16px;
+	padding: 0px 14px;
+	background: rgba(127, 127, 127, 25);
+}
+#sceneDeckPill:hover, #sceneDeckViewToggle:hover {
+	border-color: palette(highlight);
+}
+#sceneDeckPill:checked {
+	border: 2px solid palette(highlight);
+	background: rgba(127, 127, 127, 55);
+}
+)";
 
 void SceneDeckEvent(enum obs_frontend_event event, void *data)
 {
@@ -75,14 +95,21 @@ SceneDeck::SceneDeck(OBSBasic *main_) : QFrame(main_), main(main_)
 
 	scroll->setWidget(strip);
 	outer->addWidget(scroll);
-	setFixedHeight(kThumbHeight + 52);
+
+	viewToggle = new QToolButton(this);
+	viewToggle->setObjectName("sceneDeckViewToggle");
+	viewToggle->setFixedHeight(kPillHeight);
+	connect(viewToggle, &QToolButton::clicked, this, [this]() { SetListMode(!listMode); });
+	outer->addWidget(viewToggle, 0, Qt::AlignTop);
+	setStyleSheet(kSceneDeckStyle);
+	listMode = config_get_bool(App()->GetUserConfig(), "DROBS", "SceneDeckList");
 
 	liveTimer = new QTimer(this);
 	connect(liveTimer, &QTimer::timeout, this, &SceneDeck::RefreshLive);
 	liveTimer->start(kLiveRefreshMs);
 
 	obs_frontend_add_event_callback(SceneDeckEvent, this);
-	Refresh();
+	SetListMode(listMode);
 }
 
 SceneDeck::~SceneDeck()
@@ -106,9 +133,6 @@ void SceneDeck::Refresh()
 		const QString name = QT_UTF8(obs_source_get_name(source));
 
 		QToolButton *button = new QToolButton(row->parentWidget());
-		button->setObjectName("sceneDeckTile");
-		button->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
-		button->setIconSize(QSize(kThumbWidth, kThumbHeight));
 		button->setText(name);
 		button->setToolTip(name);
 		button->setCheckable(true);
@@ -116,10 +140,20 @@ void SceneDeck::Refresh()
 		Tile tile;
 		tile.scene = OBSGetWeakRef(source);
 		tile.button = button;
-		tile.view = App()->thumbnails()->createView(button, source);
-		tile.pixmap = tile.view->getPixmap();
-		connect(tile.view, &ThumbnailView::updated, this,
-			[this, i](const QPixmap &pixmap) { SetTilePixmap(i, pixmap); });
+		if (!listMode) {
+			button->setObjectName("sceneDeckTile");
+			button->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+			button->setIconSize(QSize(kThumbWidth, kThumbHeight));
+			tile.view = App()->thumbnails()->createView(button, source);
+			tile.pixmap = tile.view->getPixmap();
+			connect(tile.view, &ThumbnailView::updated, this,
+				[this, i](const QPixmap &pixmap) { SetTilePixmap(i, pixmap); });
+		} else {
+			/* Names only: no thumbnail view, so nothing renders previews. */
+			button->setObjectName("sceneDeckPill");
+			button->setToolButtonStyle(Qt::ToolButtonTextOnly);
+			button->setFixedHeight(kPillHeight);
+		}
 		connect(button, &QToolButton::clicked, this, [this, weak = tile.scene]() {
 			ShowScene(weak);
 			UpdateTiles();
@@ -151,6 +185,12 @@ void SceneDeck::UpdateTiles()
 		const bool previewed = scene && preview && scene.Get() == preview.Get();
 		const QSignalBlocker block(tile.button);
 		tile.button->setChecked(live || previewed);
+		if (listMode) {
+			/* The live scene's pill says so with a dot. */
+			const QString name = scene ? QT_UTF8(obs_source_get_name(scene)) : QString();
+			tile.button->setText(live ? QStringLiteral("\u25CF ") + name : name);
+			continue;
+		}
 		tile.button->setIcon(TileImage(tile.pixmap, live));
 	}
 }
@@ -245,4 +285,16 @@ void SceneDeck::ShowTileMenu(size_t index, const QPoint &pos)
 	menu.addSeparator();
 	add(QTStr("Remove"), OBSBasic::DeckSceneAction::Remove);
 	menu.exec(tiles[index].button->mapToGlobal(pos));
+}
+
+/* Tiles with previews, or one row of name pills; the deck's height follows. */
+void SceneDeck::SetListMode(bool list)
+{
+	listMode = list;
+	config_set_bool(App()->GetUserConfig(), "DROBS", "SceneDeckList", list);
+	viewToggle->setText(QTStr(list ? "DROBS.SceneDeck.ShowTiles" : "DROBS.SceneDeck.ShowList"));
+	viewToggle->setToolTip(QTStr(list ? "DROBS.SceneDeck.ShowTiles.Tip" : "DROBS.SceneDeck.ShowList.Tip"));
+	addButton->setFixedSize(list ? QSize(kPillHeight, kPillHeight) : QSize(48, kThumbHeight + 28));
+	setFixedHeight(list ? kPillHeight + 14 : kThumbHeight + 52);
+	Refresh();
 }
