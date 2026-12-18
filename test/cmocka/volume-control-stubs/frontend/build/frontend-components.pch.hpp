@@ -40,6 +40,7 @@ public:
 	void setVertical(bool = true) {}
 	void setUseDisabledColors(bool) {}
 	void setMuted(bool) {}
+	void setRoundedBars(bool) {}
 	void refreshColors() {}
 	void setPeakDecayRate(qreal) {}
 	void setPeakMeterType(enum obs_peak_meter_type) {}

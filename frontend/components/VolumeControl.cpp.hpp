@@ -230,6 +230,64 @@ namespace {
 
 /* DRO-BS: a horizontal mixer shows one line per source (buildDrobsRow);
  * DROBS/MixerRows=false brings back upstream's two-line layout. */
+/* The DRO-BS row's look (the "Scene Deck" design): a glassy card, rounded
+ * mute and monitor buttons side by side, a round-thumb slider filled in the
+ * theme's highlight and the category as a pill. Colors come from the
+ * palette or are translucent, so it follows the theme (Customize). Only
+ * colors, borders and radii: nothing that costs a repaint. */
+constexpr const char *kDrobsMixerRowStyle = R"(
+VolumeControl {
+	background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 rgba(255, 255, 255, 14), stop: 1 rgba(255, 255, 255, 4));
+	border: 1px solid rgba(127, 127, 127, 55);
+	border-radius: 12px;
+	margin: 3px 6px;
+}
+VolumeMeter {
+	background: transparent;
+}
+.btn-mute, .btn-monitor {
+	background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 rgba(255, 255, 255, 22), stop: 1 rgba(255, 255, 255, 6));
+	border: 1px solid rgba(127, 127, 127, 80);
+	border-radius: 9px;
+	padding: 5px;
+	margin: 0px;
+}
+.btn-mute:hover, .btn-monitor:hover, .btn-mute:focus, .btn-monitor:focus {
+	border-color: palette(highlight);
+}
+.btn-mute.checked {
+	background: rgba(255, 77, 94, 40);
+	border-color: rgba(255, 77, 94, 140);
+}
+.btn-monitor.checked {
+	border-color: palette(highlight);
+}
+QSlider::groove:horizontal {
+	height: 6px;
+	border-radius: 3px;
+	background: rgba(127, 127, 127, 70);
+}
+QSlider::sub-page:horizontal {
+	height: 6px;
+	border-radius: 3px;
+	background: palette(highlight);
+}
+QSlider::handle:horizontal {
+	width: 12px;
+	height: 12px;
+	margin: -5px 0px;
+	border-radius: 8px;
+	background: #FFFFFF;
+	border: 2px solid palette(highlight);
+}
+.mixer-category {
+	border-radius: 9px;
+	padding: 1px 8px;
+	background: rgba(127, 127, 127, 40);
+	border: 1px solid rgba(127, 127, 127, 70);
+}
+)";
+
 bool DrobsMixerRows()
 {
 	config_t *config = App()->GetUserConfig();
@@ -261,7 +319,7 @@ void VolumeControl::buildDrobsRow(QBoxLayout *newLayout)
 	nameButton->setMinimumWidth(90);
 	nameButton->setMaximumWidth(150);
 	textLayout->addWidget(nameButton);
-	textLayout->addWidget(categoryLabel);
+	textLayout->addWidget(categoryLabel, 0, Qt::AlignLeft);
 
 	QFrame *meterFrame = new QFrame;
 	meterFrame->setObjectName("volMeterFrame");
@@ -282,10 +340,19 @@ void VolumeControl::buildDrobsRow(QBoxLayout *newLayout)
 	newLayout->addWidget(volumeLabel);
 
 	volumeMeter->setFocusProxy(slider);
+
+	/* Rounded, glassy level bars and the row's own look. */
+	volumeMeter->setRoundedBars(true);
+	setAttribute(Qt::WA_StyledBackground, true);
+	setStyleSheet(kDrobsMixerRowStyle);
 }
 
 void VolumeControl::setLayoutVertical(bool verticalLayout)
 {
+	/* Only DRO-BS rows keep the row style and rounded bars. */
+	setStyleSheet(QString());
+	volumeMeter->setRoundedBars(false);
+
 	QBoxLayout *newLayout = new QBoxLayout(QBoxLayout::TopToBottom);
 	newLayout->setContentsMargins(0, 0, 0, 0);
 	newLayout->setSpacing(0);

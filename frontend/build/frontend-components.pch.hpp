@@ -202,7 +202,11 @@
 #include "frontend/components/VolumeMeterTicker.hpp"
 
 #include <QEvent>
+#include <QLinearGradient>
+#include <QPainter>
 #include <QStyleOption>
+
+#include <algorithm>
 
 /* components/VolumeName.cpp */
 #include "frontend/components/VolumeName.hpp"

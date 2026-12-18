@@ -685,7 +685,8 @@ void VolumeMeter::updateBackgroundCache(bool force)
 
 	backgroundCache = QPixmap(size() * devicePixelRatioF());
 	backgroundCache.setDevicePixelRatio(devicePixelRatioF());
-	backgroundCache.fill(backgroundColor);
+	/* Rounded bars sit on the row's own (styled) background. */
+	backgroundCache.fill(roundedBars && !vertical ? QColor(Qt::transparent) : backgroundColor);
 
 	QPainter bg{&backgroundCache};
 	QRect widgetRect = rect();
@@ -717,6 +718,11 @@ void VolumeMeter::updateBackgroundCache(bool force)
 	int nominalLength = warningPosition;
 	int warningLength = nominalLength + (errorPosition - warningPosition);
 
+	if (roundedBars && !vertical) {
+		paintRoundedBed(bg, meterStart, meterLength, warningPosition, errorPosition);
+		return;
+	}
+
 	for (int channelNr = 0; channelNr < displayNrAudioChannels; channelNr++) {
 		int channelOffset = channelNr * (meterThickness + 1);
 
@@ -744,6 +750,88 @@ inline int VolumeMeter::convertToInt(qreal number)
 	} else {
 		return int(number);
 	}
+}
+
+void VolumeMeter::setRoundedBars(bool rounded)
+{
+	roundedBars = rounded;
+	updateBackgroundCache();
+	update();
+}
+
+namespace {
+
+/* Hard color steps at the warning and error levels, as the square bars. */
+QLinearGradient LevelGradient(qreal from, qreal to, qreal warning, qreal error, const QColor &nominal,
+			      const QColor &warn, const QColor &err)
+{
+	QLinearGradient gradient(from, 0, to, 0);
+	const qreal w = std::clamp(warning, 0.0, 1.0);
+	const qreal e = std::clamp(error, w, 1.0);
+	gradient.setColorAt(0, nominal);
+	gradient.setColorAt(w, nominal);
+	gradient.setColorAt(std::min(1.0, w + 0.001), warn);
+	gradient.setColorAt(e, warn);
+	gradient.setColorAt(std::min(1.0, e + 0.001), err);
+	gradient.setColorAt(1, err);
+	return gradient;
+}
+
+} // namespace
+
+/* The level as one rounded bar in the level colors, with a light sheen on
+ * its top half: the "glass" of the DRO-BS mixer. */
+void VolumeMeter::paintRoundedBar(QPainter &painter, int channelOffset, int meterStart, int meterLength, int length,
+				  int warningPosition, int errorPosition, const QColor &nominal, const QColor &warning,
+				  const QColor &error)
+{
+	length = std::min(length, meterLength);
+	if (length <= 0 || meterLength <= 0) {
+		return;
+	}
+	const qreal radius = meterThickness / 2.0;
+	const QRectF bar(meterStart, channelOffset, length, meterThickness);
+	const qreal span = meterLength;
+
+	painter.save();
+	painter.setRenderHint(QPainter::Antialiasing);
+	painter.setPen(Qt::NoPen);
+	painter.setBrush(LevelGradient(meterStart, meterStart + span, warningPosition / span, errorPosition / span,
+				       nominal, warning, error));
+	painter.drawRoundedRect(bar, radius, radius);
+
+	QLinearGradient sheen(0, channelOffset, 0, channelOffset + meterThickness);
+	sheen.setColorAt(0, QColor(255, 255, 255, 80));
+	sheen.setColorAt(0.55, QColor(255, 255, 255, 0));
+	painter.setBrush(sheen);
+	painter.drawRoundedRect(bar, radius, radius);
+	painter.restore();
+}
+
+/* The dim track each rounded bar fills, drawn once into the cache. */
+void VolumeMeter::paintRoundedBed(QPainter &painter, int meterStart, int meterLength, int warningPosition,
+				  int errorPosition)
+{
+	if (meterLength <= 0) {
+		return;
+	}
+	const bool disabledColors = muted || useDisabledColors;
+	const QColor nominal = disabledColors ? backgroundNominalColorDisabled : backgroundNominalColor;
+	const QColor warning = disabledColors ? backgroundWarningColorDisabled : backgroundWarningColor;
+	const QColor error = disabledColors ? backgroundErrorColorDisabled : backgroundErrorColor;
+	const qreal span = meterLength;
+	const qreal radius = meterThickness / 2.0;
+
+	painter.save();
+	painter.setRenderHint(QPainter::Antialiasing);
+	painter.setPen(Qt::NoPen);
+	painter.setBrush(LevelGradient(meterStart, meterStart + span, warningPosition / span, errorPosition / span,
+				       nominal, warning, error));
+	for (int channelNr = 0; channelNr < displayNrAudioChannels; channelNr++) {
+		const int channelOffset = channelNr * (meterThickness + 1);
+		painter.drawRoundedRect(QRectF(meterStart, channelOffset, meterLength, meterThickness), radius, radius);
+	}
+	painter.restore();
 }
 
 /* Visible (not hidden, not in a minimized window) and not settled: the
@@ -825,13 +913,22 @@ void VolumeMeter::paintEvent(QPaintEvent *)
 		int channelOffset = channelNr * (meterThickness + 1);
 
 		// Draw audio meter peak bars
+		const bool rounded = roundedBars && !vertical;
 		if (peakPosition >= clipPosition) {
 			if (!clipping) {
 				QTimer::singleShot(CLIP_FLASH_DURATION_MS, this, [&]() { clipping = false; });
 				clipping = true;
 			}
 
-			fill(channelOffset, meterLength, error);
+			if (rounded) {
+				paintRoundedBar(painter, channelOffset, meterStart, meterLength, meterLength, 0, 0,
+						error, error, error);
+			} else {
+				fill(channelOffset, meterLength, error);
+			}
+		} else if (rounded) {
+			paintRoundedBar(painter, channelOffset, meterStart, meterLength, peakPosition, warningPosition,
+					errorPosition, nominal, warning, error);
 		} else {
 			if (peakPosition > errorPosition) {
 				fill(channelOffset, std::min(peakPosition, meterLength), error);
