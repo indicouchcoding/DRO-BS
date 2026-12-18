@@ -24,7 +24,7 @@ class StreamInfo(unittest.TestCase):
     def test_follows_reach_activity_on_your_own_channel(self):
         self.assertIn("kFollowPollMs = 30 * 1000", DOCK)
         self.assertIn('"moderator:read:followers"', DOCK)
-        self.assertIn('emit Activity(name, QTStr("DROBS.Activity.Follow"))', DOCK)
+        self.assertIn('QTStr("DROBS.Activity.Follow"), line.left(tab).toLongLong())', DOCK)
 
     def test_pencil_ships(self):
         self.assertIn("<file>images/drobs-edit.svg</file>", QRC)

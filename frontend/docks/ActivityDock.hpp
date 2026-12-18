@@ -18,7 +18,7 @@ public:
 	explicit ActivityDock(QWidget *parent);
 
 	/* One event: who, and what they did ("raided with 38 viewers"). */
-	void Add(const QString &who, const QString &what);
+	void Add(const QString &who, const QString &what, qint64 at = 0);
 
 private:
 	QTreeWidget *list = nullptr;

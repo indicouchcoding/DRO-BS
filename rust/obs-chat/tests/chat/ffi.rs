@@ -334,11 +334,11 @@ fn follows_round_trip() {
     // SAFETY: live C strings, a writable i64; strings freed once.
     unsafe {
         let mut newest = -1i64;
-        let none = obs_chat_new_follows(first.as_ptr(), &mut newest);
-        assert_eq!((s(none), newest), (String::new(), 60));
-        obs_chat_string_free(none);
+        let recent = obs_chat_new_follows(first.as_ptr(), &mut newest);
+        assert_eq!((s(recent), newest), ("60\tAl\n".to_owned(), 60));
+        obs_chat_string_free(recent);
         let names = obs_chat_new_follows(later.as_ptr(), &mut newest);
-        assert_eq!((s(names), newest), ("Bo\n".to_owned(), 120));
+        assert_eq!((s(names), newest), ("120\tBo\n".to_owned(), 120));
         obs_chat_string_free(names);
     }
 }

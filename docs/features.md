@@ -753,7 +753,9 @@ not get a line.
   [indicouchcoding/DRO-BS#45](https://github.com/indicouchcoding/DRO-BS/pull/45).
 - **Follows in Activity.** With Twitch connected on your own channel, new
   followers show in the Activity dock within 30 seconds (one small Helix
-  call; opening DRO-BS does not replay old follows). *All*, DROBS. PR
+  call). On start it shows the newest five follows with their real time,
+  so the feed is never blank; a refused or failed follower check is logged.
+  *All*, DROBS. PR
   [indicouchcoding/DRO-BS#46](https://github.com/indicouchcoding/DRO-BS/pull/46).
 - **Scene Deck tile menu.** Right-clicking a scene tile renames,
   duplicates, opens filters for, moves (left, right, to start, to end) or

@@ -9,6 +9,8 @@
 #include "frontend/docks/ActivityDock.hpp"
 
 #include <QHeaderView>
+#include <QDate>
+#include <QDateTime>
 #include <QTime>
 #include <QTreeWidget>
 #include <QVBoxLayout>
