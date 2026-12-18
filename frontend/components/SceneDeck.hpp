@@ -42,6 +42,10 @@ private:
 	OBSBasic *main;
 	QHBoxLayout *row = nullptr;
 	QToolButton *addButton = nullptr;
+	/* Tiles (live previews) or a list (scene names only, no previews: the
+	 * lighter choice); DROBS/SceneDeckList remembers it. */
+	QToolButton *viewToggle = nullptr;
+	bool listMode = false;
 	QTimer *liveTimer = nullptr;
 	std::vector<Tile> tiles;
 
@@ -49,5 +53,6 @@ private:
 	/* Rename, duplicate, filters, reorder and remove for one tile. */
 	void ShowTileMenu(size_t index, const QPoint &pos);
 	void RefreshLive();
+	void SetListMode(bool list);
 	QPixmap TileImage(const QPixmap &pixmap, bool live) const;
 };

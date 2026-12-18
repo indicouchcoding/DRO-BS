@@ -874,6 +874,8 @@ private:
 	/* The "Scene Deck" design's dock layout, after the upstream default
 	 * (Reset Docks, a new install's first start). */
 	void ApplyDrobsDockLayout();
+	/* Stage 3 look for Layers, Controls and Destinations (dock style sheets). */
+	void ApplyDrobsDockStyles();
 
 	/* -------------------------------------
 	 * MARK: - OBSBasic_LowSpec (DROBS)

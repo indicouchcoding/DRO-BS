@@ -57,3 +57,117 @@ void OBSBasic::ApplyDrobsDockLayout()
 	 * (obs-rust/obs-studio#5230). */
 	dockLayout->Start(nullptr, saveState());
 }
+
+namespace {
+
+/* The DRO-BS docks' look (the "Scene Deck" design, stage 3): glassy rounded
+ * controls in translucent greys and the theme's highlight, so they follow
+ * Customize. Only colors, borders and radii: nothing that costs a repaint.
+ * Each sheet is the dock's own, so it wins over the theme's for its widgets. */
+
+/* Layers: each layer a rounded row with its type icon on a chip, a faint
+ * line between rows, and rounded toolbar buttons. */
+constexpr const char *kDrobsLayersStyle = R"(
+SourceTreeItem {
+	border: 1px solid transparent;
+	border-bottom: 1px solid rgba(127, 127, 127, 40);
+	border-radius: 10px;
+	padding: 4px 6px;
+}
+SourceTreeItem:hover {
+	background: rgba(127, 127, 127, 30);
+}
+.source-icon {
+	background: rgba(127, 127, 127, 45);
+	border-radius: 7px;
+	padding: 4px;
+}
+SourceTree::item:selected {
+	border-radius: 10px;
+}
+QToolBar QToolButton {
+	background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 rgba(255, 255, 255, 22), stop: 1 rgba(255, 255, 255, 6));
+	border: 1px solid rgba(127, 127, 127, 80);
+	border-radius: 9px;
+	padding: 4px;
+	margin: 2px;
+}
+QToolBar QToolButton:hover {
+	border-color: palette(highlight);
+}
+)";
+
+/* Controls: a big Start Streaming in the theme's highlight (red while live)
+ * and rounded glass buttons for the rest. */
+constexpr const char *kDrobsControlsStyle = R"(
+QPushButton {
+	background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 rgba(255, 255, 255, 22), stop: 1 rgba(255, 255, 255, 6));
+	border: 1px solid rgba(127, 127, 127, 80);
+	border-radius: 11px;
+	min-height: 34px;
+	max-height: 34px;
+	padding: 0px 10px;
+}
+QPushButton:hover, QPushButton:focus {
+	border-color: palette(highlight);
+}
+QPushButton.state-active {
+	background: rgba(127, 127, 127, 55);
+	border-color: palette(highlight);
+}
+#streamButton {
+	min-height: 42px;
+	max-height: 42px;
+	border: 0px;
+	border-radius: 12px;
+	font-weight: bold;
+	background: palette(highlight);
+	color: palette(highlighted-text);
+}
+#streamButton:hover {
+	border: 2px solid rgba(255, 255, 255, 90);
+}
+#streamButton.state-active {
+	background: rgb(215, 38, 61);
+	color: white;
+}
+)";
+
+/* Destinations: each destination a rounded row, rounded buttons. */
+constexpr const char *kDrobsDestinationsStyle = R"(
+QTreeWidget {
+	background: transparent;
+	border: 0px;
+}
+QTreeWidget::item {
+	border-radius: 9px;
+	padding: 6px 4px;
+	margin: 2px 0px;
+	background: rgba(127, 127, 127, 22);
+}
+QTreeWidget::item:selected {
+	background: rgba(127, 127, 127, 50);
+	border: 1px solid palette(highlight);
+}
+QPushButton {
+	background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 rgba(255, 255, 255, 22), stop: 1 rgba(255, 255, 255, 6));
+	border: 1px solid rgba(127, 127, 127, 80);
+	border-radius: 9px;
+	padding: 4px 12px;
+}
+QPushButton:hover, QPushButton:focus {
+	border-color: palette(highlight);
+}
+)";
+
+} // namespace
+
+/* Applied once all DRO-BS docks exist; a dock a build leaves out is skipped. */
+void OBSBasic::ApplyDrobsDockStyles()
+{
+	ui->sourcesDock->widget()->setStyleSheet(kDrobsLayersStyle);
+	controlsDock->widget()->setStyleSheet(kDrobsControlsStyle);
+	if (auto *destinations = findChild<QDockWidget *>("drobsMultistreamDock")) {
+		destinations->widget()->setStyleSheet(kDrobsDestinationsStyle);
+	}
+}

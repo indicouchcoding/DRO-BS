@@ -1031,6 +1031,7 @@ void OBSBasic::OBSInit()
 	ActivityDock *activity = ActivityDock::Create(this);
 	connect(chat, &ChatDock::Activity, activity, &ActivityDock::Add);
 #endif
+	ApplyDrobsDockStyles();
 
 	disableSaving--;
 
