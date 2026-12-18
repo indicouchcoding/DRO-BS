@@ -58,6 +58,7 @@ extern "C" {
 #define OBS_CHAT_PROVIDER_BTTV 1
 #define OBS_CHAT_PROVIDER_FFZ 2
 #define OBS_CHAT_PROVIDER_TWITCH 3 /* emote picker only */
+#define OBS_CHAT_PROVIDER_KICK 4   /* marked in Kick messages; never listed */
 
 #define OBS_CHAT_SCOPE_GLOBAL 0
 #define OBS_CHAT_SCOPE_CHANNEL 1
@@ -167,6 +168,31 @@ int obs_chat_ws_reader_next(struct obs_chat_ws_reader *reader, uint8_t **payload
 int obs_chat_eventsub_parse(const char *json, char **id, char **a, char **b, char **c, int64_t *number);
 /* "type\tbody\n" per Helix POST /eventsub/subscriptions to send. */
 char *obs_chat_eventsub_subscriptions(const char *broadcaster_id, const char *user_id, const char *session_id);
+
+/* Kick chat (DRO-BS), read-only over Kick's public Pusher socket. Kick's
+ * events come as the same chat events Twitch gives (logins "kick:<slug>",
+ * emotes as third-party segments). */
+#define OBS_CHAT_KICK_OTHER 0
+#define OBS_CHAT_KICK_CONNECTED 1 /* *timeout: seconds of quiet before a ping */
+#define OBS_CHAT_KICK_PING 2      /* answer with obs_chat_kick_pong() */
+#define OBS_CHAT_KICK_PONG 3
+#define OBS_CHAT_KICK_SUBSCRIBED 4
+#define OBS_CHAT_KICK_ERROR 5 /* *event: a NOTICE with the reason */
+#define OBS_CHAT_KICK_CHAT 6  /* *event */
+#define OBS_CHAT_KICK_SLUG 1
+#define OBS_CHAT_KICK_CHATROOM 2
+/* *event is NULL or freed with obs_chat_event_free. */
+int obs_chat_kick_parse(const char *json, uint64_t *timeout, struct obs_chat_event **event);
+/* Static strings; do not free. */
+const char *obs_chat_kick_url(void);
+const char *obs_chat_kick_ping(void);
+const char *obs_chat_kick_pong(void);
+/* Free with obs_chat_string_free. */
+char *obs_chat_kick_subscribe(const char *chatroom_id);
+/* A kick.com/api/v2/channels/<slug> answer's chatroom id, or NULL. */
+char *obs_chat_kick_chatroom_id(const char *json);
+/* OBS_CHAT_KICK_SLUG or _CHATROOM with *value, or 0 (*value NULL). */
+int obs_chat_kick_normalize(const char *typed, char **value);
 
 /* Twitch sign-in (device code grant, public client). */
 #define OBS_CHAT_TOKEN_GRANTED 0
