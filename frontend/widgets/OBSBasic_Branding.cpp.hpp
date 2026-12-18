@@ -20,6 +20,27 @@ QPixmap BrandPixmap(const QString &path, QSize size, qreal dpr)
 	return pixmap;
 }
 
+/* Customize's presets: Midnight, DRO-BS (the default) and Sakura, then the
+ * user's own colors. Each is a theme in data/themes, variables only. */
+constexpr const char *kDrobsThemeId = "io.github.indicouchcoding.DROBS";
+constexpr const char *kCustomThemeId = "io.github.indicouchcoding.DROBS.Custom";
+struct DrobsPreset {
+	const char *id;
+	const char *label;
+};
+constexpr DrobsPreset kDrobsPresets[] = {
+	{"io.github.indicouchcoding.DROBS.Midnight", "DROBS.Customize.Midnight"},
+	{kDrobsThemeId, "DROBS.Customize.DROBS"},
+	{"io.github.indicouchcoding.DROBS.Sakura", "DROBS.Customize.Sakura"},
+};
+
+QColor ConfigColor(const char *name, const QColor &fallback)
+{
+	const char *value = config_get_string(App()->GetUserConfig(), "DROBS", name);
+	const QColor color(QString::fromUtf8(value ? value : ""));
+	return color.isValid() ? color : fallback;
+}
+
 } // namespace
 
 void OBSBasic::InitDrobsBranding()
@@ -49,4 +70,71 @@ void OBSBasic::InitDrobsBranding()
 	 * not deleted, so the code behind them keeps working. */
 	ui->menuBasic_MainMenu_Help->removeAction(ui->actionWebsite);
 	ui->menubar->removeAction(ui->sceneCollectionMenu->menuAction());
+
+	InitDrobsCustomize();
+}
+
+/* Customize, between Tools and Help: the three preset themes and custom
+ * primary and accent colors. Settings > Appearance still lists every theme. */
+void OBSBasic::InitDrobsCustomize()
+{
+	QMenu *menu = new QMenu(QTStr("DROBS.Customize"), ui->menubar);
+	menu->setObjectName("drobsCustomizeMenu");
+	ui->menubar->insertMenu(ui->menuBasic_MainMenu_Help->menuAction(), menu);
+
+	auto *group = new QActionGroup(menu);
+	group->setExclusive(true);
+	for (const DrobsPreset &preset : kDrobsPresets) {
+		QAction *action = menu->addAction(QTStr(preset.label));
+		action->setCheckable(true);
+		action->setData(QString::fromUtf8(preset.id));
+		group->addAction(action);
+		connect(action, &QAction::triggered, this,
+			[this, id = QString::fromUtf8(preset.id)]() { ApplyDrobsTheme(id); });
+	}
+	menu->addSeparator();
+	QAction *custom = menu->addAction(QTStr("DROBS.Customize.Custom"));
+	custom->setCheckable(true);
+	custom->setData(QString::fromUtf8(kCustomThemeId));
+	group->addAction(custom);
+	connect(custom, &QAction::triggered, this, &OBSBasic::EditDrobsCustomColors);
+
+	/* Tick the theme in use, which Settings may have changed. */
+	connect(menu, &QMenu::aboutToShow, this, [group]() {
+		const OBSTheme *theme = App()->GetTheme();
+		for (QAction *action : group->actions()) {
+			action->setChecked(theme && action->data().toString() == theme->id);
+		}
+	});
+}
+
+void OBSBasic::ApplyDrobsTheme(const QString &id)
+{
+	if (!App()->SetTheme(id)) {
+		blog(LOG_WARNING, "[DROBS] Theme %s not found", QT_TO_UTF8(id));
+		return;
+	}
+	config_t *user = App()->GetUserConfig();
+	config_set_string(user, "Appearance", "Theme", QT_TO_UTF8(id));
+	config_save_safe(user, "tmp", nullptr);
+}
+
+/* The color wheel for the primary (selection, pressed controls), then for
+ * the accent (hover, focus, links); Cancel on either keeps the old colors. */
+void OBSBasic::EditDrobsCustomColors()
+{
+	const QColor primary = QColorDialog::getColor(ConfigColor("CustomPrimary", QColor(0x2B, 0xD4, 0xA4)), this,
+						      QTStr("DROBS.Customize.PickPrimary"));
+	if (!primary.isValid()) {
+		return;
+	}
+	const QColor accent = QColorDialog::getColor(ConfigColor("CustomAccent", QColor(0x7A, 0xA2, 0xFF)), this,
+						     QTStr("DROBS.Customize.PickAccent"));
+	if (!accent.isValid()) {
+		return;
+	}
+	config_t *user = App()->GetUserConfig();
+	config_set_string(user, "DROBS", "CustomPrimary", QT_TO_UTF8(primary.name(QColor::HexRgb)));
+	config_set_string(user, "DROBS", "CustomAccent", QT_TO_UTF8(accent.name(QColor::HexRgb)));
+	ApplyDrobsTheme(QString::fromUtf8(kCustomThemeId));
 }

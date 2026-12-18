@@ -166,6 +166,10 @@
 #include <widgets/OBSBasicStats.hpp>
 
 /* widgets/OBSBasic_Branding.cpp */
+#include <QActionGroup>
+#include <QColor>
+#include <QColorDialog>
+#include <QMenu>
 #include <QMenuBar>
 #include <QPixmap>
 

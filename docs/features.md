@@ -766,6 +766,12 @@ not get a line.
   monitoring devices again (it stayed empty unless the Advanced page had
   been opened first). *All*, DROBS. PR
   [indicouchcoding/DRO-BS#48](https://github.com/indicouchcoding/DRO-BS/pull/48).
+- **Customize menu.** Customize (between Tools and Help) switches between
+  three themes, Midnight (midnight purple on black), DRO-BS (black and
+  orange) and Sakura (light pink and red), or Custom Colors, which picks a
+  primary and an accent on a color wheel. Each theme only sets colors, so
+  none costs more to draw. *All*, DROBS. PR
+  [indicouchcoding/DRO-BS#49](https://github.com/indicouchcoding/DRO-BS/pull/49).
 - **Smaller browser source.** The browser source ships Chromium's English
   locale pack only, not all 55 (about 48 MB less to download and install).
   Chromium uses English for its own strings in any language, which only

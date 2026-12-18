@@ -837,6 +837,10 @@ private slots:
 private:
 	/* The emblem and wordmark left of File. */
 	void InitDrobsBranding();
+	/* Customize: preset themes and custom colors (between Tools and Help). */
+	void InitDrobsCustomize();
+	void ApplyDrobsTheme(const QString &id);
+	void EditDrobsCustomColors();
 
 	/* -------------------------------------
 	 * MARK: - Scene deck (DROBS)
