@@ -763,13 +763,13 @@ void ChatDock::FollowsArrived(int httpStatus, const QByteArray &body)
 	int64_t newest = newestFollow;
 	const QString listing = Take(obs_chat_new_follows(body.constData(), &newest));
 	newestFollow = newest;
-	const QStringList lines = listing.split('\n', Qt::SkipEmptyParts);
-	for (const QString &line : lines) {
+	const QStringList follows = listing.split('\n', Qt::SkipEmptyParts);
+	for (const QString &line : follows) {
 		const qsizetype tab = line.indexOf('\t');
 		emit Activity(line.mid(tab + 1), QTStr("DROBS.Activity.Follow"), line.left(tab).toLongLong());
 	}
 	if (first) {
-		blog(LOG_INFO, "[Chat] Follows: watching, %lld recent", static_cast<long long>(lines.size()));
+		blog(LOG_INFO, "[Chat] Follows: watching, %lld recent", static_cast<long long>(follows.size()));
 	}
 }
 
