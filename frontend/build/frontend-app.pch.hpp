@@ -16,6 +16,7 @@
 #include <ui-config.h>
 #include <util/cf-parser.h>
 
+#include <QColor>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -24,3 +25,5 @@
 #include <QRandomGenerator>
 #include <QSet>
 #include <QTimer>
+
+#include <utility>

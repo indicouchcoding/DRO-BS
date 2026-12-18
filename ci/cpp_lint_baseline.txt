@@ -260,7 +260,6 @@ frontend/settings/OBSBasicSettings.cpp.hpp: bugprone-branch-clone: repeated bran
 frontend/settings/OBSBasicSettings.cpp.hpp: bugprone-switch-missing-default-case: switching on non-enum value without default case may not cover all cases	3
 frontend/settings/OBSBasicSettings.cpp.hpp: bugprone-unused-local-non-trivial-variable: unused local variable 'path' of type 'string' (aka 'basic_string<char>')	1
 frontend/settings/OBSBasicSettings.cpp.hpp: clazy-incorrect-emit: Missing emit keyword on signal call OBSHotkeyEdit::KeyChanged	1
-frontend/settings/OBSBasicSettings.cpp.hpp: clazy-qstring-arg: Use multi-arg instead	1
 frontend/settings/OBSBasicSettings.cpp.hpp: clazy-qstring-insensitive-allocation: unneeded allocation	1
 frontend/settings/OBSBasicSettings.cpp.hpp: clazy-range-loop-detach: c++11 range-loop might detach Qt container (QList)	2
 frontend/settings/OBSBasicSettings.cpp.hpp: clazy-unused-non-trivial-variable: unused QString custom_server	1
@@ -276,7 +275,6 @@ frontend/settings/OBSBasicSettings.cpp.hpp: readability-function-cognitive-compl
 frontend/settings/OBSBasicSettings.cpp.hpp: readability-function-cognitive-complexity: function 'DisableIncompatibleCodecs' has cognitive complexity of N (threshold N)	1
 frontend/settings/OBSBasicSettings.cpp.hpp: readability-function-cognitive-complexity: function 'FindClosestAvailableAudioBitrate' has cognitive complexity of N (threshold N)	1
 frontend/settings/OBSBasicSettings.cpp.hpp: readability-function-cognitive-complexity: function 'LoadHotkeySettings' has cognitive complexity of N (threshold N)	1
-frontend/settings/OBSBasicSettings.cpp.hpp: readability-function-cognitive-complexity: function 'LoadSettings' has cognitive complexity of N (threshold N)	1
 frontend/settings/OBSBasicSettings.cpp.hpp: readability-function-cognitive-complexity: function 'QueryAllowedToClose' has cognitive complexity of N (threshold N)	1
 frontend/settings/OBSBasicSettings.cpp.hpp: readability-function-cognitive-complexity: function 'ResetDownscales' has cognitive complexity of N (threshold N)	1
 frontend/settings/OBSBasicSettings.cpp.hpp: readability-function-cognitive-complexity: function 'SaveGeneralSettings' has cognitive complexity of N (threshold N)	1

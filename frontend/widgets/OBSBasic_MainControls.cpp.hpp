@@ -387,7 +387,8 @@ void OBSBasic::on_actionWebsite_triggered()
 
 void OBSBasic::on_actionDiscord_triggered()
 {
-	QUrl url = QUrl("https://discord.gg/6MWWX4x9pf", QUrl::TolerantMode);
+	/* DRO-BS's own Discord (a permanent invite). */
+	QUrl url = QUrl("https://discord.gg/34T5qaAjn5", QUrl::TolerantMode);
 	QDesktopServices::openUrl(url);
 }
 
@@ -413,9 +414,8 @@ void OBSBasic::on_actionShowWhatsNew_triggered()
 
 void OBSBasic::on_actionReleaseNotes_triggered()
 {
-	QString addr("https://github.com/obsproject/obs-studio/releases");
-	QUrl url(QString("%1/%2").arg(addr, obs_get_version_string()), QUrl::TolerantMode);
-	QDesktopServices::openUrl(url);
+	/* DRO-BS's releases, not OBS's: its own versions and notes. */
+	QDesktopServices::openUrl(QUrl("https://github.com/indicouchcoding/DRO-BS/releases", QUrl::TolerantMode));
 }
 
 void OBSBasic::on_actionShowSettingsFolder_triggered()

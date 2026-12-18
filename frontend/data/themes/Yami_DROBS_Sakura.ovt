@@ -1,0 +1,41 @@
+/* ------------------------------------------------------------------------- *
+ * DRO-BS Sakura (Customize > Sakura): light pink panels with a red accent.
+ * Built on Yami Light, which brings the dark icons a light theme needs, with
+ * DRO-BS's rounder corners. Variables only, so no extra drawing cost.
+ * ------------------------------------------------------------------------- */
+
+@OBSThemeMeta {
+    name: 'DRO-BS Sakura';
+    id: 'io.github.indicouchcoding.DROBS.Sakura';
+    extends: 'com.obsproject.Yami.Light';
+    author: 'DRO-BS';
+    dark: 'false';
+}
+
+@OBSThemeVars {
+    /* Blossom whites: grey7 the window, grey6 the panels, grey3 inputs. */
+    --grey3: #FFFDFE;
+    --grey4: #FFF4F7;
+    --grey5: #FBE9EE;
+    --grey6: #F8E1E8;
+    --grey7: #F2D3DC;
+    --grey8: #E8BFCB;
+
+    /* Pink selection with dark text (7.2:1); red where Yami uses blue. */
+    --primary: #F49AB0;
+    --primary_light: #F8BCCB;
+    --primary_dark: #E0607E;
+    --blue1: #F8BCCB;
+    --blue2: #F49AB0;
+    --blue3: #E0607E;
+    --blue4: #D7263D;
+    --blue5: #A81D30;
+
+    --text: #3B1E27;
+    --text_light: #5A3440;
+    --text_muted: #7E5A66;
+
+    --border_radius: 8px;
+    --border_radius_small: 6px;
+    --border_radius_large: 12px;
+}
