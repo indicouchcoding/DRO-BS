@@ -437,3 +437,94 @@ fn eventsub_through_c() {
         assert!(lines[1].starts_with("channel.channel_points_custom_reward_redemption.add\t{"));
     }
 }
+
+#[test]
+fn kick_through_c() {
+    use obs_chat::ffi::{
+        OBS_CHAT_EVENT_MESSAGE, OBS_CHAT_EVENT_NOTICE, OBS_CHAT_KICK_CHAT, OBS_CHAT_KICK_CHATROOM,
+        OBS_CHAT_KICK_CONNECTED, OBS_CHAT_KICK_ERROR, OBS_CHAT_KICK_PING, OBS_CHAT_KICK_SLUG,
+        OBS_CHAT_SEGMENT_THIRD_PARTY, obs_chat_event_segment, obs_chat_event_segment_count,
+        obs_chat_kick_chatroom_id, obs_chat_kick_normalize, obs_chat_kick_parse,
+        obs_chat_kick_pong, obs_chat_kick_subscribe, obs_chat_kick_url,
+    };
+    let up = CString::new(
+        r#"{"event":"pusher:connection_established","data":"{\"socket_id\":\"1\",\"activity_timeout\":120}"}"#,
+    )
+    .unwrap();
+    let ping = CString::new(r#"{"event":"pusher:ping","data":{}}"#).unwrap();
+    let msg = CString::new(
+        r##"{"event":"App\\Events\\ChatMessageEvent","data":"{\"id\":\"m\",\"content\":\"yo [emote:1:W]\",\"sender\":{\"username\":\"A\",\"slug\":\"a\",\"identity\":{\"color\":\"#fff\"}}}"}"##,
+    )
+    .unwrap();
+    let error = CString::new(r#"{"event":"pusher:error","data":{"message":"nope"}}"#).unwrap();
+    // SAFETY: live C strings and out-pointers; events and strings freed once.
+    unsafe {
+        let mut timeout = 0u64;
+        let mut event = std::ptr::null_mut();
+        assert_eq!(
+            obs_chat_kick_parse(up.as_ptr(), &mut timeout, &mut event),
+            OBS_CHAT_KICK_CONNECTED
+        );
+        assert_eq!(timeout, 120);
+        assert!(event.is_null());
+        assert_eq!(
+            obs_chat_kick_parse(ping.as_ptr(), &mut timeout, &mut event),
+            OBS_CHAT_KICK_PING
+        );
+        assert_eq!(
+            obs_chat_kick_parse(msg.as_ptr(), &mut timeout, &mut event),
+            OBS_CHAT_KICK_CHAT
+        );
+        assert_eq!(obs_chat_event_kind(event), OBS_CHAT_EVENT_MESSAGE);
+        assert_eq!(s(obs_chat_event_string(event, OBS_CHAT_FIELD_DISPLAY)), "A");
+        assert_eq!(obs_chat_event_segment_count(event), 2);
+        let mut kind = -1;
+        let url = obs_chat_event_segment(event, 1, &mut kind);
+        assert_eq!(
+            (kind, s(url)),
+            (
+                OBS_CHAT_SEGMENT_THIRD_PARTY,
+                "https://files.kick.com/emotes/1/fullsize".to_owned()
+            )
+        );
+        obs_chat_event_free(event);
+        assert_eq!(
+            obs_chat_kick_parse(error.as_ptr(), &mut timeout, &mut event),
+            OBS_CHAT_KICK_ERROR
+        );
+        assert_eq!(obs_chat_event_kind(event), OBS_CHAT_EVENT_NOTICE);
+        assert_eq!(s(obs_chat_event_string(event, OBS_CHAT_FIELD_TEXT)), "nope");
+        obs_chat_event_free(event);
+
+        assert!(s(obs_chat_kick_url()).starts_with("wss://ws-us2.pusher.com/app/"));
+        assert_eq!(
+            s(obs_chat_kick_pong()),
+            r#"{"event":"pusher:pong","data":{}}"#
+        );
+        let room = CString::new("27670567").unwrap();
+        let sub = obs_chat_kick_subscribe(room.as_ptr());
+        assert!(s(sub).contains("chatrooms.27670567.v2"));
+        obs_chat_string_free(sub);
+        let channel = CString::new(r#"{"chatroom":{"id":9}}"#).unwrap();
+        let id = obs_chat_kick_chatroom_id(channel.as_ptr());
+        assert_eq!(s(id), "9");
+        obs_chat_string_free(id);
+
+        let mut value = std::ptr::null_mut();
+        let typed = CString::new("kick.com/XQC").unwrap();
+        assert_eq!(
+            obs_chat_kick_normalize(typed.as_ptr(), &mut value),
+            OBS_CHAT_KICK_SLUG
+        );
+        assert_eq!(s(value), "xqc");
+        obs_chat_string_free(value);
+        assert_eq!(
+            obs_chat_kick_normalize(room.as_ptr(), &mut value),
+            OBS_CHAT_KICK_CHATROOM
+        );
+        obs_chat_string_free(value);
+        let bad = CString::new("no way").unwrap();
+        assert_eq!(obs_chat_kick_normalize(bad.as_ptr(), &mut value), 0);
+        assert!(value.is_null());
+    }
+}
