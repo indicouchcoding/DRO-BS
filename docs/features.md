@@ -760,6 +760,12 @@ not get a line.
   removes that scene, as the Scenes dock's menu did; none of them switches
   the live scene, and duplicating does not jump to the copy. *All*, DROBS.
   PR [indicouchcoding/DRO-BS#47](https://github.com/indicouchcoding/DRO-BS/pull/47).
+- **Mixer redesign.** DRO-BS mixer rows are glassy rounded cards: rounded
+  level bars with a light sheen on a rounded track, rounded mute and
+  monitoring buttons side by side, a round-thumb slider filled in the theme
+  color and the source's category as a pill. They follow Customize, and the
+  meters repaint no more often than before. *All*, DROBS. PR
+  [indicouchcoding/DRO-BS#50](https://github.com/indicouchcoding/DRO-BS/pull/50).
 - **Smaller browser source.** The browser source ships Chromium's English
   locale pack only, not all 55 (about 48 MB less to download and install).
   Chromium uses English for its own strings in any language, which only

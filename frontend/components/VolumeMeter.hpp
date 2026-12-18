@@ -142,6 +142,14 @@ private:
 	bool hidden{false};
 	bool muted{false};
 	bool useDisabledColors{false};
+	/* DRO-BS mixer rows: rounded, glassy bars on a rounded bed (horizontal
+	 * only). Same repaint rate; at most two small rounded rects a channel. */
+	bool roundedBars{false};
+	void paintRoundedBar(QPainter &painter, int channelOffset, int meterStart, int meterLength, int length,
+			     int warningPosition, int errorPosition, const QColor &nominal, const QColor &warning,
+			     const QColor &error);
+	void paintRoundedBed(QPainter &painter, int meterStart, int meterLength, int warningPosition,
+			     int errorPosition);
 
 public:
 	/* DROBS low-spec mode: repaint the meters 20 times a second instead of
@@ -158,6 +166,7 @@ public:
 	void setVertical(bool vertical = true);
 	void setUseDisabledColors(bool enable);
 	void setMuted(bool mute);
+	void setRoundedBars(bool rounded);
 
 	void refreshColors();
 	QRect getBarRect() const;

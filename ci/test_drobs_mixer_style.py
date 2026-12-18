@@ -34,12 +34,13 @@ class MixerStyle(unittest.TestCase):
         self.assertIn("paintRoundedBar(", body(METER, "void VolumeMeter::paintEvent"))
 
     def test_bed_is_cached(self) -> None:
-        self.assertIn("drawRoundedRect", body(METER, "void VolumeMeter::updateBackgroundCache"))
+        self.assertIn("paintRoundedBed(", body(METER, "void VolumeMeter::updateBackgroundCache"))
+        self.assertIn("drawRoundedRect", body(METER, "void VolumeMeter::paintRoundedBed"))
 
     def test_row_style_follows_the_theme(self) -> None:
         self.assertIn("kDrobsMixerRowStyle", CONTROL)
         style = CONTROL[CONTROL.index("kDrobsMixerRowStyle") :]
-        style = style[: style.index(";\n")]
+        style = style[: style.index(")\";")]
         self.assertIn("palette(highlight)", style)
         for part in (".btn-mute", ".btn-monitor", "QSlider::handle:horizontal", ".mixer-category"):
             self.assertIn(part, style)
