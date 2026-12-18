@@ -93,6 +93,8 @@ private:
 		QString display;
 		QString color;
 		QString after; /* ": text" */
+		/* "twitch" or "kick" for chat and alerts; empty for notes. */
+		QString platform;
 	};
 
 	QWidget *channelRow = nullptr;
@@ -161,6 +163,20 @@ private:
 	int eventsubRetrySeconds = 2;
 	bool eventsubHintLogged = false;
 	std::deque<QString> eventsubSeen;
+
+	/* Kick chat beside Twitch's (multistreaming), read-only over Kick's
+	 * public Pusher socket; while it is on, every line shows its site's
+	 * logo. The channel is DROBS/KickChannel, its chatroom KickChatroom. */
+	WebSocketClient *kick = nullptr;
+	QTimer *kickRetry = nullptr;
+	QTimer *kickPing = nullptr;
+	QTimer *kickWatchdog = nullptr;
+	QString kickChannel;
+	QString kickChatroom;
+	bool kickWanted = false;
+	int kickRetrySeconds = 2;
+	/* Set while a Kick event goes through Handle(). */
+	bool handlingKick = false;
 	QString twitchEmotesFor;
 	bool refreshing = false;
 	std::vector<std::function<void(bool)>> refreshWaiters;
@@ -190,6 +206,15 @@ private:
 	void EventSubMessage(const QByteArray &text);
 	void SubscribeEventSub(const QString &session);
 	void EventSubGone();
+	void AskForKick();
+	void ConnectKick(const QString &typed);
+	void LookUpKickChatroom(const QString &slug);
+	void OpenKick();
+	void KickMessage(const QByteArray &text);
+	void HandleKick(const obs_chat_event *event);
+	void KickGone();
+	void StopKick();
+	QString ActivityWho(const QString &display) const;
 	void Helix(const QByteArray &verb, const QString &url, const QByteArray &body,
 		   const std::function<void(int, const QByteArray &)> &done, bool retried = false);
 	void SendTyped();
