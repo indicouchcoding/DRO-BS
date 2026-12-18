@@ -6,10 +6,12 @@
 //! [`ffi`].
 
 pub mod emotes;
+pub mod eventsub;
 pub mod ffi;
 pub mod seventv;
 pub mod stream_info;
 pub mod twitch_auth;
+pub mod websocket;
 
 /// One IRCv3 line.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
