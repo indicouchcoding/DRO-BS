@@ -760,6 +760,12 @@ not get a line.
   removes that scene, as the Scenes dock's menu did; none of them switches
   the live scene, and duplicating does not jump to the copy. *All*, DROBS.
   PR [indicouchcoding/DRO-BS#47](https://github.com/indicouchcoding/DRO-BS/pull/47).
+- **Help menu and menu bar.** Help > Join Discord opens the DRO-BS Discord
+  and Release Notes opens DRO-BS's releases; Visit Website and the Scene
+  Collection menu are hidden for now. Settings > Audio > Advanced lists the
+  monitoring devices again (it stayed empty unless the Advanced page had
+  been opened first). *All*, DROBS. PR
+  [indicouchcoding/DRO-BS#48](https://github.com/indicouchcoding/DRO-BS/pull/48).
 - **Smaller browser source.** The browser source ships Chromium's English
   locale pack only, not all 55 (about 48 MB less to download and install).
   Chromium uses English for its own strings in any language, which only

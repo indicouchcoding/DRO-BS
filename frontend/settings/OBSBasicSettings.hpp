@@ -194,6 +194,7 @@ private:
 	void LoadStream1Settings();
 	void LoadOutputSettings();
 	void LoadAudioSettings();
+	void LoadMonitoringDevice();
 	void LoadVideoSettings();
 	void LoadHotkeySettings(obs_hotkey_id ignoreKey = OBS_INVALID_HOTKEY_ID);
 	void LoadHotkeyBackgroundBanner();

@@ -22,7 +22,8 @@ SOURCE_SUFFIXES = {".c", ".h", ".cpp", ".hpp", ".mm", ".cmake", ".txt", ".ui", "
 # What's New reads the obs-rust release assets, like the update feeds (#1882).
 WHATSNEW_FEED = "https://github.com/obs-rust/obs-studio/releases/latest/download/whatsnew.json"
 # Help -> Discord opens the OBS Rust server, as the README does (#2097).
-DISCORD_INVITE = "https://discord.gg/6MWWX4x9pf"
+# DRO-BS: Help -> Discord opens the DRO-BS server (a permanent invite).
+DISCORD_INVITE = "https://discord.gg/34T5qaAjn5"
 OBS_RUST_WEBSITE = "https://obs-rust.com"
 OBS_RUST_HELP_URL = "https://github.com/obs-rust/obs-studio/issues"
 OBS_RUST_REPO_URL = "https://github.com/obs-rust/obs-studio"
@@ -83,11 +84,11 @@ class NoUpstreamRuntimeFeedsTest(unittest.TestCase):
         for url in urls:
             self.assertEqual(url, WHATSNEW_FEED, "What's New must read obs-rust's release feed (#1882)")
 
-    def test_help_discord_opens_the_obs_rust_server(self):
+    def test_help_discord_opens_the_drobs_server(self):
         source = (ROOT / "frontend/widgets/OBSBasic_MainControls.cpp.hpp").read_text()
         match = re.search(r"on_actionDiscord_triggered\(\)\s*\{[^}]*QUrl\(\"([^\"]+)\"", source)
         self.assertIsNotNone(match, "on_actionDiscord_triggered URL not found")
-        self.assertEqual(match.group(1), DISCORD_INVITE, "Help -> Discord must open the OBS Rust server (#2097)")
+        self.assertEqual(match.group(1), DISCORD_INVITE, "Help -> Discord must open the DRO-BS server")
 
     def test_help_portal_and_website_open_obs_rust(self):
         source = (ROOT / "frontend/widgets/OBSBasic_MainControls.cpp.hpp").read_text()
