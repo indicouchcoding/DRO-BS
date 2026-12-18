@@ -47,12 +47,15 @@ ActivityDock::ActivityDock(QWidget *parent) : QDockWidget(parent)
 	setWidget(content);
 }
 
-void ActivityDock::Add(const QString &who, const QString &what)
+void ActivityDock::Add(const QString &who, const QString &what, qint64 at)
 {
+	const QDateTime when = at > 0 ? QDateTime::fromSecsSinceEpoch(at) : QDateTime::currentDateTime();
 	QTreeWidgetItem *item = new QTreeWidgetItem();
 	item->setText(0, QString("%1 %2").arg(who, what));
 	item->setToolTip(0, item->text(0));
-	item->setText(1, QTime::currentTime().toString("HH:mm"));
+	/* Older than today (recent follows on start): the date too. */
+	const bool today = when.toLocalTime().date() == QDate::currentDate();
+	item->setText(1, when.toLocalTime().toString(today ? "HH:mm" : "MMM d HH:mm"));
 	item->setTextAlignment(1, Qt::AlignRight | Qt::AlignVCenter);
 	item->setForeground(1, palette().color(QPalette::PlaceholderText));
 	list->insertTopLevelItem(0, item);

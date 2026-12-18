@@ -1053,9 +1053,9 @@ pub unsafe extern "C" fn obs_chat_channel_update_body(
 }
 
 /// New follows in a `GET /channels/followers` answer since `*newest`
-/// (seconds since 1970; -1 before the first list, which is only a
-/// baseline), one name per line, oldest first. Updates `*newest`. Free
-/// with `obs_chat_string_free`.
+/// (seconds since 1970; -1 before the first list, which brings the newest
+/// few as history), one `followed_at\tname` line each, oldest first.
+/// Updates `*newest`. Free with `obs_chat_string_free`.
 ///
 /// # Safety
 /// `json` is null or a NUL-terminated string; `newest` is writable.
@@ -1070,12 +1070,11 @@ pub unsafe extern "C" fn obs_chat_new_follows(
     };
     let mut known = (*slot >= 0).then_some(*slot);
     // SAFETY: the caller's contract.
-    let names = crate::stream_info::new_follows(unsafe { text(json) }.unwrap_or(""), &mut known);
+    let follows = crate::stream_info::new_follows(unsafe { text(json) }.unwrap_or(""), &mut known);
     *slot = known.unwrap_or(-1);
     let mut out = String::new();
-    for name in names {
-        out.push_str(&name.replace('\n', " "));
-        out.push('\n');
+    for (name, at) in follows {
+        out.push_str(&format!("{at}\t{}\n", name.replace(['\t', '\n'], " ")));
     }
     owned(out)
 }

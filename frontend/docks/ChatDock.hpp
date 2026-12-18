@@ -78,7 +78,8 @@ public:
 signals:
 	/* A sub, gift, raid or cheer: who, and what they did, for the
 	 * Activity dock ("raided with 38 viewers"). */
-	void Activity(const QString &who, const QString &what);
+	/* `at`: when it happened (seconds since 1970), or 0 for now. */
+	void Activity(const QString &who, const QString &what, qint64 at = 0);
 
 private:
 	/* A chat line in parts, so a chatter's name and 7TV badge can be
@@ -146,6 +147,7 @@ private:
 	QTimer *followTimer = nullptr;
 	QString followsFor;
 	qint64 newestFollow = -1;
+	bool followHintLogged = false;
 	QString twitchEmotesFor;
 	bool refreshing = false;
 	std::vector<std::function<void(bool)>> refreshWaiters;
@@ -169,6 +171,7 @@ private:
 	void UpdateSendUi();
 	void UpdateStreamInfo();
 	void PollFollows();
+	void FollowsArrived(int httpStatus, const QByteArray &body);
 	void Helix(const QByteArray &verb, const QString &url, const QByteArray &body,
 		   const std::function<void(int, const QByteArray &)> &done, bool retried = false);
 	void SendTyped();

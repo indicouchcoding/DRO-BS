@@ -731,6 +731,10 @@ void ChatDock::UpdateStreamInfo()
 
 	/* Follows: the user's own channel, with moderator:read:followers. */
 	const QString followKey = own && canReadFollows ? roomId : QString();
+	if (own && !canReadFollows && !followHintLogged) {
+		followHintLogged = true;
+		blog(LOG_INFO, "[Chat] Follows: reconnect Twitch (moderator:read:followers) to show them in Activity");
+	}
 	if (followKey != followsFor) {
 		followsFor = followKey;
 		newestFollow = -1;
@@ -739,6 +743,33 @@ void ChatDock::UpdateStreamInfo()
 			PollFollows();
 			followTimer->start();
 		}
+	}
+}
+
+/* New follows into Activity; the first look brings the newest few. */
+void ChatDock::FollowsArrived(int httpStatus, const QByteArray &body)
+{
+	if (httpStatus == 401 || httpStatus == 403) {
+		/* Not allowed (an older connection): stop asking. */
+		blog(LOG_WARNING, "[Chat] Follows: HTTP %d, reconnect Twitch to show them in Activity", httpStatus);
+		followTimer->stop();
+		return;
+	}
+	if (httpStatus != 200) {
+		blog(LOG_INFO, "[Chat] Follows: HTTP %d", httpStatus);
+		return;
+	}
+	const bool first = newestFollow < 0;
+	int64_t newest = newestFollow;
+	const QString listing = Take(obs_chat_new_follows(body.constData(), &newest));
+	newestFollow = newest;
+	const QStringList lines = listing.split('\n', Qt::SkipEmptyParts);
+	for (const QString &line : lines) {
+		const qsizetype tab = line.indexOf('\t');
+		emit Activity(line.mid(tab + 1), QTStr("DROBS.Activity.Follow"), line.left(tab).toLongLong());
+	}
+	if (first) {
+		blog(LOG_INFO, "[Chat] Follows: watching, %lld recent", static_cast<long long>(lines.size()));
 	}
 }
 
@@ -754,21 +785,7 @@ void ChatDock::PollFollows()
 		      if (forRoom != followsFor) {
 			      return;
 		      }
-		      if (httpStatus == 401 || httpStatus == 403) {
-			      /* Not allowed (an older connection): stop asking. */
-			      followTimer->stop();
-			      return;
-		      }
-		      if (httpStatus != 200) {
-			      return;
-		      }
-		      int64_t newest = newestFollow;
-		      const QString names = Take(obs_chat_new_follows(body.constData(), &newest));
-		      newestFollow = newest;
-		      const QStringList followers = names.split('\n', Qt::SkipEmptyParts);
-		      for (const QString &name : followers) {
-			      emit Activity(name, QTStr("DROBS.Activity.Follow"));
-		      }
+		      FollowsArrived(httpStatus, body);
 	      });
 }
 

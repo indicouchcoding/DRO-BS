@@ -79,17 +79,36 @@ const FOLLOWERS: &str = r#"{"total":3,"data":[
 ],"pagination":{}}"#;
 
 #[test]
-fn the_first_follower_list_is_only_a_baseline() {
-    /* Opening DRO-BS must not replay old follows into Activity. */
+fn the_first_follower_list_brings_the_newest_few() {
+    /* The feed shows recent follows at once, so it is never blank. */
     let mut newest = None;
-    assert!(new_follows(FOLLOWERS, &mut newest).is_empty());
+    let first = new_follows(FOLLOWERS, &mut newest);
+    let names: Vec<_> = first.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, ["Al", "Bo", "Cara"]);
+    assert_eq!(first[2].1, parse_rfc3339("2026-12-16T15:10:00Z").unwrap());
     assert_eq!(newest, parse_rfc3339("2026-12-16T15:10:00Z"));
+}
+
+#[test]
+fn a_channel_without_followers_still_sees_its_first() {
+    let mut newest = None;
+    assert!(new_follows(r#"{"data":[]}"#, &mut newest).is_empty());
+    assert_eq!(newest, Some(0));
+    let names: Vec<_> = new_follows(FOLLOWERS, &mut newest)
+        .into_iter()
+        .map(|(n, _)| n)
+        .collect();
+    assert_eq!(names, ["Al", "Bo", "Cara"]);
 }
 
 #[test]
 fn later_lists_bring_only_new_follows_oldest_first() {
     let mut newest = parse_rfc3339("2026-12-16T15:00:00Z");
-    assert_eq!(new_follows(FOLLOWERS, &mut newest), ["Bo", "Cara"]);
+    let names: Vec<_> = new_follows(FOLLOWERS, &mut newest)
+        .into_iter()
+        .map(|(n, _)| n)
+        .collect();
+    assert_eq!(names, ["Bo", "Cara"]);
     assert_eq!(newest, parse_rfc3339("2026-12-16T15:10:00Z"));
     assert!(new_follows(FOLLOWERS, &mut newest).is_empty());
     /* An answer Twitch could not give keeps the baseline. */

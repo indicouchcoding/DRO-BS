@@ -110,18 +110,25 @@ pub fn channel_update_body(title: &str, category_id: &str) -> Option<String> {
     serde_json::to_string(&Value::Object(body)).ok()
 }
 
+/// How many of the newest followers the Activity feed shows on its first
+/// look, so it is never blank and shows it is working.
+pub const RECENT_FOLLOWS_ON_START: usize = 5;
+
 /// The followers in a `GET /channels/followers` answer (newest first) who
-/// followed after `*newest`, oldest first, and moves `*newest` to the
-/// newest follow. With no `*newest` yet the list is only a baseline: no
-/// one is new, so opening DRO-BS does not replay old follows.
-pub fn new_follows(json: &str, newest: &mut Option<i64>) -> Vec<String> {
+/// followed after `*newest`, oldest first, with when they followed (seconds
+/// since 1970), and moves `*newest` to the newest follow. With no `*newest`
+/// yet it returns the newest few as recent history (none on a channel
+/// without followers, which then starts counting from 0 so its first
+/// follower still shows). An answer that is not a follower list changes
+/// nothing.
+pub fn new_follows(json: &str, newest: &mut Option<i64>) -> Vec<(String, i64)> {
     let Ok(root) = serde_json::from_str::<Value>(json) else {
         return Vec::new();
     };
     let Some(data) = root.get("data").and_then(Value::as_array) else {
         return Vec::new();
     };
-    let follows: Vec<(String, i64)> = data
+    let mut follows: Vec<(String, i64)> = data
         .iter()
         .filter_map(|f| {
             let at = parse_rfc3339(f.get("followed_at")?.as_str()?)?;
@@ -129,13 +136,13 @@ pub fn new_follows(json: &str, newest: &mut Option<i64>) -> Vec<String> {
         })
         .filter(|(name, _)| !name.is_empty())
         .collect();
-    let Some(latest) = follows.iter().map(|(_, at)| *at).max() else {
-        return Vec::new();
-    };
-    let Some(since) = newest.replace(latest.max(newest.unwrap_or(latest))) else {
-        return Vec::new();
-    };
-    let mut fresh: Vec<(String, i64)> = follows.into_iter().filter(|(_, at)| *at > since).collect();
-    fresh.sort_by_key(|(_, at)| *at);
-    fresh.into_iter().map(|(name, _)| name).collect()
+    follows.sort_by_key(|(_, at)| *at);
+    let latest = follows.last().map_or(0, |(_, at)| *at);
+    match newest.replace(latest.max(newest.unwrap_or(0))) {
+        None => {
+            let skip = follows.len().saturating_sub(RECENT_FOLLOWS_ON_START);
+            follows.into_iter().skip(skip).collect()
+        }
+        Some(since) => follows.into_iter().filter(|(_, at)| *at > since).collect(),
+    }
 }
