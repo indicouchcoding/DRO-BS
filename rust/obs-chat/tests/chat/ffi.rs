@@ -342,3 +342,98 @@ fn follows_round_trip() {
         obs_chat_string_free(names);
     }
 }
+
+#[test]
+fn websocket_frames_through_c() {
+    use obs_chat::ffi::{
+        OBS_CHAT_WS_ERROR, OBS_CHAT_WS_NONE, obs_chat_ws_bytes_free, obs_chat_ws_frame,
+        obs_chat_ws_handshake, obs_chat_ws_reader_free, obs_chat_ws_reader_new,
+        obs_chat_ws_reader_next, obs_chat_ws_reader_push,
+    };
+    // SAFETY: live buffers and C strings; everything is freed once.
+    unsafe {
+        let mut len = 0usize;
+        let frame = obs_chat_ws_frame(0xA, b"hi".as_ptr(), 2, 0x0102_0304, &mut len);
+        assert_eq!(
+            std::slice::from_raw_parts(frame, len),
+            &[0x8A, 0x82, 1, 2, 3, 4, b'h' ^ 1, b'i' ^ 2]
+        );
+        obs_chat_ws_bytes_free(frame, len);
+
+        let reader = obs_chat_ws_reader_new();
+        let mut payload = std::ptr::null_mut();
+        assert_eq!(
+            obs_chat_ws_reader_next(reader, &mut payload, &mut len),
+            OBS_CHAT_WS_NONE
+        );
+        obs_chat_ws_reader_push(reader, [0x81, 2, b'o', b'k'].as_ptr(), 4);
+        assert_eq!(obs_chat_ws_reader_next(reader, &mut payload, &mut len), 1);
+        assert_eq!(std::slice::from_raw_parts(payload, len), b"ok");
+        obs_chat_ws_bytes_free(payload, len);
+        obs_chat_ws_reader_push(reader, [0x81, 0x82].as_ptr(), 2);
+        assert_eq!(
+            obs_chat_ws_reader_next(reader, &mut payload, &mut len),
+            OBS_CHAT_WS_ERROR
+        );
+        obs_chat_ws_reader_free(reader);
+
+        let host = CString::new("eventsub.wss.twitch.tv").unwrap();
+        let path = CString::new("/ws").unwrap();
+        let key = CString::new("a2V5").unwrap();
+        let request = obs_chat_ws_handshake(host.as_ptr(), path.as_ptr(), key.as_ptr());
+        assert!(s(request).starts_with("GET /ws HTTP/1.1\r\n"));
+        obs_chat_string_free(request);
+    }
+}
+
+#[test]
+fn eventsub_through_c() {
+    use obs_chat::ffi::{
+        OBS_CHAT_EVENTSUB_OTHER, OBS_CHAT_EVENTSUB_REDEMPTION, OBS_CHAT_EVENTSUB_WELCOME,
+        obs_chat_eventsub_parse, obs_chat_eventsub_subscriptions,
+    };
+    let welcome = CString::new(
+        r#"{"metadata":{"message_id":"w","message_type":"session_welcome"},"payload":{"session":{"id":"S","keepalive_timeout_seconds":10}}}"#,
+    )
+    .unwrap();
+    let redeem = CString::new(
+        r#"{"metadata":{"message_id":"r","message_type":"notification","subscription_type":"channel.channel_points_custom_reward_redemption.add"},"payload":{"event":{"user_name":"Viewer","user_input":"hi","reward":{"title":"Hydrate","cost":100}}}}"#,
+    )
+    .unwrap();
+    // SAFETY: live C strings and out-pointers; every string is freed once.
+    unsafe {
+        let mut out: [*mut c_char; 4] = [std::ptr::null_mut(); 4];
+        let mut n = 0i64;
+        let parse = |json: &CString, out: &mut [*mut c_char; 4], n: &mut i64| {
+            let [id, a, b, c] = out;
+            obs_chat_eventsub_parse(json.as_ptr(), id, a, b, c, n)
+        };
+        assert_eq!(parse(&welcome, &mut out, &mut n), OBS_CHAT_EVENTSUB_WELCOME);
+        assert_eq!(
+            (s(out[0]), s(out[1]), n),
+            ("w".to_owned(), "S".to_owned(), 10)
+        );
+        out.iter().for_each(|p| obs_chat_string_free(*p));
+        assert_eq!(
+            parse(&redeem, &mut out, &mut n),
+            OBS_CHAT_EVENTSUB_REDEMPTION
+        );
+        let got: Vec<String> = out.iter().map(|p| s(*p)).collect();
+        assert_eq!(got, ["r", "Viewer", "Hydrate", "hi"]);
+        assert_eq!(n, 100);
+        out.iter().for_each(|p| obs_chat_string_free(*p));
+        let junk = CString::new("{").unwrap();
+        assert_eq!(parse(&junk, &mut out, &mut n), OBS_CHAT_EVENTSUB_OTHER);
+        out.iter().for_each(|p| obs_chat_string_free(*p));
+
+        let id = CString::new("7").unwrap();
+        let session = CString::new("S").unwrap();
+        let list = obs_chat_eventsub_subscriptions(id.as_ptr(), id.as_ptr(), session.as_ptr());
+        let text = s(list);
+        obs_chat_string_free(list);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 8);
+        assert!(lines[0].starts_with("channel.follow\t{"));
+        assert!(lines[1].starts_with("channel.channel_points_custom_reward_redemption.add\t{"));
+    }
+}
