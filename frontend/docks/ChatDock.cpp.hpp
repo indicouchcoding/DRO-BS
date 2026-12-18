@@ -909,8 +909,8 @@ void ChatDock::SubscribeEventSub(const QString &session)
 	const QString room = eventsubFor;
 	const QString listing = Take(obs_chat_eventsub_subscriptions(
 		room.toUtf8().constData(), twitchUserId.toUtf8().constData(), session.toUtf8().constData()));
-	const QStringList lines = listing.split('\n', Qt::SkipEmptyParts);
-	for (const QString &line : lines) {
+	const QStringList requests = listing.split('\n', Qt::SkipEmptyParts);
+	for (const QString &line : requests) {
 		const qsizetype tab = line.indexOf('\t');
 		const QString type = line.left(tab);
 		Helix("POST", "https://api.twitch.tv/helix/eventsub/subscriptions", line.mid(tab + 1).toUtf8(),
