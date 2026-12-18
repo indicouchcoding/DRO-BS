@@ -757,6 +757,13 @@ not get a line.
   so the feed is never blank; a refused or failed follower check is logged.
   *All*, DROBS. PR
   [indicouchcoding/DRO-BS#46](https://github.com/indicouchcoding/DRO-BS/pull/46).
+- **Live channel events in Activity (EventSub).** With Twitch connected on
+  your own channel, follows, channel point redemptions (reward, cost and
+  what the viewer typed), hype trains, polls and predictions show in the
+  Activity dock the moment they happen, over one Twitch EventSub
+  WebSocket; follower polling stops once follows arrive live. Connections
+  made before this ask for the new permissions once (Reconnect Twitch).
+  *All*, DROBS.
 - **Scene Deck tile menu.** Right-clicking a scene tile renames,
   duplicates, opens filters for, moves (left, right, to start, to end) or
   removes that scene, as the Scenes dock's menu did; none of them switches

@@ -32,6 +32,7 @@ class QSslSocket;
 class QTimer;
 class QToolButton;
 class StreamInfoBar;
+class WebSocketClient;
 struct obs_chat_event;
 struct obs_chat_catalog;
 
@@ -148,6 +149,18 @@ private:
 	QString followsFor;
 	qint64 newestFollow = -1;
 	bool followHintLogged = false;
+	/* Channel events into Activity over Twitch EventSub: follows (then
+	 * polling stops), channel point redemptions, hype trains, polls and
+	 * predictions, on the user's own channel. */
+	WebSocketClient *eventsub = nullptr;
+	QTimer *eventsubWatchdog = nullptr;
+	QTimer *eventsubRetry = nullptr;
+	QString eventsubFor;
+	/* Opened at a reconnect URL: the subscriptions carry over. */
+	bool eventsubMoved = false;
+	int eventsubRetrySeconds = 2;
+	bool eventsubHintLogged = false;
+	std::deque<QString> eventsubSeen;
 	QString twitchEmotesFor;
 	bool refreshing = false;
 	std::vector<std::function<void(bool)>> refreshWaiters;
@@ -172,6 +185,11 @@ private:
 	void UpdateStreamInfo();
 	void PollFollows();
 	void FollowsArrived(int httpStatus, const QByteArray &body);
+	void UpdateEventSub(const QString &room);
+	void OpenEventSub(const QUrl &url);
+	void EventSubMessage(const QByteArray &text);
+	void SubscribeEventSub(const QString &session);
+	void EventSubGone();
 	void Helix(const QByteArray &verb, const QString &url, const QByteArray &body,
 		   const std::function<void(int, const QByteArray &)> &done, bool retried = false);
 	void SendTyped();

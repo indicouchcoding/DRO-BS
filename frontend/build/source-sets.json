@@ -31,7 +31,8 @@
     "docks/ActivityDock.hpp",
     "docks/ChatDock.hpp",
     "docks/EmotePicker.hpp",
-    "docks/StreamInfoBar.hpp"
+    "docks/StreamInfoBar.hpp",
+    "docks/WebSocketClient.hpp"
   ],
   "DOCK_LAYOUT_RUST_HEADER": [
     "utility/obs-dock-layout.h"

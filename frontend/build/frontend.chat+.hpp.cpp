@@ -6,3 +6,4 @@
 #include "frontend/docks/ChatDock.cpp.hpp"
 #include "frontend/docks/EmotePicker.cpp.hpp"
 #include "frontend/docks/StreamInfoBar.cpp.hpp"
+#include "frontend/docks/WebSocketClient.cpp.hpp"
