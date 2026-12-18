@@ -54,6 +54,7 @@ pub const OBS_CHAT_PROVIDER_7TV: c_int = 0;
 pub const OBS_CHAT_PROVIDER_BTTV: c_int = 1;
 pub const OBS_CHAT_PROVIDER_FFZ: c_int = 2;
 pub const OBS_CHAT_PROVIDER_TWITCH: c_int = 3;
+pub const OBS_CHAT_PROVIDER_KICK: c_int = 4;
 
 pub const OBS_CHAT_SCOPE_GLOBAL: c_int = 0;
 pub const OBS_CHAT_SCOPE_CHANNEL: c_int = 1;
@@ -431,7 +432,7 @@ pub unsafe extern "C" fn obs_chat_catalog_load(
         Provider::Bttv => emotes::parse_bttv(json),
         Provider::Ffz => emotes::parse_ffz(json),
         /* provider() never maps to it: Twitch emotes load apart. */
-        Provider::Twitch => Vec::new(),
+        Provider::Twitch | Provider::Kick => Vec::new(),
     };
     cat.clear_emotes(p, sc);
     cat.add_emotes(sc, found)
@@ -472,6 +473,7 @@ fn provider_code(p: Provider) -> c_int {
         Provider::Bttv => OBS_CHAT_PROVIDER_BTTV,
         Provider::Ffz => OBS_CHAT_PROVIDER_FFZ,
         Provider::Twitch => OBS_CHAT_PROVIDER_TWITCH,
+        Provider::Kick => OBS_CHAT_PROVIDER_KICK,
     }
 }
 

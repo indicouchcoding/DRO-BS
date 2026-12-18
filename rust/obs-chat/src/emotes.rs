@@ -25,6 +25,8 @@ pub enum Provider {
     /// Twitch's own emotes, listed only in the emote picker: Twitch marks
     /// them in each message itself.
     Twitch,
+    /// Kick's emotes, which Kick marks in each message; never listed.
+    Kick,
 }
 
 /// Whether an emote belongs to every channel or to the one being read.
@@ -287,7 +289,7 @@ fn rank(provider: Provider, scope: Scope) -> u8 {
         Provider::Bttv => 1,
         Provider::Ffz => 2,
         /* Never in `emotes`; listed apart in the picker. */
-        Provider::Twitch => 0,
+        Provider::Twitch | Provider::Kick => 0,
     };
     match scope {
         Scope::Channel => p,
