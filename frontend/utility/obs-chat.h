@@ -129,8 +129,8 @@ char *obs_chat_channel_update_body(const char *title, const char *category_id);
 char *obs_chat_new_follows(const char *json, int64_t *newest);
 
 /* WebSocket (DRO-BS: EventSub, Kick chat). The caller owns the TLS socket. */
-#define OBS_CHAT_WS_NONE -1  /* no whole frame yet */
-#define OBS_CHAT_WS_ERROR -2 /* the peer broke the protocol: close */
+#define OBS_CHAT_WS_NONE (-1)  /* no whole frame yet */
+#define OBS_CHAT_WS_ERROR (-2) /* the peer broke the protocol: close */
 struct obs_chat_ws_reader;
 /* The HTTP upgrade request. Free with obs_chat_string_free. */
 char *obs_chat_ws_handshake(const char *host, const char *path, const char *key);

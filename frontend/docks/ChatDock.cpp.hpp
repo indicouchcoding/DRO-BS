@@ -344,35 +344,7 @@ ChatDock::ChatDock(OBSBasic *main) : QDockWidget(main)
 	followTimer = new QTimer(this);
 	followTimer->setInterval(kFollowPollMs);
 	connect(followTimer, &QTimer::timeout, this, &ChatDock::PollFollows);
-	eventsubWatchdog = new QTimer(this);
-	eventsubWatchdog->setSingleShot(true);
-	connect(eventsubWatchdog, &QTimer::timeout, this, [this]() {
-		blog(LOG_INFO, "[EventSub] No keepalive; reconnecting");
-		EventSubGone();
-	});
-	kickRetry = new QTimer(this);
-	kickRetry->setSingleShot(true);
-	connect(kickRetry, &QTimer::timeout, this, &ChatDock::OpenKick);
-	kickPing = new QTimer(this);
-	kickPing->setSingleShot(true);
-	connect(kickPing, &QTimer::timeout, this, [this]() {
-		if (kick) {
-			kick->SendText(obs_chat_kick_ping());
-		}
-	});
-	kickWatchdog = new QTimer(this);
-	kickWatchdog->setSingleShot(true);
-	connect(kickWatchdog, &QTimer::timeout, this, [this]() {
-		blog(LOG_INFO, "[Kick] No answer; reconnecting");
-		KickGone();
-	});
-	eventsubRetry = new QTimer(this);
-	eventsubRetry->setSingleShot(true);
-	connect(eventsubRetry, &QTimer::timeout, this, [this]() {
-		if (!eventsubFor.isEmpty()) {
-			OpenEventSub(QUrl(kEventSubUrl));
-		}
-	});
+	InitEventTimers();
 
 	pollTimer = new QTimer(this);
 	pollTimer->setSingleShot(true);
@@ -420,6 +392,40 @@ ChatDock::ChatDock(OBSBasic *main) : QDockWidget(main)
 	if (savedKick && *savedKick) {
 		ConnectKick(QString::fromUtf8(savedKick));
 	}
+}
+
+/* EventSub's and Kick chat's keepalive and retry timers. */
+void ChatDock::InitEventTimers()
+{
+	eventsubWatchdog = new QTimer(this);
+	eventsubWatchdog->setSingleShot(true);
+	connect(eventsubWatchdog, &QTimer::timeout, this, [this]() {
+		blog(LOG_INFO, "[EventSub] No keepalive; reconnecting");
+		EventSubGone();
+	});
+	kickRetry = new QTimer(this);
+	kickRetry->setSingleShot(true);
+	connect(kickRetry, &QTimer::timeout, this, &ChatDock::OpenKick);
+	kickPing = new QTimer(this);
+	kickPing->setSingleShot(true);
+	connect(kickPing, &QTimer::timeout, this, [this]() {
+		if (kick) {
+			kick->SendText(obs_chat_kick_ping());
+		}
+	});
+	kickWatchdog = new QTimer(this);
+	kickWatchdog->setSingleShot(true);
+	connect(kickWatchdog, &QTimer::timeout, this, [this]() {
+		blog(LOG_INFO, "[Kick] No answer; reconnecting");
+		KickGone();
+	});
+	eventsubRetry = new QTimer(this);
+	eventsubRetry->setSingleShot(true);
+	connect(eventsubRetry, &QTimer::timeout, this, [this]() {
+		if (!eventsubFor.isEmpty()) {
+			OpenEventSub(QUrl(kEventSubUrl));
+		}
+	});
 }
 
 ChatDock::~ChatDock()
@@ -979,6 +985,24 @@ void ChatDock::EventSubMessage(const QByteArray &text)
 	}
 }
 
+/* Twitch's answer to one subscription. */
+void ChatDock::EventSubAnswered(const QString &type, int httpStatus)
+{
+	if (httpStatus == 202 || httpStatus == 409) {
+		blog(LOG_INFO, "[EventSub] Watching %s", type.toUtf8().constData());
+		if (type == "channel.follow") {
+			followTimer->stop();
+		}
+		return;
+	}
+	blog(LOG_INFO, "[EventSub] %s: HTTP %d", type.toUtf8().constData(), httpStatus);
+	if ((httpStatus == 401 || httpStatus == 403) && !eventsubHintLogged) {
+		eventsubHintLogged = true;
+		blog(LOG_WARNING, "[EventSub] Reconnect Twitch to show redemptions, hype "
+				  "trains, polls and predictions in Activity");
+	}
+}
+
 /* Asks Helix for every event Activity shows; a missing scope (a connection
  * from before EventSub) skips that one. Follows stop polling once live. */
 void ChatDock::SubscribeEventSub(const QString &session)
@@ -992,21 +1016,8 @@ void ChatDock::SubscribeEventSub(const QString &session)
 		const QString type = line.left(tab);
 		Helix("POST", "https://api.twitch.tv/helix/eventsub/subscriptions", line.mid(tab + 1).toUtf8(),
 		      [this, room, type](int httpStatus, const QByteArray &) {
-			      if (room != eventsubFor) {
-				      return;
-			      }
-			      if (httpStatus == 202 || httpStatus == 409) {
-				      blog(LOG_INFO, "[EventSub] Watching %s", type.toUtf8().constData());
-				      if (type == "channel.follow" && followTimer->isActive()) {
-					      followTimer->stop();
-				      }
-				      return;
-			      }
-			      blog(LOG_INFO, "[EventSub] %s: HTTP %d", type.toUtf8().constData(), httpStatus);
-			      if ((httpStatus == 401 || httpStatus == 403) && !eventsubHintLogged) {
-				      eventsubHintLogged = true;
-				      blog(LOG_WARNING, "[EventSub] Reconnect Twitch to show redemptions, hype "
-							"trains, polls and predictions in Activity");
+			      if (room == eventsubFor) {
+				      EventSubAnswered(type, httpStatus);
 			      }
 		      });
 	}

@@ -17,6 +17,17 @@ QByteArray AcceptFor(const QByteArray &key)
 		.toBase64();
 }
 
+/* Qt's bytes are char, obs-chat's are uint8_t: the same bytes either way. */
+const uint8_t *ToBytes(const QByteArray &data)
+{
+	return static_cast<const uint8_t *>(static_cast<const void *>(data.constData()));
+}
+
+const char *ToChars(const uint8_t *data)
+{
+	return static_cast<const char *>(static_cast<const void *>(data));
+}
+
 } // namespace
 
 WebSocketClient::WebSocketClient(QObject *parent) : QObject(parent) {}
@@ -44,7 +55,7 @@ void WebSocketClient::Open(const QUrl &url)
 void WebSocketClient::OnEncrypted(const QUrl &url)
 {
 	QByteArray nonce(16, Qt::Uninitialized);
-	QRandomGenerator::system()->fillRange(reinterpret_cast<quint32 *>(nonce.data()), 4);
+	QRandomGenerator::system()->fillRange(static_cast<quint32 *>(static_cast<void *>(nonce.data())), 4);
 	const QByteArray key = nonce.toBase64();
 	expectedAccept = AcceptFor(key);
 	QString path = url.path(QUrl::FullyEncoded);
@@ -74,8 +85,7 @@ void WebSocketClient::OnReadyRead()
 			return;
 		}
 	} else {
-		obs_chat_ws_reader_push(reader, reinterpret_cast<const uint8_t *>(data.constData()),
-					static_cast<size_t>(data.size()));
+		obs_chat_ws_reader_push(reader, ToBytes(data), static_cast<size_t>(data.size()));
 	}
 	ReadFrames();
 }
@@ -109,8 +119,7 @@ bool WebSocketClient::ReadHandshake()
 	const QByteArray rest = handshake.mid(end + 4);
 	handshake.clear();
 	open = true;
-	obs_chat_ws_reader_push(reader, reinterpret_cast<const uint8_t *>(rest.constData()),
-				static_cast<size_t>(rest.size()));
+	obs_chat_ws_reader_push(reader, ToBytes(rest), static_cast<size_t>(rest.size()));
 	emit Opened();
 	return socket != nullptr;
 }
@@ -129,7 +138,7 @@ void WebSocketClient::ReadFrames()
 			Gone();
 			return;
 		}
-		const QByteArray bytes(reinterpret_cast<const char *>(payload), static_cast<qsizetype>(len));
+		const QByteArray bytes(ToChars(payload), static_cast<qsizetype>(len));
 		obs_chat_ws_bytes_free(payload, len);
 		if (opcode == kOpPing) {
 			Send(kOpPong, bytes);
@@ -156,10 +165,9 @@ void WebSocketClient::Send(int opcode, const QByteArray &payload)
 		return;
 	}
 	size_t len = 0;
-	uint8_t *frame = obs_chat_ws_frame(opcode, reinterpret_cast<const uint8_t *>(payload.constData()),
-					   static_cast<size_t>(payload.size()), QRandomGenerator::global()->generate(),
-					   &len);
-	socket->write(reinterpret_cast<const char *>(frame), static_cast<qint64>(len));
+	uint8_t *frame = obs_chat_ws_frame(opcode, ToBytes(payload), static_cast<size_t>(payload.size()),
+					   QRandomGenerator::global()->generate(), &len);
+	socket->write(ToChars(frame), static_cast<qint64>(len));
 	obs_chat_ws_bytes_free(frame, len);
 }
 

@@ -213,6 +213,8 @@ private:
 	void OpenEventSub(const QUrl &url);
 	void EventSubMessage(const QByteArray &text);
 	void SubscribeEventSub(const QString &session);
+	void EventSubAnswered(const QString &type, int httpStatus);
+	void InitEventTimers();
 	void EventSubGone();
 	void AskForKick();
 	void ConnectKick(const QString &typed);
