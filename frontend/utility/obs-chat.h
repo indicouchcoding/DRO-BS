@@ -135,14 +135,14 @@ struct obs_chat_ws_reader;
 /* The HTTP upgrade request. Free with obs_chat_string_free. */
 char *obs_chat_ws_handshake(const char *host, const char *path, const char *key);
 /* A masked client frame; its size in *out_len. Free with obs_chat_ws_bytes_free. */
-uint8_t *obs_chat_ws_frame(int opcode, const uint8_t *data, size_t len, uint32_t mask, size_t *out_len);
-void obs_chat_ws_bytes_free(uint8_t *bytes, size_t len);
+void *obs_chat_ws_frame(int opcode, const void *data, size_t len, uint32_t mask, size_t *out_len);
+void obs_chat_ws_bytes_free(void *bytes, size_t len);
 struct obs_chat_ws_reader *obs_chat_ws_reader_new(void);
 void obs_chat_ws_reader_free(struct obs_chat_ws_reader *reader);
-void obs_chat_ws_reader_push(struct obs_chat_ws_reader *reader, const uint8_t *data, size_t len);
+void obs_chat_ws_reader_push(struct obs_chat_ws_reader *reader, const void *data, size_t len);
 /* The next whole message's opcode (payload freed with obs_chat_ws_bytes_free),
  * OBS_CHAT_WS_NONE or OBS_CHAT_WS_ERROR. */
-int obs_chat_ws_reader_next(struct obs_chat_ws_reader *reader, uint8_t **payload, size_t *len);
+int obs_chat_ws_reader_next(struct obs_chat_ws_reader *reader, void **payload, size_t *len);
 
 /* Twitch EventSub messages. Texts a/b/c and the number, by kind:
  * WELCOME a=session id, number=keepalive seconds; RECONNECT a=url;
