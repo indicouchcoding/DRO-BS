@@ -97,8 +97,8 @@ QToolBar QToolButton:hover {
 }
 )";
 
-/* Controls: a big Start Streaming in the theme's highlight (red while live)
- * and rounded glass buttons for the rest. */
+/* Controls: a big Start Streaming in the theme's highlight (red while live,
+ * amber in a test) and rounded glass buttons for the rest. */
 constexpr const char *kDrobsControlsStyle = R"(
 QPushButton {
 	background: qlineargradient(x1: 0, y1: 0, x2: 0, y2: 1, stop: 0 rgba(255, 255, 255, 22), stop: 1 rgba(255, 255, 255, 6));
@@ -130,6 +130,14 @@ QPushButton.state-active {
 #streamButton.state-active {
 	background: rgb(215, 38, 61);
 	color: white;
+}
+#streamButton.state-test {
+	background: rgb(176, 104, 0);
+	color: white;
+}
+#testStreamButton:checked {
+	background: rgba(214, 137, 16, 70);
+	border-color: rgb(214, 137, 16);
 }
 )";
 

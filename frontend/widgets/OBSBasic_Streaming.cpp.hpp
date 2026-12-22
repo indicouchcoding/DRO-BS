@@ -69,6 +69,22 @@ void OBSBasic::StartStreaming()
 		}
 	}
 
+	/* Test Stream: a private copy of the service with the test key. A test
+	 * that can't be made must never become a real stream. */
+	testStreamService = nullptr;
+	if (testStream) {
+		testStreamService = MakeTestStreamService();
+		if (!testStreamService) {
+			rtmpsFallbackRestart = false;
+			testStream = false;
+			emit TestStreamChanged(false);
+			OBSMessageBox::information(this, QTStr("DROBS.TestStream.Title"),
+						   QTStr("DROBS.TestStream.TwitchOnly"));
+			return;
+		}
+		blog(LOG_INFO, "[TestStream] Starting a Twitch bandwidth test; viewers don't see it");
+	}
+
 	/* A start the user asks for tries RTMPS again; only the restart after
 	 * "Proceed anyway" keeps plain RTMP. */
 	SetPlainRtmp(rtmpsFallbackRestart);
@@ -99,7 +115,7 @@ void OBSBasic::StartStreaming()
 
 		streamUsesMultitrack = outputHandler->multitrackVideoActive;
 
-		if (!outputHandler->StartStreaming(service)) {
+		if (!outputHandler->StartStreaming(StreamServiceInUse())) {
 			DisplayStreamStartError();
 			return;
 		}
@@ -127,7 +143,54 @@ void OBSBasic::StartStreaming()
 #endif
 	};
 
-	setupStreamingGuard = outputHandler->SetupStreaming(service, finish_stream_setup);
+	setupStreamingGuard = outputHandler->SetupStreaming(StreamServiceInUse(), finish_stream_setup);
+}
+
+/* The service the stream runs on: the test's private copy or the user's. */
+obs_service_t *OBSBasic::StreamServiceInUse()
+{
+	return testStreamService ? testStreamService.Get() : service.Get();
+}
+
+/* A private copy of the stream service whose key goes to Twitch's bandwidth
+ * test, so the saved service never carries the test key. NULL when the
+ * service has no such test. */
+OBSServiceAutoRelease OBSBasic::MakeTestStreamService()
+{
+#ifdef OBS_MULTISTREAM
+	OBSDataAutoRelease saved = obs_service_get_settings(service);
+	char *key = obs_multistream_test_key(obs_data_get_string(saved, "service"),
+					     obs_data_get_string(saved, "server"), obs_data_get_string(saved, "key"));
+	if (key) {
+		OBSDataAutoRelease settings = obs_data_create();
+		obs_data_apply(settings, saved);
+		obs_data_set_string(settings, "key", key);
+		obs_multistream_string_free(key);
+		return obs_service_create_private(obs_service_get_id(service), "drobs-test-stream", settings);
+	}
+#endif
+	return nullptr;
+}
+
+/* The Controls toggle. It can't change while a stream runs, and turns itself
+ * back off for a service that has no test. */
+void OBSBasic::SetTestStream(bool on)
+{
+	if (outputHandler->StreamingActive() || streamingStarting) {
+		emit TestStreamChanged(testStream);
+		return;
+	}
+	if (on) {
+		OBSServiceAutoRelease possible = MakeTestStreamService();
+		if (!possible) {
+			emit TestStreamChanged(false);
+			OBSMessageBox::information(this, QTStr("DROBS.TestStream.Title"),
+						   QTStr("DROBS.TestStream.TwitchOnly"));
+			return;
+		}
+	}
+	testStream = on;
+	emit TestStreamChanged(on);
 }
 
 void OBSBasic::StopStreaming()
@@ -415,7 +478,7 @@ std::string OBSBasic::RtmpsFallbackUrl()
 	const char *plain = nullptr;
 	std::string url;
 
-	calldata_set_ptr(&cd, "service", GetService());
+	calldata_set_ptr(&cd, "service", StreamServiceInUse());
 	if (proc_handler_call(obs_get_proc_handler(), "rtmp_services_rtmps_fallback", &cd) &&
 	    calldata_get_string(&cd, "plain_url", &plain) && plain) {
 		url = plain;
@@ -427,7 +490,7 @@ std::string OBSBasic::RtmpsFallbackUrl()
 void OBSBasic::SetPlainRtmp(bool enabled)
 {
 	calldata_t cd = {0};
-	calldata_set_ptr(&cd, "service", GetService());
+	calldata_set_ptr(&cd, "service", StreamServiceInUse());
 	calldata_set_bool(&cd, "enabled", enabled);
 	proc_handler_call(obs_get_proc_handler(), "rtmp_services_set_plain_rtmp", &cd);
 	calldata_free(&cd);
@@ -487,7 +550,9 @@ void OBSBasic::OfferRtmpsFallback(const std::string &plainUrl, const std::string
 void OBSBasic::StreamActionTriggered()
 {
 	if (outputHandler->StreamingActive()) {
-		bool confirm = config_get_bool(App()->GetUserConfig(), "BasicWindow", "WarnBeforeStoppingStream");
+		/* Nobody is watching a test: no warning before it stops. */
+		bool confirm = !TestStreamRunning() &&
+			       config_get_bool(App()->GetUserConfig(), "BasicWindow", "WarnBeforeStoppingStream");
 
 #ifdef YOUTUBE_ENABLED
 		if (isVisible() && auth && IsYouTubeService(auth->service()) && autoStopBroadcast) {
@@ -533,7 +598,9 @@ void OBSBasic::StreamActionTriggered()
 			return;
 		}
 
-		bool confirm = config_get_bool(App()->GetUserConfig(), "BasicWindow", "WarnBeforeStartingStream");
+		/* A test doesn't go live: no warning before it starts. */
+		bool confirm = !testStream &&
+			       config_get_bool(App()->GetUserConfig(), "BasicWindow", "WarnBeforeStartingStream");
 
 		bool bwtest = false;
 
@@ -546,7 +613,7 @@ void OBSBasic::StreamActionTriggered()
 			}
 		}
 
-		if (bwtest && isVisible()) {
+		if (bwtest && !testStream && isVisible()) {
 			QMessageBox::StandardButton button = OBSMessageBox::question(this, QTStr("ConfirmBWTest.Title"),
 										     QTStr("ConfirmBWTest.Text"));
 

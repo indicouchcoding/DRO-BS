@@ -210,7 +210,7 @@ MultistreamDock::MultistreamDock(OBSBasic *main_) : QDockWidget(main_), main(mai
 	Load();
 
 	OBSOutputAutoRelease output = obs_frontend_get_streaming_output();
-	mainLive = output && obs_output_active(output);
+	mainLive = output && obs_output_active(output) && !main->TestStreamRunning();
 	if (mainLive) {
 		StartAll();
 	}
@@ -254,6 +254,12 @@ void MultistreamDock::FrontendEvent(enum obs_frontend_event event, void *param)
 
 	switch (event) {
 	case OBS_FRONTEND_EVENT_STREAMING_STARTED:
+		/* A test is only for Twitch's bandwidth test: going live on the
+		 * other platforms would be a real stream. */
+		if (dock->main->TestStreamRunning()) {
+			blog(LOG_INFO, "[Multistream] Test stream: the destinations stay off");
+			break;
+		}
 		dock->mainLive = true;
 		dock->StartAll();
 		break;

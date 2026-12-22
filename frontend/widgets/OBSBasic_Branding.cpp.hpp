@@ -23,6 +23,8 @@ QPixmap BrandPixmap(const QString &path, QSize size, qreal dpr)
 /* Customize's presets: Midnight, DRO-BS (the default) and Sakura, then the
  * user's own colors. Each is a theme in data/themes, variables only. */
 constexpr const char *kDrobsThemeId = "io.github.indicouchcoding.DROBS";
+/* Every DRO-BS theme's id starts with this. */
+constexpr const char *kDrobsThemePrefix = "io.github.indicouchcoding.DROBS";
 constexpr const char *kCustomThemeId = "io.github.indicouchcoding.DROBS.Custom";
 struct DrobsPreset {
 	const char *id;
@@ -118,6 +120,34 @@ void OBSBasic::ApplyDrobsTheme(const QString &id)
 	config_t *user = App()->GetUserConfig();
 	config_set_string(user, "Appearance", "Theme", QT_TO_UTF8(id));
 	config_save_safe(user, "tmp", nullptr);
+}
+
+/* An update keeps the user's theme and docks, so DRO-BS can look like it did
+ * not change. Asked once; "No" is remembered and changes nothing. */
+void OBSBasic::OfferDrobsLook()
+{
+	config_t *user = App()->GetUserConfig();
+	if (config_get_bool(user, "DROBS", "LookOffered") || !isVisible() || isMinimized()) {
+		return;
+	}
+	config_set_bool(user, "DROBS", "LookOffered", true);
+	config_save_safe(user, "tmp", nullptr);
+
+	const OBSTheme *theme = App()->GetTheme();
+	const bool oldTheme = !theme || !theme->id.startsWith(kDrobsThemePrefix);
+	/* The scene deck replaces the Scenes dock in the DRO-BS layout. */
+	const bool oldDocks = ui->scenesDock->isVisible();
+	if (!oldTheme && !oldDocks) {
+		return;
+	}
+	if (OBSMessageBox::question(this, QTStr("DROBS.NewLook.Title"), QTStr("DROBS.NewLook.Text")) !=
+	    QMessageBox::Yes) {
+		return;
+	}
+	if (oldTheme) {
+		ApplyDrobsTheme(kDrobsThemeId);
+	}
+	on_resetDocks_triggered(true);
 }
 
 /* The color wheel for the primary (selection, pressed controls), then for

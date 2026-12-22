@@ -4,6 +4,7 @@
 
 #include <QFrame>
 #include <QPointer>
+#include <QPushButton>
 #include <QScopedPointer>
 
 #include <memory>
@@ -19,7 +20,16 @@ class OBSBasicControls : public QFrame {
 	QPointer<QAction> startStreamAction;
 	QPointer<QAction> stopStreamAction;
 
+	/* DROBS Test Stream: a toggle under the stream button, fixed while a
+	 * stream runs; the stream button says it is a test. */
+	QPointer<QPushButton> testStreamButton;
+	bool testStream = false;
+	void AddTestStreamButton(OBSBasic *main);
+	QString StartStreamText() const;
+	QString StopStreamText() const;
+
 private slots:
+	void TestStreamChanged(bool on);
 	void StreamingPreparing();
 	void StreamingStarting(bool broadcastAutoStart);
 	void StreamingStarted(bool withDelay);

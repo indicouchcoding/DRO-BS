@@ -1,7 +1,7 @@
 //! C ABI for the frontend, declared in `frontend/utility/obs-multistream.h`.
 //! It converts types and calls the safe core; there is no logic here.
 
-use std::ffi::{CStr, c_char, c_int};
+use std::ffi::{CStr, CString, c_char, c_int};
 
 use crate::{Platform, Problem};
 
@@ -94,6 +94,33 @@ pub extern "C" fn obs_multistream_upload_kbps(
     outputs: u32,
 ) -> u32 {
     crate::upload_kbps(video_kbps, audio_kbps, outputs)
+}
+
+/// The key for Twitch's bandwidth test, or null when this service has none
+/// (see [`crate::test_stream_key`]). Free with `obs_multistream_string_free`.
+///
+/// # Safety
+/// Each argument is null or a NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_multistream_test_key(
+    service: *const c_char,
+    server: *const c_char,
+    key: *const c_char,
+) -> *mut c_char {
+    // SAFETY: the caller's contract.
+    unsafe { crate::test_stream_key(text(service), text(server), text(key)) }
+        .and_then(|k| CString::new(k).ok())
+        .map_or(std::ptr::null_mut(), CString::into_raw)
+}
+
+/// # Safety
+/// `s` is null or came from this crate and was not freed yet.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_multistream_string_free(s: *mut c_char) {
+    if !s.is_null() {
+        // SAFETY: the caller's contract: it came from CString::into_raw.
+        drop(unsafe { CString::from_raw(s) });
+    }
 }
 
 /// The platforms' names and servers as NUL-terminated statics, in

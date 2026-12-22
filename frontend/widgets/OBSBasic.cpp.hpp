@@ -1193,6 +1193,11 @@ void OBSBasic::OBSInit()
 			Qt::QueuedConnection);
 	}
 
+	/* DROBS: someone who updated may still have their old look. */
+	if (first_run && !start_requested && !Active()) {
+		QMetaObject::invokeMethod(this, &OBSBasic::OfferDrobsLook, Qt::QueuedConnection);
+	}
+
 #if defined(OBS_BASIC_UPDATER) && (OBS_RELEASE_CANDIDATE > 0 || OBS_BETA > 0)
 	/* Automatically set branch to "beta" the first time a pre-release build is run. */
 	if (!config_get_bool(App()->GetAppConfig(), "General", "AutoBetaOptIn")) {

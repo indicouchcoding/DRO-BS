@@ -53,6 +53,8 @@ OBSBasicControls::OBSBasicControls(OBSBasic *main) : QFrame(nullptr), ui(new Ui:
 		forceStopStreamAction, &QAction::triggered, this,
 		[this]() { emit this->ForceStopStreamMenuActionClicked(); }, Qt::DirectConnection);
 
+	AddTestStreamButton(main);
+
 	/* Set up default visibility */
 	ui->broadcastButton->setVisible(false);
 	ui->pauseRecordButton->setVisible(false);
@@ -93,8 +95,47 @@ OBSBasicControls::OBSBasicControls(OBSBasic *main) : QFrame(nullptr), ui(new Ui:
 	connect(main, &OBSBasic::VirtualCamEnabled, this, &OBSBasicControls::EnableVirtualCamButtons);
 }
 
+void OBSBasicControls::AddTestStreamButton(OBSBasic *main)
+{
+#ifdef OBS_MULTISTREAM
+	testStreamButton = new QPushButton(QTStr("DROBS.TestStream.Toggle"), this);
+	testStreamButton->setObjectName("testStreamButton");
+	testStreamButton->setCheckable(true);
+	testStreamButton->setToolTip(QTStr("DROBS.TestStream.Tip"));
+	testStreamButton->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+	ui->buttonsVLayout->insertWidget(1, testStreamButton);
+	connect(testStreamButton, &QPushButton::clicked, main, &OBSBasic::SetTestStream);
+	connect(main, &OBSBasic::TestStreamChanged, this, &OBSBasicControls::TestStreamChanged);
+#else
+	UNUSED_PARAMETER(main);
+#endif
+}
+
+QString OBSBasicControls::StartStreamText() const
+{
+	return QTStr(testStream ? "DROBS.TestStream.Start" : "Basic.Main.StartStreaming");
+}
+
+QString OBSBasicControls::StopStreamText() const
+{
+	return QTStr(testStream ? "DROBS.TestStream.Stop" : "Basic.Main.StopStreaming");
+}
+
+/* Only ever while no stream runs. */
+void OBSBasicControls::TestStreamChanged(bool on)
+{
+	testStreamButton->setChecked(on);
+	if (testStream != on) {
+		testStream = on;
+		ui->streamButton->setText(StartStreamText());
+	}
+}
+
 void OBSBasicControls::StreamingPreparing()
 {
+	if (testStreamButton) {
+		testStreamButton->setEnabled(false);
+	}
 	ui->streamButton->setEnabled(false);
 	ui->streamButton->setText(QTStr("Basic.Main.PreparingStream"));
 }
@@ -118,8 +159,8 @@ void OBSBasicControls::StreamingStarting(bool broadcastAutoStart)
 void OBSBasicControls::StreamingStarted(bool withDelay)
 {
 	ui->streamButton->setEnabled(true);
-	setClasses(ui->streamButton, "state-active");
-	ui->streamButton->setText(QTStr("Basic.Main.StopStreaming"));
+	setClasses(ui->streamButton, testStream ? "state-test" : "state-active");
+	ui->streamButton->setText(StopStreamText());
 
 	if (withDelay) {
 		ui->streamButton->setMenu(streamButtonMenu.get());
@@ -137,7 +178,10 @@ void OBSBasicControls::StreamingStopped(bool withDelay)
 {
 	ui->streamButton->setEnabled(true);
 	setClasses(ui->streamButton, "");
-	ui->streamButton->setText(QTStr("Basic.Main.StartStreaming"));
+	ui->streamButton->setText(StartStreamText());
+	if (testStreamButton) {
+		testStreamButton->setEnabled(true);
+	}
 
 	if (withDelay) {
 		if (!ui->streamButton->menu()) {

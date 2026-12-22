@@ -142,8 +142,7 @@ private:
 	bool hidden{false};
 	bool muted{false};
 	bool useDisabledColors{false};
-	/* DRO-BS mixer rows: rounded, glassy bars on a rounded bed (horizontal
-	 * only). Same repaint rate; at most two small rounded rects a channel. */
+	/* DRO-BS mixer: rounded, glassy bars on a rounded bed. Same repaint rate; at most two small rounded rects a channel. */
 	bool roundedBars{false};
 	void paintRoundedBar(QPainter &painter, int channelOffset, int meterStart, int meterLength, int length,
 			     int warningPosition, int errorPosition, const QColor &nominal, const QColor &warning,

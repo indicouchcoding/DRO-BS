@@ -3,3 +3,4 @@
 
 mod destination;
 mod ffi;
+mod test_stream;

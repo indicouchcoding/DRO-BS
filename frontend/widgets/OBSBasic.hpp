@@ -840,6 +840,8 @@ private:
 	/* Customize: preset themes and custom colors (between Tools and Help). */
 	void InitDrobsCustomize();
 	void ApplyDrobsTheme(const QString &id);
+	/* Once, to someone who updated and still has their old theme or docks. */
+	void OfferDrobsLook();
 	void EditDrobsCustomColors();
 
 	/* -------------------------------------
@@ -1542,7 +1544,20 @@ private:
 	void SetPlainRtmp(bool enabled);
 	void OfferRtmpsFallback(const std::string &plainUrl, const std::string &tlsFailure);
 
+	/* DROBS Test Stream: `testStream` is the Controls toggle (never saved),
+	 * `testStreamService` the private service of the latest start when that
+	 * was a test. */
+	bool testStream = false;
+	OBSServiceAutoRelease testStreamService;
+	OBSServiceAutoRelease MakeTestStreamService();
+	obs_service_t *StreamServiceInUse();
+
+public:
+	/* Whether the stream that runs (or ran last) is a test. */
+	bool TestStreamRunning() const { return testStreamService.Get() != nullptr; }
+
 public slots:
+	void SetTestStream(bool on);
 	void DisplayStreamStartError();
 	void StartStreaming();
 	void StopStreaming();
@@ -1563,6 +1578,7 @@ private slots:
 
 signals:
 	/* Streaming signals */
+	void TestStreamChanged(bool on);
 	void StreamingPreparing();
 	void StreamingStarting(bool broadcastAutoStart);
 	void StreamingStarted(bool withDelay = false);

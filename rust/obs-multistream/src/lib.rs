@@ -191,3 +191,23 @@ pub fn upload_kbps(video_kbps: u32, audio_kbps: u32, outputs: u32) -> u32 {
     let total = (u128::from(video_kbps) + u128::from(audio_kbps)) * u128::from(outputs);
     u32::try_from((total * 11 + 5) / 10).unwrap_or(u32::MAX)
 }
+
+/// The key that sends the main stream to Twitch's bandwidth test (viewers
+/// don't see it, the channel doesn't go live), or `None` when this service
+/// has no such test: only Twitch does. `service` is the service's name in
+/// Settings, empty for a custom server.
+pub fn test_stream_key(service: &str, server: &str, key: &str) -> Option<String> {
+    let twitch = service.trim() == "Twitch"
+        || (service.trim().is_empty() && Platform::detect(server) == Platform::Twitch);
+    let key = key.trim();
+    if !twitch || key.is_empty() {
+        return None;
+    }
+    let (name, query) = key.split_once('?').unwrap_or((key, ""));
+    let mut parts: Vec<&str> = query
+        .split('&')
+        .filter(|p| !p.is_empty() && p.split('=').next() != Some("bandwidthtest"))
+        .collect();
+    parts.push("bandwidthtest=true");
+    Some(format!("{name}?{}", parts.join("&")))
+}

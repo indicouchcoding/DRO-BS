@@ -801,6 +801,21 @@ not get a line.
   List/Tiles switch shows scenes as one row of name pills with no previews
   (lighter), and remembers the choice. All follow Customize. *All*, DROBS.
   PR [indicouchcoding/DRO-BS#51](https://github.com/indicouchcoding/DRO-BS/pull/51).
+- **Test Stream.** A toggle under Start Streaming sends the main stream to
+  Twitch's bandwidth test: viewers don't see it, the channel doesn't go live
+  and the other destinations stay off. The button turns amber and says it is a
+  test. The test key is only in a private copy of the service, never saved,
+  and a service without a test mode is refused. *All*, DROBS.
+- **The new look, offered once.** After an update, someone who still has an
+  old theme or dock layout is asked once whether to switch to the DRO-BS theme
+  and layout. *All*, DROBS.
+- **The vertical mixer matches the rows.** Strips get the glass card, rounded
+  meters, rounded mute and monitor buttons and the round-thumb slider.
+  *All*, DROBS.
+- **Twitch says what is missing.** A connection from before a permission was
+  added shows a notice with a Reconnect button in the Chat dock, and a pencil
+  that can't edit the title stays visible, greyed, with the reason. *All*,
+  DROBS.
 - **Smaller browser source.** The browser source ships Chromium's English
   locale pack only, not all 55 (about 48 MB less to download and install).
   Chromium uses English for its own strings in any language, which only

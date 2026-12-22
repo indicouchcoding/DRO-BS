@@ -68,10 +68,12 @@ StreamInfoBar::StreamInfoBar(QWidget *parent, Request request_) : QFrame(parent)
 	hide();
 }
 
-void StreamInfoBar::SetChannel(const QString &id, bool canEdit)
+void StreamInfoBar::SetChannel(const QString &id, bool canEdit, const QString &whyNot)
 {
 	editable = canEdit;
-	editButton->setVisible(canEdit);
+	editButton->setVisible(canEdit || !whyNot.isEmpty());
+	editButton->setEnabled(canEdit);
+	editButton->setToolTip(canEdit ? QTStr("DROBS.StreamInfo.Edit") : whyNot);
 	if (id == broadcasterId) {
 		return;
 	}

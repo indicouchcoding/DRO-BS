@@ -145,6 +145,11 @@ private:
 	 * channel:manage:broadcast. */
 	StreamInfoBar *streamInfo = nullptr;
 	bool canEditStream = false;
+	/* Twitch answered what this connection may do, and whether that is
+	 * everything DRO-BS asks for; if not, a notice offers Reconnect. */
+	bool twitchChecked = false;
+	bool hasEveryScope = false;
+	QWidget *reconnectNotice = nullptr;
 	/* New followers into Activity (moderator:read:followers), polled. */
 	bool canReadFollows = false;
 	QTimer *followTimer = nullptr;
@@ -199,12 +204,17 @@ private:
 	void ValidateTwitch(bool retried = false);
 	void UpdateSendUi();
 	void UpdateStreamInfo();
+	void ReconnectTwitch();
+	QWidget *MakeReconnectNotice(QWidget *parent);
+	void UpdateReconnectNotice();
 	void PollFollows();
 	void FollowsArrived(int httpStatus, const QByteArray &body);
 	void UpdateEventSub(const QString &room);
 	void OpenEventSub(const QUrl &url);
 	void EventSubMessage(const QByteArray &text);
 	void SubscribeEventSub(const QString &session);
+	void EventSubAnswered(const QString &type, int httpStatus);
+	void InitEventTimers();
 	void EventSubGone();
 	void AskForKick();
 	void ConnectKick(const QString &typed);

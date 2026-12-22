@@ -73,6 +73,16 @@ constexpr const char *kTwitchScopes =
 	"chat:read user:write:chat user:read:emotes moderator:read:followers channel:manage:broadcast "
 	"channel:read:redemptions channel:read:hype_train channel:read:polls channel:read:predictions";
 
+/* Whether a validate answer carries every permission the sign-in asks for;
+ * a connection made before one was added doesn't. */
+bool HasEveryTwitchScope(const char *json)
+{
+	const QStringList scopes = QString::fromUtf8(kTwitchScopes).split(' ', Qt::SkipEmptyParts);
+	return std::all_of(scopes.begin(), scopes.end(), [json](const QString &scope) {
+		return obs_chat_auth_has_scope(json, scope.toUtf8().constData());
+	});
+}
+
 bool TwitchSignInAvailable()
 {
 	return obs_chat_auth_valid_client_id(kTwitchClientId);
@@ -275,6 +285,8 @@ ChatDock::ChatDock(OBSBasic *main) : QDockWidget(main)
 		new StreamInfoBar(content, [this](const QByteArray &verb, const QString &url, const QByteArray &body,
 						  const StreamInfoBar::Done &done) { Helix(verb, url, body, done); });
 	layout->addWidget(streamInfo);
+	reconnectNotice = MakeReconnectNotice(content);
+	layout->addWidget(reconnectNotice);
 
 	view = new ChatView(content);
 	layout->addWidget(view, 1);
@@ -332,35 +344,7 @@ ChatDock::ChatDock(OBSBasic *main) : QDockWidget(main)
 	followTimer = new QTimer(this);
 	followTimer->setInterval(kFollowPollMs);
 	connect(followTimer, &QTimer::timeout, this, &ChatDock::PollFollows);
-	eventsubWatchdog = new QTimer(this);
-	eventsubWatchdog->setSingleShot(true);
-	connect(eventsubWatchdog, &QTimer::timeout, this, [this]() {
-		blog(LOG_INFO, "[EventSub] No keepalive; reconnecting");
-		EventSubGone();
-	});
-	kickRetry = new QTimer(this);
-	kickRetry->setSingleShot(true);
-	connect(kickRetry, &QTimer::timeout, this, &ChatDock::OpenKick);
-	kickPing = new QTimer(this);
-	kickPing->setSingleShot(true);
-	connect(kickPing, &QTimer::timeout, this, [this]() {
-		if (kick) {
-			kick->SendText(obs_chat_kick_ping());
-		}
-	});
-	kickWatchdog = new QTimer(this);
-	kickWatchdog->setSingleShot(true);
-	connect(kickWatchdog, &QTimer::timeout, this, [this]() {
-		blog(LOG_INFO, "[Kick] No answer; reconnecting");
-		KickGone();
-	});
-	eventsubRetry = new QTimer(this);
-	eventsubRetry->setSingleShot(true);
-	connect(eventsubRetry, &QTimer::timeout, this, [this]() {
-		if (!eventsubFor.isEmpty()) {
-			OpenEventSub(QUrl(kEventSubUrl));
-		}
-	});
+	InitEventTimers();
 
 	pollTimer = new QTimer(this);
 	pollTimer->setSingleShot(true);
@@ -408,6 +392,40 @@ ChatDock::ChatDock(OBSBasic *main) : QDockWidget(main)
 	if (savedKick && *savedKick) {
 		ConnectKick(QString::fromUtf8(savedKick));
 	}
+}
+
+/* EventSub's and Kick chat's keepalive and retry timers. */
+void ChatDock::InitEventTimers()
+{
+	eventsubWatchdog = new QTimer(this);
+	eventsubWatchdog->setSingleShot(true);
+	connect(eventsubWatchdog, &QTimer::timeout, this, [this]() {
+		blog(LOG_INFO, "[EventSub] No keepalive; reconnecting");
+		EventSubGone();
+	});
+	kickRetry = new QTimer(this);
+	kickRetry->setSingleShot(true);
+	connect(kickRetry, &QTimer::timeout, this, &ChatDock::OpenKick);
+	kickPing = new QTimer(this);
+	kickPing->setSingleShot(true);
+	connect(kickPing, &QTimer::timeout, this, [this]() {
+		if (kick) {
+			kick->SendText(obs_chat_kick_ping());
+		}
+	});
+	kickWatchdog = new QTimer(this);
+	kickWatchdog->setSingleShot(true);
+	connect(kickWatchdog, &QTimer::timeout, this, [this]() {
+		blog(LOG_INFO, "[Kick] No answer; reconnecting");
+		KickGone();
+	});
+	eventsubRetry = new QTimer(this);
+	eventsubRetry->setSingleShot(true);
+	connect(eventsubRetry, &QTimer::timeout, this, [this]() {
+		if (!eventsubFor.isEmpty()) {
+			OpenEventSub(QUrl(kEventSubUrl));
+		}
+	});
 }
 
 ChatDock::~ChatDock()
@@ -500,10 +518,7 @@ void ChatDock::AccountClicked()
 	} else {
 		menu.addAction(QTStr("DROBS.Chat.Twitch.SignedIn").arg(twitchLogin))->setEnabled(false);
 		menu.addSeparator();
-		menu.addAction(QTStr("DROBS.Chat.Twitch.Reconnect"), this, [this]() {
-			SignOutTwitch();
-			StartTwitchSignIn();
-		});
+		menu.addAction(QTStr("DROBS.Chat.Twitch.Reconnect"), this, &ChatDock::ReconnectTwitch);
 		menu.addAction(QTStr("DROBS.Chat.Twitch.SignOut"), this, &ChatDock::SignOutTwitch);
 	}
 	AddChannelActions(menu);
@@ -601,6 +616,34 @@ void ChatDock::TwitchEmotesArrived(QNetworkReply *reply, const QString &forKey, 
 	if (!nextCursor.isEmpty() && page < kMaxTwitchEmotePages) {
 		LoadTwitchEmotes(nextCursor, page + 1);
 	}
+}
+
+/* A new sign-in, with every permission DRO-BS uses now. */
+void ChatDock::ReconnectTwitch()
+{
+	SignOutTwitch();
+	StartTwitchSignIn();
+}
+
+QWidget *ChatDock::MakeReconnectNotice(QWidget *parent)
+{
+	auto *notice = new QWidget(parent);
+	notice->setObjectName("drobsReconnectNotice");
+	auto *row = new QHBoxLayout(notice);
+	row->setContentsMargins(6, 4, 6, 4);
+	auto *text = new QLabel(QTStr("DROBS.Chat.Twitch.ReconnectNotice"), notice);
+	text->setWordWrap(true);
+	auto *button = new QPushButton(QTStr("DROBS.Chat.Twitch.ReconnectButton"), notice);
+	row->addWidget(text, 1);
+	row->addWidget(button);
+	connect(button, &QPushButton::clicked, this, &ChatDock::ReconnectTwitch);
+	notice->hide();
+	return notice;
+}
+
+void ChatDock::UpdateReconnectNotice()
+{
+	reconnectNotice->setVisible(!accessToken.isEmpty() && twitchChecked && !hasEveryScope);
 }
 
 void ChatDock::StartTwitchSignIn()
@@ -716,6 +759,8 @@ void ChatDock::SignOutTwitch()
 	canReadEmotes = false;
 	canEditStream = false;
 	canReadFollows = false;
+	twitchChecked = false;
+	hasEveryScope = false;
 	twitchEmotesFor.clear();
 	obs_chat_catalog_load_twitch_emotes(catalog, "", false, nullptr);
 	config_t *user = App()->GetUserConfig();
@@ -764,6 +809,8 @@ void ChatDock::ValidateTwitch(bool retried)
 			canEditStream = obs_chat_auth_has_scope(body.constData(), "channel:manage:broadcast");
 			canReadFollows = obs_chat_auth_has_scope(body.constData(), "moderator:read:followers");
 			canReadEmotes = obs_chat_auth_has_scope(body.constData(), "user:read:emotes");
+			hasEveryScope = HasEveryTwitchScope(body.constData());
+			twitchChecked = true;
 			config_t *user = App()->GetUserConfig();
 			config_set_string(user, "DROBS", "TwitchLogin", twitchLogin.toUtf8().constData());
 			config_set_string(user, "DROBS", "TwitchUserId", twitchUserId.toUtf8().constData());
@@ -783,7 +830,12 @@ void ChatDock::UpdateStreamInfo()
 {
 	const bool signedIn = !accessToken.isEmpty();
 	const bool own = signedIn && wanted && !roomId.isEmpty() && roomId == twitchUserId;
-	streamInfo->SetChannel(signedIn && wanted ? roomId : QString(), own && canEditStream);
+	QString whyNoEdit;
+	if (twitchChecked) {
+		whyNoEdit = own ? QTStr("DROBS.StreamInfo.Edit.Reconnect") : QTStr("DROBS.StreamInfo.Edit.NotYours");
+	}
+	streamInfo->SetChannel(signedIn && wanted ? roomId : QString(), own && canEditStream, whyNoEdit);
+	UpdateReconnectNotice();
 
 	/* Follows: the user's own channel, with moderator:read:followers. */
 	const QString followKey = own && canReadFollows ? roomId : QString();
@@ -933,6 +985,24 @@ void ChatDock::EventSubMessage(const QByteArray &text)
 	}
 }
 
+/* Twitch's answer to one subscription. */
+void ChatDock::EventSubAnswered(const QString &type, int httpStatus)
+{
+	if (httpStatus == 202 || httpStatus == 409) {
+		blog(LOG_INFO, "[EventSub] Watching %s", type.toUtf8().constData());
+		if (type == "channel.follow") {
+			followTimer->stop();
+		}
+		return;
+	}
+	blog(LOG_INFO, "[EventSub] %s: HTTP %d", type.toUtf8().constData(), httpStatus);
+	if ((httpStatus == 401 || httpStatus == 403) && !eventsubHintLogged) {
+		eventsubHintLogged = true;
+		blog(LOG_WARNING, "[EventSub] Reconnect Twitch to show redemptions, hype "
+				  "trains, polls and predictions in Activity");
+	}
+}
+
 /* Asks Helix for every event Activity shows; a missing scope (a connection
  * from before EventSub) skips that one. Follows stop polling once live. */
 void ChatDock::SubscribeEventSub(const QString &session)
@@ -946,21 +1016,8 @@ void ChatDock::SubscribeEventSub(const QString &session)
 		const QString type = line.left(tab);
 		Helix("POST", "https://api.twitch.tv/helix/eventsub/subscriptions", line.mid(tab + 1).toUtf8(),
 		      [this, room, type](int httpStatus, const QByteArray &) {
-			      if (room != eventsubFor) {
-				      return;
-			      }
-			      if (httpStatus == 202 || httpStatus == 409) {
-				      blog(LOG_INFO, "[EventSub] Watching %s", type.toUtf8().constData());
-				      if (type == "channel.follow" && followTimer->isActive()) {
-					      followTimer->stop();
-				      }
-				      return;
-			      }
-			      blog(LOG_INFO, "[EventSub] %s: HTTP %d", type.toUtf8().constData(), httpStatus);
-			      if ((httpStatus == 401 || httpStatus == 403) && !eventsubHintLogged) {
-				      eventsubHintLogged = true;
-				      blog(LOG_WARNING, "[EventSub] Reconnect Twitch to show redemptions, hype "
-							"trains, polls and predictions in Activity");
+			      if (room == eventsubFor) {
+				      EventSubAnswered(type, httpStatus);
 			      }
 		      });
 	}

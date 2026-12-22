@@ -80,3 +80,20 @@ fn check_and_same_round_trip() {
     }
     assert_eq!(obs_multistream_upload_kbps(6000, 160, 3), 20_328);
 }
+
+#[test]
+fn test_key_round_trip() {
+    use obs_multistream::ffi::{obs_multistream_string_free, obs_multistream_test_key};
+    let twitch = CString::new("Twitch").unwrap();
+    let key = CString::new("live_1").unwrap();
+    // SAFETY: live C strings; null reads as empty; the result is freed once.
+    unsafe {
+        let out = obs_multistream_test_key(twitch.as_ptr(), std::ptr::null(), key.as_ptr());
+        assert_eq!(s(out), "live_1?bandwidthtest=true");
+        obs_multistream_string_free(out);
+        assert!(
+            obs_multistream_test_key(std::ptr::null(), std::ptr::null(), key.as_ptr()).is_null()
+        );
+        obs_multistream_string_free(std::ptr::null_mut());
+    }
+}
