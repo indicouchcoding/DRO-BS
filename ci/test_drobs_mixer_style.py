@@ -45,6 +45,18 @@ class MixerStyle(unittest.TestCase):
         for part in (".btn-mute", ".btn-monitor", "QSlider::handle:horizontal", ".mixer-category"):
             self.assertIn(part, style)
 
+    def test_vertical_mixer_has_the_same_look(self) -> None:
+        layout = body(CONTROL, "void VolumeControl::setLayoutVertical")
+        vertical = layout[layout.index("if (verticalLayout)") : layout.index("} else if (DrobsMixerRows())")]
+        self.assertIn("volumeMeter->setRoundedBars(true)", vertical)
+        self.assertIn("setStyleSheet(kDrobsMixerRowStyle)", vertical)
+        style = CONTROL[CONTROL.index("kDrobsMixerRowStyle") :]
+        style = style[: style.index(")\";")]
+        self.assertIn("QSlider::groove:vertical", style)
+        self.assertIn("QSlider::handle:vertical", style)
+        # The vertical bars are rounded too, not only the horizontal ones.
+        self.assertNotIn("roundedBars && !vertical", METER)
+
     def test_monitor_sits_beside_mute(self) -> None:
         row = body(CONTROL, "void VolumeControl::buildDrobsRow")
         self.assertLess(row.index("addWidget(muteButton)"), row.index("addWidget(monitorButton)"))
