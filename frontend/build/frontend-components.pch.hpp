@@ -9,6 +9,7 @@
 #include "frontend/components/AbsoluteSlider.hpp"
 
 #include <QPainter>
+#include <QPointF>
 
 /* components/AccessibleAlignmentCell.cpp */
 #include "frontend/components/AccessibleAlignmentCell.hpp"

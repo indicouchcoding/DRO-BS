@@ -28,8 +28,9 @@ public:
 	StreamInfoBar(QWidget *parent, Request request);
 
 	/* The channel read (empty hides the bar) and whether it is the
-	 * signed-in user's own with permission to edit it. */
-	void SetChannel(const QString &broadcasterId, bool editable);
+	 * signed-in user's own with permission to edit it. When it is not,
+	 * `whyNot` is the greyed pencil's tooltip (empty: no pencil). */
+	void SetChannel(const QString &broadcasterId, bool editable, const QString &whyNot = QString());
 	/* Refreshes only while the dock is on screen. */
 	void SetActive(bool active);
 

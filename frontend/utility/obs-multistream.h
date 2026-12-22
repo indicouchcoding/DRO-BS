@@ -4,7 +4,7 @@
  * through rust/obs-frontend when OBS_MULTISTREAM is defined. DROBS
  * multi-streaming: platform presets, destination checks, the duplicate
  * check and the upload estimate. Strings in are UTF-8 and may be NULL
- * (read as empty); strings out are static. */
+ * (read as empty); strings out are static unless noted. */
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -46,6 +46,13 @@ bool obs_multistream_same(const char *a_server, const char *a_key, const char *b
 
 /* The upload in kbps a video + audio stream to `outputs` places needs. */
 uint32_t obs_multistream_upload_kbps(uint32_t video_kbps, uint32_t audio_kbps, uint32_t outputs);
+
+/* Test Stream: the key that sends the main stream to Twitch's bandwidth
+ * test, which viewers don't see; NULL when the service has no such test
+ * (only Twitch does). `service` is its name in Settings, empty for a custom
+ * server. Free with obs_multistream_string_free. */
+char *obs_multistream_test_key(const char *service, const char *server, const char *key);
+void obs_multistream_string_free(char *s);
 
 #ifdef __cplusplus
 }

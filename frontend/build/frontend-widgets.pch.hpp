@@ -58,6 +58,7 @@
 #endif
 #ifdef OBS_MULTISTREAM
 #include <docks/MultistreamDock.hpp>
+#include <utility/obs-multistream.h>
 #endif
 
 #ifdef YOUTUBE_ENABLED

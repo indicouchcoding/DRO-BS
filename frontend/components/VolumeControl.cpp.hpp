@@ -230,7 +230,8 @@ namespace {
 
 /* DRO-BS: a horizontal mixer shows one line per source (buildDrobsRow);
  * DROBS/MixerRows=false brings back upstream's two-line layout. */
-/* The DRO-BS row's look (the "Scene Deck" design): a glassy card, rounded
+/* The DRO-BS look (the "Scene Deck" design) of a mixer row, and of a strip in
+ * the vertical mixer: a glassy card, rounded
  * mute and monitor buttons side by side, a round-thumb slider filled in the
  * theme's highlight and the category as a pill. Colors come from the
  * palette or are translucent, so it follows the theme (Customize). Only
@@ -280,6 +281,24 @@ QSlider::handle:horizontal {
 	background: #FFFFFF;
 	border: 2px solid palette(highlight);
 }
+QSlider::groove:vertical {
+	width: 6px;
+	border-radius: 3px;
+	background: rgba(127, 127, 127, 70);
+}
+QSlider::add-page:vertical {
+	width: 6px;
+	border-radius: 3px;
+	background: palette(highlight);
+}
+QSlider::handle:vertical {
+	width: 12px;
+	height: 12px;
+	margin: 0px -5px;
+	border-radius: 8px;
+	background: #FFFFFF;
+	border: 2px solid palette(highlight);
+}
 .mixer-category {
 	border-radius: 9px;
 	padding: 1px 8px;
@@ -287,6 +306,9 @@ QSlider::handle:horizontal {
 	border: 1px solid rgba(127, 127, 127, 70);
 }
 )";
+
+/* Upstream's strip width plus the card's margins. */
+constexpr int kDrobsStripWidth = 124;
 
 bool DrobsMixerRows()
 {
@@ -349,7 +371,7 @@ void VolumeControl::buildDrobsRow(QBoxLayout *newLayout)
 
 void VolumeControl::setLayoutVertical(bool verticalLayout)
 {
-	/* Only DRO-BS rows keep the row style and rounded bars. */
+	/* Only the DRO-BS mixer keeps its style and rounded bars. */
 	setStyleSheet(QString());
 	volumeMeter->setRoundedBars(false);
 
@@ -427,6 +449,21 @@ void VolumeControl::setLayoutVertical(bool verticalLayout)
 		newLayout->setStretch(4, 0);
 
 		volumeMeter->setFocusProxy(slider);
+
+		/* The same look as the rows, standing up. The meter has the scale. */
+		if (DrobsMixerRows()) {
+			setMaximumWidth(kDrobsStripWidth);
+			newLayout->setContentsMargins(4, 6, 4, 6);
+			newLayout->setSpacing(4);
+			controlLayout->setSpacing(6);
+			meterLayout->setSpacing(6);
+			categoryLabel->setAlignment(Qt::AlignCenter);
+			volumeLabel->setAlignment(Qt::AlignCenter);
+			slider->setDisplayTicks(false);
+			volumeMeter->setRoundedBars(true);
+			setAttribute(Qt::WA_StyledBackground, true);
+			setStyleSheet(kDrobsMixerRowStyle);
+		}
 	} else if (DrobsMixerRows()) {
 		buildDrobsRow(newLayout);
 	} else {

@@ -73,6 +73,16 @@ constexpr const char *kTwitchScopes =
 	"chat:read user:write:chat user:read:emotes moderator:read:followers channel:manage:broadcast "
 	"channel:read:redemptions channel:read:hype_train channel:read:polls channel:read:predictions";
 
+/* Whether a validate answer carries every permission the sign-in asks for;
+ * a connection made before one was added doesn't. */
+bool HasEveryTwitchScope(const char *json)
+{
+	const QStringList scopes = QString::fromUtf8(kTwitchScopes).split(' ', Qt::SkipEmptyParts);
+	return std::all_of(scopes.begin(), scopes.end(), [json](const QString &scope) {
+		return obs_chat_auth_has_scope(json, scope.toUtf8().constData());
+	});
+}
+
 bool TwitchSignInAvailable()
 {
 	return obs_chat_auth_valid_client_id(kTwitchClientId);
@@ -275,6 +285,8 @@ ChatDock::ChatDock(OBSBasic *main) : QDockWidget(main)
 		new StreamInfoBar(content, [this](const QByteArray &verb, const QString &url, const QByteArray &body,
 						  const StreamInfoBar::Done &done) { Helix(verb, url, body, done); });
 	layout->addWidget(streamInfo);
+	reconnectNotice = MakeReconnectNotice(content);
+	layout->addWidget(reconnectNotice);
 
 	view = new ChatView(content);
 	layout->addWidget(view, 1);
@@ -500,10 +512,7 @@ void ChatDock::AccountClicked()
 	} else {
 		menu.addAction(QTStr("DROBS.Chat.Twitch.SignedIn").arg(twitchLogin))->setEnabled(false);
 		menu.addSeparator();
-		menu.addAction(QTStr("DROBS.Chat.Twitch.Reconnect"), this, [this]() {
-			SignOutTwitch();
-			StartTwitchSignIn();
-		});
+		menu.addAction(QTStr("DROBS.Chat.Twitch.Reconnect"), this, &ChatDock::ReconnectTwitch);
 		menu.addAction(QTStr("DROBS.Chat.Twitch.SignOut"), this, &ChatDock::SignOutTwitch);
 	}
 	AddChannelActions(menu);
@@ -601,6 +610,34 @@ void ChatDock::TwitchEmotesArrived(QNetworkReply *reply, const QString &forKey, 
 	if (!nextCursor.isEmpty() && page < kMaxTwitchEmotePages) {
 		LoadTwitchEmotes(nextCursor, page + 1);
 	}
+}
+
+/* A new sign-in, with every permission DRO-BS uses now. */
+void ChatDock::ReconnectTwitch()
+{
+	SignOutTwitch();
+	StartTwitchSignIn();
+}
+
+QWidget *ChatDock::MakeReconnectNotice(QWidget *parent)
+{
+	auto *notice = new QWidget(parent);
+	notice->setObjectName("drobsReconnectNotice");
+	auto *row = new QHBoxLayout(notice);
+	row->setContentsMargins(6, 4, 6, 4);
+	auto *text = new QLabel(QTStr("DROBS.Chat.Twitch.ReconnectNotice"), notice);
+	text->setWordWrap(true);
+	auto *button = new QPushButton(QTStr("DROBS.Chat.Twitch.ReconnectButton"), notice);
+	row->addWidget(text, 1);
+	row->addWidget(button);
+	connect(button, &QPushButton::clicked, this, &ChatDock::ReconnectTwitch);
+	notice->hide();
+	return notice;
+}
+
+void ChatDock::UpdateReconnectNotice()
+{
+	reconnectNotice->setVisible(!accessToken.isEmpty() && twitchChecked && !hasEveryScope);
 }
 
 void ChatDock::StartTwitchSignIn()
@@ -716,6 +753,8 @@ void ChatDock::SignOutTwitch()
 	canReadEmotes = false;
 	canEditStream = false;
 	canReadFollows = false;
+	twitchChecked = false;
+	hasEveryScope = false;
 	twitchEmotesFor.clear();
 	obs_chat_catalog_load_twitch_emotes(catalog, "", false, nullptr);
 	config_t *user = App()->GetUserConfig();
@@ -764,6 +803,8 @@ void ChatDock::ValidateTwitch(bool retried)
 			canEditStream = obs_chat_auth_has_scope(body.constData(), "channel:manage:broadcast");
 			canReadFollows = obs_chat_auth_has_scope(body.constData(), "moderator:read:followers");
 			canReadEmotes = obs_chat_auth_has_scope(body.constData(), "user:read:emotes");
+			hasEveryScope = HasEveryTwitchScope(body.constData());
+			twitchChecked = true;
 			config_t *user = App()->GetUserConfig();
 			config_set_string(user, "DROBS", "TwitchLogin", twitchLogin.toUtf8().constData());
 			config_set_string(user, "DROBS", "TwitchUserId", twitchUserId.toUtf8().constData());
@@ -783,7 +824,12 @@ void ChatDock::UpdateStreamInfo()
 {
 	const bool signedIn = !accessToken.isEmpty();
 	const bool own = signedIn && wanted && !roomId.isEmpty() && roomId == twitchUserId;
-	streamInfo->SetChannel(signedIn && wanted ? roomId : QString(), own && canEditStream);
+	QString whyNoEdit;
+	if (twitchChecked) {
+		whyNoEdit = own ? QTStr("DROBS.StreamInfo.Edit.Reconnect") : QTStr("DROBS.StreamInfo.Edit.NotYours");
+	}
+	streamInfo->SetChannel(signedIn && wanted ? roomId : QString(), own && canEditStream, whyNoEdit);
+	UpdateReconnectNotice();
 
 	/* Follows: the user's own channel, with moderator:read:followers. */
 	const QString followKey = own && canReadFollows ? roomId : QString();
