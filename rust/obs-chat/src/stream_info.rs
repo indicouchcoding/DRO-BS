@@ -81,8 +81,19 @@ pub fn parse_rfc3339(text: &str) -> Option<i64> {
     valid.then(|| days_from_civil(year, month, day) * 86_400 + hour * 3600 + minute * 60 + second)
 }
 
-/// Category search results as (id, name), skipping incomplete ones.
-pub fn parse_categories(json: &str) -> Vec<(String, String)> {
+/// Box art at a size that is sharp in the search list. Helix sends a fixed
+/// size or a `{width}x{height}` template; anything not on Twitch's image
+/// host is dropped.
+fn box_art(url: &str) -> String {
+    let end = url
+        .rfind('-')
+        .filter(|_| url.starts_with("https://static-cdn.jtvnw.net/") && url.ends_with(".jpg"));
+    end.map_or_else(String::new, |i| format!("{}-104x144.jpg", &url[..i]))
+}
+
+/// Category search results as (id, name, box art URL or empty), skipping
+/// incomplete ones.
+pub fn parse_categories(json: &str) -> Vec<(String, String, String)> {
     let Ok(root) = serde_json::from_str::<Value>(json) else {
         return Vec::new();
     };
@@ -90,8 +101,11 @@ pub fn parse_categories(json: &str) -> Vec<(String, String)> {
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .map(|c| (string(c, "id"), string(c, "name")))
-        .filter(|(id, name)| !id.is_empty() && !name.is_empty())
+        .map(|c| {
+            let art = box_art(&string(c, "box_art_url"));
+            (string(c, "id"), string(c, "name"), art)
+        })
+        .filter(|(id, name, _)| !id.is_empty() && !name.is_empty())
         .collect()
 }
 

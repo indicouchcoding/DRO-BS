@@ -9,7 +9,21 @@ constexpr quint16 kTlsPort = 6697;
 constexpr quint16 kPlainPort = 6667;
 /* Enough scrollback to read back, small enough for an old PC. */
 constexpr size_t kMaxLines = 250;
-constexpr int kMaxRetrySeconds = 60;
+constexpr int kMaxRetrySeconds = 15;
+/* Chat quiet this long is asked whether it is still there, and has this
+ * long to answer; a new connection gets kChatConnectMs to say something. */
+constexpr int kChatQuietMs = 30 * 1000;
+constexpr int kChatAnswerMs = 10 * 1000;
+constexpr int kChatConnectMs = 20 * 1000;
+/* A Helix call on a dead connection must end, not hang. */
+constexpr int kHelixTimeoutMs = 15 * 1000;
+/* Twitch's raid countdown. */
+constexpr int kRaidSeconds = 90;
+/* The timeouts in a message's menu. */
+constexpr std::array<std::pair<const char *, uint32_t>, 4> kTimeouts = {{{"DROBS.Chat.Mod.Timeout.1m", 60},
+									 {"DROBS.Chat.Mod.Timeout.10m", 600},
+									 {"DROBS.Chat.Mod.Timeout.1h", 3600},
+									 {"DROBS.Chat.Mod.Timeout.1d", 86400}}};
 /* Twitch's own chat draws 1x emotes 28 px tall and badges 18 px. */
 constexpr int kEmoteSize = 28;
 constexpr int kBadgeSize = 18;
@@ -24,11 +38,11 @@ constexpr int kFollowPollMs = 30 * 1000;
 /* EventSub: where it lives, retry ceiling, and message ids kept to drop
  * the repeats Twitch may send. */
 constexpr const char *kEventSubUrl = "wss://eventsub.wss.twitch.tv/ws";
-constexpr int kMaxEventSubRetrySeconds = 60;
+constexpr int kMaxEventSubRetrySeconds = 15;
 constexpr size_t kEventSubSeenIds = 64;
 /* Kick: retry ceiling, and the site logos drawn before each line while
  * Kick chat is on. */
-constexpr int kMaxKickRetrySeconds = 60;
+constexpr int kMaxKickRetrySeconds = 15;
 constexpr const char *kKickLogo = "qrc:/res/images/drobs-dest-kick.png";
 constexpr const char *kTwitchLogo = "qrc:/res/images/drobs-dest-twitch.png";
 /* Pages of the user's Twitch emotes to read (Helix sends about 100 each). */
@@ -67,11 +81,13 @@ constexpr const char *kTwitchClientId = "";
 #endif
 /* What the chat dock asks Twitch for: reading and sending chat, the
  * user's emotes for the picker, and, for the Activity dock and the stream
- * info, new followers and editing the title and category. Asked for at once,
+ * info, new followers and editing the title and category; raids, bans and
+ * deleting messages. Asked for at once,
  * so a user connects only once. Badge art needs no scope, only a token. */
 constexpr const char *kTwitchScopes =
 	"chat:read user:write:chat user:read:emotes moderator:read:followers channel:manage:broadcast "
-	"channel:read:redemptions channel:read:hype_train channel:read:polls channel:read:predictions";
+	"channel:read:redemptions channel:read:hype_train channel:read:polls channel:read:predictions "
+	"channel:manage:raids moderator:manage:banned_users moderator:manage:chat_messages";
 
 /* Whether a validate answer carries every permission the sign-in asks for;
  * a connection made before one was added doesn't. */
@@ -139,6 +155,24 @@ QString SafeColor(const QString &color)
 	return c.name();
 }
 
+ActivityKind ActivityKindOf(const obs_chat_event *event)
+{
+	switch (obs_chat_event_kind(event)) {
+	case OBS_CHAT_EVENT_RAID:
+		return ActivityKind::Raid;
+	case OBS_CHAT_EVENT_GIFT:
+	case OBS_CHAT_EVENT_GIFT_BOMB:
+		return ActivityKind::Gift;
+	default:
+		return ActivityKind::Sub;
+	}
+}
+
+QString Encoded(const QString &text)
+{
+	return QString::fromUtf8(QUrl::toPercentEncoding(text));
+}
+
 } // namespace
 
 ChatView::ChatView(QWidget *parent) : QTextBrowser(parent)
@@ -195,6 +229,16 @@ QVariant ChatView::loadResource(int type, const QUrl &url)
 		});
 	}
 	return Blank(ImageHeight(url));
+}
+
+void ChatView::contextMenuEvent(QContextMenuEvent *event)
+{
+	const std::unique_ptr<QMenu> menu(createStandardContextMenu(event->pos()));
+	const int line = cursorForPosition(event->pos()).block().userState();
+	if (extendMenu && line >= 0) {
+		extendMenu(*menu, line);
+	}
+	menu->exec(event->globalPos());
 }
 
 void ChatView::Loaded(const QUrl &url, const QByteArray &bytes)
@@ -287,8 +331,13 @@ ChatDock::ChatDock(OBSBasic *main) : QDockWidget(main)
 	layout->addWidget(streamInfo);
 	reconnectNotice = MakeReconnectNotice(content);
 	layout->addWidget(reconnectNotice);
+	raidBar = MakeRaidBar(content);
+	layout->addWidget(raidBar);
 
 	view = new ChatView(content);
+	view->extendMenu = [this](QMenu &menu, int number) {
+		AddModerationActions(menu, number);
+	};
 	layout->addWidget(view, 1);
 
 	/* Only the sign-in code and errors: hidden otherwise. */
@@ -397,6 +446,9 @@ ChatDock::ChatDock(OBSBasic *main) : QDockWidget(main)
 /* EventSub's and Kick chat's keepalive and retry timers. */
 void ChatDock::InitEventTimers()
 {
+	chatWatchdog = new QTimer(this);
+	chatWatchdog->setSingleShot(true);
+	connect(chatWatchdog, &QTimer::timeout, this, &ChatDock::ChatQuiet);
 	eventsubWatchdog = new QTimer(this);
 	eventsubWatchdog->setSingleShot(true);
 	connect(eventsubWatchdog, &QTimer::timeout, this, [this]() {
@@ -761,6 +813,9 @@ void ChatDock::SignOutTwitch()
 	canReadFollows = false;
 	twitchChecked = false;
 	hasEveryScope = false;
+	canRaid = false;
+	canModerate = false;
+	EndRaidBar();
 	twitchEmotesFor.clear();
 	obs_chat_catalog_load_twitch_emotes(catalog, "", false, nullptr);
 	config_t *user = App()->GetUserConfig();
@@ -776,8 +831,14 @@ void ChatDock::SignOutTwitch()
 
 void ChatDock::SendTyped()
 {
-	if (!input->text().trimmed().isEmpty()) {
-		SendChat(input->text());
+	const QString text = input->text();
+	if (text.trimmed().isEmpty()) {
+		return;
+	}
+	if (RunCommand(text)) {
+		input->clear();
+	} else {
+		SendChat(text);
 	}
 }
 
@@ -809,6 +870,9 @@ void ChatDock::ValidateTwitch(bool retried)
 			canEditStream = obs_chat_auth_has_scope(body.constData(), "channel:manage:broadcast");
 			canReadFollows = obs_chat_auth_has_scope(body.constData(), "moderator:read:followers");
 			canReadEmotes = obs_chat_auth_has_scope(body.constData(), "user:read:emotes");
+			canRaid = obs_chat_auth_has_scope(body.constData(), "channel:manage:raids");
+			canModerate = obs_chat_auth_has_scope(body.constData(), "moderator:manage:banned_users") &&
+				      obs_chat_auth_has_scope(body.constData(), "moderator:manage:chat_messages");
 			hasEveryScope = HasEveryTwitchScope(body.constData());
 			twitchChecked = true;
 			config_t *user = App()->GetUserConfig();
@@ -825,11 +889,16 @@ void ChatDock::ValidateTwitch(bool retried)
 	});
 }
 
+bool ChatDock::OwnChannel() const
+{
+	return !accessToken.isEmpty() && wanted && !roomId.isEmpty() && roomId == twitchUserId;
+}
+
 /* The stream info needs a token; it edits only the user's own channel. */
 void ChatDock::UpdateStreamInfo()
 {
 	const bool signedIn = !accessToken.isEmpty();
-	const bool own = signedIn && wanted && !roomId.isEmpty() && roomId == twitchUserId;
+	const bool own = OwnChannel();
 	QString whyNoEdit;
 	if (twitchChecked) {
 		whyNoEdit = own ? QTStr("DROBS.StreamInfo.Edit.Reconnect") : QTStr("DROBS.StreamInfo.Edit.NotYours");
@@ -951,32 +1020,37 @@ void ChatDock::EventSubMessage(const QByteArray &text)
 		blog(LOG_WARNING, "[EventSub] %s revoked; reconnect Twitch", first.toUtf8().constData());
 		break;
 	case OBS_CHAT_EVENTSUB_FOLLOW:
-		emit Activity(first, QTStr("DROBS.Activity.Follow"));
+		emit Activity(ActivityKind::Follow, first, QTStr("DROBS.Activity.Follow"));
 		break;
 	case OBS_CHAT_EVENTSUB_REDEMPTION: {
 		const QString points = QLocale().toString(static_cast<qlonglong>(number));
-		emit Activity(first, third.isEmpty() ? QTStr("DROBS.Activity.Redeemed").arg(second, points)
-						     : QTStr("DROBS.Activity.RedeemedWith").arg(second, points, third));
+		emit Activity(ActivityKind::Redemption, first,
+			      third.isEmpty() ? QTStr("DROBS.Activity.Redeemed").arg(second, points)
+					      : QTStr("DROBS.Activity.RedeemedWith").arg(second, points, third));
 		break;
 	}
 	case OBS_CHAT_EVENTSUB_HYPE_TRAIN_BEGIN:
-		emit Activity(QTStr("DROBS.Activity.HypeTrain"), QTStr("DROBS.Activity.HypeTrainBegin"));
+		emit Activity(ActivityKind::HypeTrain, QTStr("DROBS.Activity.HypeTrain"),
+			      QTStr("DROBS.Activity.HypeTrainBegin"));
 		break;
 	case OBS_CHAT_EVENTSUB_HYPE_TRAIN_END:
-		emit Activity(QTStr("DROBS.Activity.HypeTrain"),
+		emit Activity(ActivityKind::HypeTrain, QTStr("DROBS.Activity.HypeTrain"),
 			      QTStr("DROBS.Activity.HypeTrainEnd").arg(static_cast<qlonglong>(number)));
 		break;
 	case OBS_CHAT_EVENTSUB_POLL_BEGIN:
-		emit Activity(QTStr("DROBS.Activity.Poll"), QTStr("DROBS.Activity.Started").arg(first));
+		emit Activity(ActivityKind::Poll, QTStr("DROBS.Activity.Poll"),
+			      QTStr("DROBS.Activity.Started").arg(first));
 		break;
 	case OBS_CHAT_EVENTSUB_POLL_END:
-		emit Activity(QTStr("DROBS.Activity.Poll"), QTStr("DROBS.Activity.Won").arg(first, second));
+		emit Activity(ActivityKind::Poll, QTStr("DROBS.Activity.Poll"),
+			      QTStr("DROBS.Activity.Won").arg(first, second));
 		break;
 	case OBS_CHAT_EVENTSUB_PREDICTION_BEGIN:
-		emit Activity(QTStr("DROBS.Activity.Prediction"), QTStr("DROBS.Activity.Started").arg(first));
+		emit Activity(ActivityKind::Prediction, QTStr("DROBS.Activity.Prediction"),
+			      QTStr("DROBS.Activity.Started").arg(first));
 		break;
 	case OBS_CHAT_EVENTSUB_PREDICTION_END:
-		emit Activity(QTStr("DROBS.Activity.Prediction"),
+		emit Activity(ActivityKind::Prediction, QTStr("DROBS.Activity.Prediction"),
 			      second.isEmpty() ? QTStr("DROBS.Activity.Canceled").arg(first)
 					       : QTStr("DROBS.Activity.Won").arg(first, second));
 		break;
@@ -1043,7 +1117,8 @@ void ChatDock::FollowsArrived(int httpStatus, const QByteArray &body)
 	const QStringList follows = listing.split('\n', Qt::SkipEmptyParts);
 	for (const QString &line : follows) {
 		const qsizetype tab = line.indexOf('\t');
-		emit Activity(line.mid(tab + 1), QTStr("DROBS.Activity.Follow"), line.left(tab).toLongLong());
+		emit Activity(ActivityKind::Follow, line.mid(tab + 1), QTStr("DROBS.Activity.Follow"),
+			      line.left(tab).toLongLong());
 	}
 	if (first) {
 		blog(LOG_INFO, "[Chat] Follows: watching, %lld recent", static_cast<long long>(follows.size()));
@@ -1098,6 +1173,7 @@ void ChatDock::SendChat(const QString &text, bool retried)
 	request.setRawHeader("Authorization", "Bearer " + accessToken.toUtf8());
 	request.setRawHeader("Client-Id", kTwitchClientId);
 	request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+	request.setTransferTimeout(kHelixTimeoutMs);
 	QNetworkReply *reply = api->post(request, Take(body).toUtf8());
 	sending = true;
 	UpdateSendUi();
@@ -1172,6 +1248,7 @@ void ChatDock::Helix(const QByteArray &verb, const QString &url, const QByteArra
 	if (!body.isEmpty()) {
 		request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
 	}
+	request.setTransferTimeout(kHelixTimeoutMs);
 	QNetworkReply *reply = api->sendCustomRequest(request, verb, body);
 	connect(reply, &QNetworkReply::finished, this, [this, reply, verb, url, body, done, retried]() {
 		reply->deleteLater();
@@ -1361,6 +1438,10 @@ void ChatDock::AddChannelActions(QMenu &menu)
 		menu.addAction(QIcon(":/res/images/drobs-dest-kick.png"), QTStr("DROBS.Chat.Kick.Add"), this,
 			       &ChatDock::AskForKick);
 	}
+	if (OwnChannel()) {
+		menu.addSeparator();
+		menu.addAction(QTStr("DROBS.Chat.Raid.Start"), this, &ChatDock::AskForRaid);
+	}
 	if (!wanted) {
 		return;
 	}
@@ -1403,7 +1484,10 @@ void ChatDock::Connect(const QString &typed)
 void ChatDock::Disconnect()
 {
 	wanted = false;
+	chatLost = false;
 	retryTimer->stop();
+	chatWatchdog->stop();
+	EndRaidBar();
 	if (socket) {
 		socket->disconnect(this);
 		socket->abort();
@@ -1433,6 +1517,9 @@ void ChatDock::OpenSocket()
 
 	socket = new QSslSocket(this);
 	SetStatus(QTStr("DROBS.Chat.Connecting").arg(channel));
+	/* Nothing to ask yet: silence now means it never connected. */
+	chatAsked = true;
+	chatWatchdog->start(kChatConnectMs);
 
 	connect(socket, &QSslSocket::readyRead, this, &ChatDock::OnReadyRead);
 	connect(socket, &QSslSocket::disconnected, this, &ChatDock::OnSocketGone);
@@ -1441,6 +1528,9 @@ void ChatDock::OpenSocket()
 		/* A build whose TLS backend cannot talk to Twitch: use plain IRC. */
 		if (useTls && error == QAbstractSocket::SslHandshakeFailedError) {
 			useTls = false;
+		} else if (!useTls) {
+			/* Maybe the handshake only failed with the line. */
+			useTls = QSslSocket::supportsSsl();
 		}
 		OnSocketGone();
 	});
@@ -1471,12 +1561,31 @@ void ChatDock::OnSocketGone()
 	if (!wanted) {
 		return;
 	}
+	chatWatchdog->stop();
+	chatLost = true;
 	if (socket) {
 		socket->disconnect(this);
+		socket->abort();
 		socket->deleteLater();
 		socket = nullptr;
 	}
 	ScheduleRetry();
+}
+
+/* When the internet drops, the connection just goes silent. */
+void ChatDock::ChatQuiet()
+{
+	if (!wanted || !socket) {
+		return;
+	}
+	if (!chatAsked) {
+		chatAsked = true;
+		socket->write("PING :drobs\r\n");
+		chatWatchdog->start(kChatAnswerMs);
+		return;
+	}
+	blog(LOG_INFO, "[Chat] No answer from Twitch; reconnecting");
+	OnSocketGone();
 }
 
 void ChatDock::ScheduleRetry()
@@ -1492,6 +1601,8 @@ void ChatDock::ScheduleRetry()
 void ChatDock::OnReadyRead()
 {
 	buffer += socket->readAll();
+	chatAsked = false;
+	chatWatchdog->start(kChatQuietMs);
 	qsizetype end;
 	while ((end = buffer.indexOf("\r\n")) >= 0) {
 		const QByteArray line = buffer.left(end);
@@ -1636,7 +1747,7 @@ void ChatDock::HandleMessage(const obs_chat_event *event)
 	line.before = BadgesHtml(event);
 	if (const uint64_t bits = obs_chat_event_number(event, OBS_CHAT_NUMBER_BITS)) {
 		line.before = HighlightHtml(QTStr("DROBS.Chat.Cheer").arg(bits)) + " " + line.before;
-		emit Activity(ActivityWho(line.display), QTStr("DROBS.Activity.Cheer").arg(bits));
+		emit Activity(ActivityKind::Cheer, ActivityWho(line.display), QTStr("DROBS.Activity.Cheer").arg(bits));
 	}
 	const QString text = TextHtml(event);
 	if (obs_chat_event_number(event, OBS_CHAT_NUMBER_ACTION)) {
@@ -1656,7 +1767,7 @@ void ChatDock::HandleAlert(const obs_chat_event *event)
 	line.before = HighlightHtml(AlertHeadline(event));
 	const QString activity = ActivityText(event);
 	if (!activity.isEmpty()) {
-		emit Activity(ActivityWho(Str(event, OBS_CHAT_FIELD_DISPLAY)), activity);
+		emit Activity(ActivityKindOf(event), ActivityWho(Str(event, OBS_CHAT_FIELD_DISPLAY)), activity);
 	}
 	const QString text = TextHtml(event);
 	if (!text.isEmpty()) {
@@ -1720,6 +1831,16 @@ void ChatDock::Handle(const obs_chat_event *event)
 	case OBS_CHAT_EVENT_JOINED:
 		retrySeconds = 2;
 		SetStatus(QTStr("DROBS.Chat.Connected").arg(channel));
+		if (chatLost) {
+			chatLost = false;
+			AppendNote(QTStr("DROBS.Chat.Reconnected"));
+			OpenSevenTvStream();
+		}
+		/* Started without internet: Twitch has yet to say what this
+		 * connection may do. */
+		if (!twitchChecked) {
+			ValidateTwitch();
+		}
 		break;
 	case OBS_CHAT_EVENT_MESSAGE:
 		HandleMessage(event);
@@ -1751,6 +1872,8 @@ void ChatDock::Handle(const obs_chat_event *event)
 
 void ChatDock::Append(Line line)
 {
+	line.number = nextLine++;
+	const int number = line.number;
 	const QString html = LineHtml(line);
 	lines.push_back(std::move(line));
 	while (lines.size() > kMaxLines) {
@@ -1761,6 +1884,7 @@ void ChatDock::Append(Line line)
 	QScrollBar *bar = view->verticalScrollBar();
 	const bool atBottom = bar->value() >= bar->maximum() - 4;
 	view->append(html);
+	view->document()->lastBlock().setUserState(number);
 	if (atBottom) {
 		bar->setValue(bar->maximum());
 	}
@@ -1791,6 +1915,14 @@ void ChatDock::Rebuild()
 		html += "<p style=\"margin:0\">" + LineHtml(l) + "</p>";
 	}
 	view->setHtml(html);
+	/* One block per line; if that ever fails, no menu beats the wrong name. */
+	if (view->document()->blockCount() == static_cast<int>(lines.size())) {
+		QTextBlock block = view->document()->begin();
+		for (const Line &l : lines) {
+			block.setUserState(l.number);
+			block = block.next();
+		}
+	}
 	bar->setValue(atBottom ? bar->maximum() : scroll);
 }
 
@@ -2186,4 +2318,277 @@ void ChatDock::StopKick()
 	if (was) {
 		Rebuild();
 	}
+}
+
+/* ---- Raids, moderation and typed commands ---- */
+
+void ChatDock::ShowHelixError(int httpStatus, const QByteArray &body)
+{
+	QString why = Take(obs_chat_helix_error(body.constData()));
+	if (why.isEmpty()) {
+		why = httpStatus ? QString("HTTP %1").arg(httpStatus) : QTStr("DROBS.Chat.Command.NoAnswer");
+	}
+	AppendNote(QTStr("DROBS.Chat.Command.Failed").arg(why));
+}
+
+/* Twitch doesn't run "/raid" and the rest when an app sends them as chat:
+ * each is its own request. */
+bool ChatDock::RunCommand(const QString &typed)
+{
+	char *n = nullptr, *r = nullptr;
+	uint32_t seconds = 0;
+	const int kind = obs_chat_command(typed.toUtf8().constData(), &n, &r, &seconds);
+	const QString name = Take(n), reason = Take(r);
+
+	const bool moderates = kind == OBS_CHAT_COMMAND_BAN || kind == OBS_CHAT_COMMAND_UNBAN ||
+			       kind == OBS_CHAT_COMMAND_CLEAR;
+	if (moderates && !canModerate) {
+		AppendNote(QTStr("DROBS.Chat.Mod.Reconnect"));
+		return true;
+	}
+	switch (kind) {
+	case OBS_CHAT_COMMAND_NONE:
+		return false;
+	case OBS_CHAT_COMMAND_RAID:
+		StartRaid(name);
+		break;
+	case OBS_CHAT_COMMAND_CANCEL_RAID:
+		CancelRaid();
+		break;
+	case OBS_CHAT_COMMAND_BAN:
+		LookUpUser(name, [this, seconds, reason](const QString &id, const QString &display) {
+			BanUser(id, display, seconds, reason);
+		});
+		break;
+	case OBS_CHAT_COMMAND_UNBAN:
+		LookUpUser(name, [this](const QString &id, const QString &display) { UnbanUser(id, display); });
+		break;
+	case OBS_CHAT_COMMAND_CLEAR:
+		ClearChat();
+		break;
+	case OBS_CHAT_COMMAND_USAGE:
+		AppendNote(QTStr("DROBS.Chat.Command.Usage").arg(name));
+		break;
+	default:
+		AppendNote(QTStr("DROBS.Chat.Command.Unknown").arg(name));
+		break;
+	}
+	return true;
+}
+
+/* `done` only for a user Twitch knows, and still on the same channel. */
+void ChatDock::LookUpUser(const QString &login, const std::function<void(const QString &id, const QString &name)> &done)
+{
+	const QString room = roomId;
+	Helix("GET", "https://api.twitch.tv/helix/users?login=" + Encoded(login), QByteArray(),
+	      [this, room, login, done](int httpStatus, const QByteArray &body) {
+		      if (room != roomId) {
+			      return;
+		      }
+		      char *id = nullptr, *display = nullptr;
+		      if (httpStatus != 200) {
+			      ShowHelixError(httpStatus, body);
+		      } else if (obs_chat_user(body.constData(), &id, &display)) {
+			      const QString found = Take(id), name = Take(display);
+			      done(found, name.isEmpty() ? login : name);
+		      } else {
+			      AppendNote(QTStr("DROBS.Chat.Command.NoUser").arg(login));
+		      }
+	      });
+}
+
+QWidget *ChatDock::MakeRaidBar(QWidget *parent)
+{
+	auto *bar = new QWidget(parent);
+	bar->setObjectName("drobsRaidBar");
+	bar->setAttribute(Qt::WA_StyledBackground, true);
+	bar->setStyleSheet("#drobsRaidBar { background: rgba(249, 115, 22, 60); border-radius: 6px; }");
+	auto *row = new QHBoxLayout(bar);
+	row->setContentsMargins(8, 4, 6, 4);
+	raidLabel = new QLabel(bar);
+	raidLabel->setWordWrap(true);
+	raidLabel->setTextFormat(Qt::PlainText);
+	auto *cancel = new QPushButton(QTStr("DROBS.Chat.Raid.Cancel"), bar);
+	row->addWidget(raidLabel, 1);
+	row->addWidget(cancel);
+	connect(cancel, &QPushButton::clicked, this, &ChatDock::CancelRaid);
+	raidTimer = new QTimer(this);
+	raidTimer->setInterval(1000);
+	connect(raidTimer, &QTimer::timeout, this, &ChatDock::UpdateRaidBar);
+	bar->hide();
+	return bar;
+}
+
+void ChatDock::AskForRaid()
+{
+	bool ok = false;
+	const QString typed = QInputDialog::getText(this, QTStr("DROBS.Chat.Raid.Start"),
+						    QTStr("DROBS.Chat.Raid.Prompt"), QLineEdit::Normal, QString(), &ok);
+	if (ok && !typed.trimmed().isEmpty()) {
+		RunCommand("/raid " + typed.trimmed());
+	}
+}
+
+void ChatDock::StartRaid(const QString &login)
+{
+	if (!OwnChannel()) {
+		AppendNote(QTStr("DROBS.Chat.Raid.OwnOnly"));
+		return;
+	}
+	if (!canRaid) {
+		AppendNote(QTStr("DROBS.Chat.Raid.Reconnect"));
+		return;
+	}
+	LookUpUser(login, [this](const QString &id, const QString &name) {
+		const QString room = roomId;
+		Helix("POST",
+		      QString("https://api.twitch.tv/helix/raids?from_broadcaster_id=%1&to_broadcaster_id=%2")
+			      .arg(Encoded(room), Encoded(id)),
+		      QByteArray(), [this, room, name](int httpStatus, const QByteArray &body) {
+			      if (httpStatus != 200) {
+				      ShowHelixError(httpStatus, body);
+				      return;
+			      }
+			      if (room != roomId) {
+				      return;
+			      }
+			      raidTarget = name;
+			      raidEnds = QDateTime::currentSecsSinceEpoch() + kRaidSeconds;
+			      raidBar->show();
+			      raidTimer->start();
+			      UpdateRaidBar();
+		      });
+	});
+}
+
+void ChatDock::UpdateRaidBar()
+{
+	const qint64 left = raidEnds - QDateTime::currentSecsSinceEpoch();
+	if (left > 0) {
+		raidLabel->setText(QTStr("DROBS.Chat.Raid.Countdown").arg(raidTarget).arg(left));
+		return;
+	}
+	AppendNote(QTStr("DROBS.Chat.Raid.Done").arg(raidTarget));
+	EndRaidBar();
+}
+
+void ChatDock::EndRaidBar()
+{
+	raidTimer->stop();
+	raidBar->hide();
+}
+
+void ChatDock::CancelRaid()
+{
+	if (!OwnChannel()) {
+		AppendNote(QTStr("DROBS.Chat.Raid.OwnOnly"));
+		return;
+	}
+	Helix("DELETE", "https://api.twitch.tv/helix/raids?broadcaster_id=" + Encoded(roomId), QByteArray(),
+	      [this](int httpStatus, const QByteArray &body) {
+		      if (httpStatus != 204) {
+			      ShowHelixError(httpStatus, body);
+			      return;
+		      }
+		      EndRaidBar();
+		      AppendNote(QTStr("DROBS.Chat.Raid.Canceled"));
+	      });
+}
+
+QString ChatDock::ModerationUrl(const char *path) const
+{
+	return QString("https://api.twitch.tv/helix/moderation/%1?broadcaster_id=%2&moderator_id=%3")
+		.arg(QString::fromUtf8(path), Encoded(roomId), Encoded(twitchUserId));
+}
+
+/* `seconds` 0 bans for good. Chat then removes the person's lines. */
+void ChatDock::BanUser(const QString &userId, const QString &name, uint32_t seconds, const QString &reason)
+{
+	const QString body = Take(obs_chat_ban_body(userId.toUtf8().constData(), seconds, reason.toUtf8().constData()));
+	if (body.isEmpty()) {
+		return;
+	}
+	Helix("POST", ModerationUrl("bans"), body.toUtf8(),
+	      [this, name, seconds](int httpStatus, const QByteArray &answer) {
+		      if (httpStatus != 200) {
+			      ShowHelixError(httpStatus, answer);
+		      } else if (seconds) {
+			      AppendNote(QTStr("DROBS.Chat.Mod.TimedOut").arg(name).arg(seconds));
+		      } else {
+			      AppendNote(QTStr("DROBS.Chat.Mod.Banned").arg(name));
+		      }
+	      });
+}
+
+void ChatDock::UnbanUser(const QString &userId, const QString &name)
+{
+	Helix("DELETE", ModerationUrl("bans") + "&user_id=" + Encoded(userId), QByteArray(),
+	      [this, name](int httpStatus, const QByteArray &body) {
+		      if (httpStatus == 204) {
+			      AppendNote(QTStr("DROBS.Chat.Mod.Unbanned").arg(name));
+		      } else {
+			      ShowHelixError(httpStatus, body);
+		      }
+	      });
+}
+
+void ChatDock::DeleteMessage(const QString &messageId)
+{
+	/* Without an id, Twitch would clear the whole chat. */
+	if (messageId.isEmpty()) {
+		return;
+	}
+	Helix("DELETE", ModerationUrl("chat") + "&message_id=" + Encoded(messageId), QByteArray(),
+	      [this](int httpStatus, const QByteArray &body) {
+		      if (httpStatus != 204) {
+			      ShowHelixError(httpStatus, body);
+		      }
+	      });
+}
+
+void ChatDock::ClearChat()
+{
+	Helix("DELETE", ModerationUrl("chat"), QByteArray(), [this](int httpStatus, const QByteArray &body) {
+		if (httpStatus != 204) {
+			ShowHelixError(httpStatus, body);
+		}
+	});
+}
+
+/* A right-clicked Twitch message: delete it, time its writer out, ban or
+ * unban them. Twitch refuses (and says so) where the user is no moderator. */
+void ChatDock::AddModerationActions(QMenu &menu, int number)
+{
+	const auto found =
+		std::find_if(lines.begin(), lines.end(), [number](const Line &l) { return l.number == number; });
+	if (found == lines.end() || found->platform != "twitch" || found->userId.isEmpty() || accessToken.isEmpty()) {
+		return;
+	}
+	const QString id = found->id, userId = found->userId, name = found->display;
+	menu.addSeparator();
+	menu.addAction(name)->setEnabled(false);
+	if (!canModerate) {
+		menu.addAction(QTStr("DROBS.Chat.Mod.ReconnectAction"), this, &ChatDock::ReconnectTwitch);
+		return;
+	}
+	if (!id.isEmpty()) {
+		menu.addAction(QTStr("DROBS.Chat.Mod.Delete"), this, [this, id]() { DeleteMessage(id); });
+	}
+	/* Not yourself or the broadcaster: Twitch allows neither. */
+	if (userId == twitchUserId || userId == roomId) {
+		return;
+	}
+	QMenu *timeouts = menu.addMenu(QTStr("DROBS.Chat.Mod.Timeout"));
+	for (const auto &[text, seconds] : kTimeouts) {
+		timeouts->addAction(QTStr(text), this,
+				    [this, userId, name, time = seconds]() { BanUser(userId, name, time, QString()); });
+	}
+	menu.addAction(QTStr("DROBS.Chat.Mod.Ban").arg(name), this, [this, userId, name]() {
+		if (OBSMessageBox::question(this, QTStr("DROBS.Chat.Mod.Ban").arg(name),
+					    QTStr("DROBS.Chat.Mod.BanAsk").arg(name.toHtmlEscaped())) ==
+		    QMessageBox::Yes) {
+			BanUser(userId, name, 0, QString());
+		}
+	});
+	menu.addAction(QTStr("DROBS.Chat.Mod.Unban"), this, [this, userId, name]() { UnbanUser(userId, name); });
 }

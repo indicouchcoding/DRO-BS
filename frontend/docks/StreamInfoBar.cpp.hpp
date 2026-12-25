@@ -8,6 +8,9 @@ namespace {
 constexpr int kStreamInfoRefreshMs = 60 * 1000;
 constexpr int kCategorySearchDelayMs = 350;
 constexpr int kCategoryIdRole = Qt::UserRole + 1;
+/* Twitch's box art is 3:4. */
+constexpr QSize kBoxArtSize(45, 60);
+constexpr int kCategoryListHeight = 340;
 
 QString TakeChatString(char *s)
 {
@@ -177,7 +180,8 @@ StreamInfoDialog::StreamInfoDialog(QWidget *parent, StreamInfoBar::Request reque
 	: QDialog(parent),
 	  request(std::move(request_)),
 	  broadcasterId(id),
-	  chosenCategoryId(categoryId)
+	  chosenCategoryId(categoryId),
+	  chosenCategory(category)
 {
 	setWindowTitle(QTStr("DROBS.StreamInfo.Edit"));
 	setMinimumWidth(420);
@@ -194,7 +198,9 @@ StreamInfoDialog::StreamInfoDialog(QWidget *parent, StreamInfoBar::Request reque
 	layout->addLayout(form);
 
 	results = new QListWidget(this);
-	results->setMaximumHeight(150);
+	results->setFixedHeight(kCategoryListHeight);
+	results->setIconSize(kBoxArtSize);
+	results->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
 	results->hide();
 	layout->addWidget(results);
 
@@ -209,6 +215,7 @@ StreamInfoDialog::StreamInfoDialog(QWidget *parent, StreamInfoBar::Request reque
 	connect(buttons, &QDialogButtonBox::accepted, this, [this]() { Save(); });
 	connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
 
+	images = new QNetworkAccessManager(this);
 	searchTimer = new QTimer(this);
 	searchTimer->setSingleShot(true);
 	searchTimer->setInterval(kCategorySearchDelayMs);
@@ -216,8 +223,11 @@ StreamInfoDialog::StreamInfoDialog(QWidget *parent, StreamInfoBar::Request reque
 	connect(categoryEdit, &QLineEdit::textEdited, this, [this]() { searchTimer->start(); });
 	connect(results, &QListWidget::itemClicked, this, [this](QListWidgetItem *item) {
 		chosenCategoryId = item->data(kCategoryIdRole).toString();
+		chosenCategory = item->text();
 		categoryEdit->setText(item->text());
 		results->hide();
+		error->hide();
+		adjustSize();
 	});
 }
 
@@ -229,7 +239,7 @@ void StreamInfoDialog::Search()
 		results->hide();
 		return;
 	}
-	const QString url = "https://api.twitch.tv/helix/search/categories?first=8&query=" +
+	const QString url = "https://api.twitch.tv/helix/search/categories?first=20&query=" +
 			    QString::fromUtf8(QUrl::toPercentEncoding(query));
 	QPointer<StreamInfoDialog> self(this);
 	request("GET", url, QByteArray(), [self, asked](int httpStatus, const QByteArray &body) {
@@ -243,18 +253,43 @@ void StreamInfoDialog::Search()
 void StreamInfoDialog::ShowResults(const QByteArray &body)
 {
 	results->clear();
+	/* Rows keep their height while the pictures load. */
+	QPixmap blank(kBoxArtSize);
+	blank.fill(Qt::transparent);
 	const QString listing = TakeChatString(obs_chat_categories(body.constData()));
 	const QStringList lines = listing.split('\n', Qt::SkipEmptyParts);
 	for (const QString &line : lines) {
 		const QStringList parts = line.split('\t');
-		auto *item = new QListWidgetItem(parts.value(1), results);
+		auto *item = new QListWidgetItem(QIcon(blank), parts.value(1), results);
 		item->setData(kCategoryIdRole, parts.value(0));
+		if (!parts.value(2).isEmpty()) {
+			LoadBoxArt(results->row(item), parts.value(2), searchGeneration);
+		}
 	}
 	results->setVisible(results->count() > 0);
+	adjustSize();
+}
+
+void StreamInfoDialog::LoadBoxArt(int row, const QString &url, int asked)
+{
+	QNetworkReply *reply = images->get(QNetworkRequest(QUrl(url)));
+	connect(reply, &QNetworkReply::finished, this, [this, reply, row, asked]() {
+		reply->deleteLater();
+		QListWidgetItem *item = asked == searchGeneration ? results->item(row) : nullptr;
+		QPixmap art;
+		if (item && reply->error() == QNetworkReply::NoError && art.loadFromData(reply->readAll())) {
+			item->setIcon(QIcon(art));
+		}
+	});
 }
 
 void StreamInfoDialog::Save()
 {
+	if (categoryEdit->text().trimmed() != chosenCategory) {
+		error->setText(QTStr("DROBS.StreamInfo.PickCategory"));
+		error->show();
+		return;
+	}
 	char *built = obs_chat_channel_update_body(titleEdit->text().toUtf8().constData(),
 						   chosenCategoryId.toUtf8().constData());
 	const QString body = TakeChatString(built);

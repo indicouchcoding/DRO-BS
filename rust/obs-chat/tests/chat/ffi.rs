@@ -528,3 +528,54 @@ fn kick_through_c() {
         assert!(value.is_null());
     }
 }
+
+#[test]
+fn moderation_through_c() {
+    use obs_chat::ffi::{
+        OBS_CHAT_COMMAND_BAN, OBS_CHAT_COMMAND_NONE, OBS_CHAT_COMMAND_RAID, obs_chat_ban_body,
+        obs_chat_command, obs_chat_helix_error, obs_chat_user,
+    };
+    let timeout = CString::new("/timeout Bad 5m rude").unwrap();
+    let raid = CString::new("/raid pal").unwrap();
+    let chat = CString::new("hi").unwrap();
+    let user = CString::new(r#"{"data":[{"id":"42","display_name":"Pal"}]}"#).unwrap();
+    let error = CString::new(r#"{"message":"no"}"#).unwrap();
+    let id = CString::new("42").unwrap();
+    // SAFETY: live C strings and out-pointers; every string is freed once.
+    unsafe {
+        let (mut who, mut reason) = (std::ptr::null_mut(), std::ptr::null_mut());
+        let mut seconds = 0u32;
+        let mut run = |t: &CString| {
+            let kind = obs_chat_command(t.as_ptr(), &mut who, &mut reason, &mut seconds);
+            let got = (kind, s(who), s(reason), seconds);
+            obs_chat_string_free(who);
+            obs_chat_string_free(reason);
+            got
+        };
+        assert_eq!(
+            run(&timeout),
+            (OBS_CHAT_COMMAND_BAN, "bad".into(), "rude".into(), 300)
+        );
+        assert_eq!(
+            run(&raid),
+            (OBS_CHAT_COMMAND_RAID, "pal".into(), String::new(), 0)
+        );
+        assert_eq!(run(&chat).0, OBS_CHAT_COMMAND_NONE);
+
+        let body = obs_chat_ban_body(id.as_ptr(), 60, std::ptr::null());
+        assert_eq!(s(body), r#"{"data":{"duration":60,"user_id":"42"}}"#);
+        obs_chat_string_free(body);
+        assert!(obs_chat_ban_body(std::ptr::null(), 0, std::ptr::null()).is_null());
+
+        let mut found = std::ptr::null_mut();
+        let mut name = std::ptr::null_mut();
+        assert!(obs_chat_user(user.as_ptr(), &mut found, &mut name));
+        assert_eq!((s(found), s(name)), ("42".into(), "Pal".into()));
+        obs_chat_string_free(found);
+        obs_chat_string_free(name);
+        assert!(!obs_chat_user(chat.as_ptr(), &mut found, &mut name));
+        let why = obs_chat_helix_error(error.as_ptr());
+        assert_eq!(s(why), "no");
+        obs_chat_string_free(why);
+    }
+}

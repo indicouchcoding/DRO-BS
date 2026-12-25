@@ -9,6 +9,7 @@ pub mod emotes;
 pub mod eventsub;
 pub mod ffi;
 pub mod kick;
+pub mod moderation;
 pub mod seventv;
 pub mod stream_info;
 pub mod twitch_auth;

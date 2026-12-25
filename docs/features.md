@@ -816,6 +816,21 @@ not get a line.
   added shows a notice with a Reconnect button in the Chat dock, and a pencil
   that can't edit the title stays visible, greyed, with the reason. *All*,
   DROBS.
+- **Chat comes back after the internet drops.** Chat that goes quiet is asked
+  whether it is still there and reconnects within about 40 seconds without an
+  answer; retries are at most 15 seconds apart. *All*, DROBS.
+- **Raids from the Chat dock.** `/raid name` or Raid a channel... in the
+  Twitch button's menu starts a raid, with Twitch's 90-second countdown and
+  Cancel in a bar above the chat. *All*, DROBS.
+- **Moderation from the Chat dock.** Right-click a Twitch message to delete
+  it, or to time out, ban or unban its writer; `/ban`, `/timeout`, `/unban`
+  and `/clear` work too. *All*, DROBS.
+- **Activity is kept.** The feed survives a restart (`activity.json`), shows an
+  icon for each kind, and entries can be removed one by one or all at once.
+  *All*, DROBS.
+- **Box art in the category search.** Results show Twitch's box art, and a
+  typed category must be picked from the list, so the title never saves with
+  the old category by accident. *All*, DROBS.
 - **Smaller browser source.** The browser source ships Chromium's English
   locale pack only, not all 55 (about 48 MB less to download and install).
   Chromium uses English for its own strings in any language, which only
