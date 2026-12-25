@@ -225,8 +225,8 @@ void ActivityDock::Load()
 		const QJsonObject root = QJsonDocument::fromJson(file.readAll()).object();
 		followsSeen = root["followsSeen"].toInteger();
 		const QJsonArray events = root["events"].toArray();
-		for (const QJsonValue &value : events) {
-			const QJsonObject event = value.toObject();
+		for (qsizetype i = 0; i < events.size(); i++) {
+			const QJsonObject event = events.at(i).toObject();
 			const int kind = event["kind"].toInt(-1);
 			const qint64 at = event["at"].toInteger();
 			if (kind >= 0 && kind < static_cast<int>(kIcons.size()) && at > 0) {
