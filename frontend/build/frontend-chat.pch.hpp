@@ -8,12 +8,35 @@
 /* docks/ActivityDock.cpp */
 #include "frontend/docks/ActivityDock.hpp"
 
-#include <QHeaderView>
+#include <OBSApp.hpp>
+#include <widgets/OBSBasic.hpp>
+
+#include <qt-wrappers.hpp>
+#include <util/util.hpp>
+
+#include <QClipboard>
 #include <QDate>
 #include <QDateTime>
+#include <QFile>
+#include <QGuiApplication>
+#include <QHeaderView>
+#include <QIcon>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLabel>
+#include <QMenu>
+#include <QMessageBox>
+#include <QSaveFile>
 #include <QTime>
+#include <QTimer>
+#include <QToolButton>
 #include <QTreeWidget>
 #include <QVBoxLayout>
+
+#include <algorithm>
+#include <array>
+#include <cstdlib>
 
 /* docks/ChatDock.cpp */
 #include "frontend/docks/ChatDock.hpp"
@@ -30,6 +53,7 @@
 
 #include <QBuffer>
 #include <QColor>
+#include <QContextMenuEvent>
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QHBoxLayout>
@@ -54,6 +78,7 @@
 #include <QRandomGenerator>
 #include <QScrollBar>
 #include <QSslSocket>
+#include <QTextBlock>
 #include <QTextDocument>
 #include <QTimer>
 #include <QToolButton>
@@ -64,6 +89,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -104,6 +130,10 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
+#include <QPixmap>
 #include <QPointer>
 #include <QTimer>
 #include <QToolButton>

@@ -7,6 +7,8 @@
  * parsed by rust/obs-chat. The channel is a user setting (DROBS/ChatChannel)
  * and reconnects on start. */
 
+#include "frontend/docks/ActivityDock.hpp"
+
 #include <QDockWidget>
 #include <QHash>
 #include <QImage>
@@ -52,8 +54,13 @@ public:
 	/* An image already downloaded (first frame), or a null image. */
 	QImage CachedImage(const QUrl &url) const { return images.value(url.toString()); }
 
+	/* Adds a line's own items to its right-click menu; the line is known by
+	 * the number set as its block's state. */
+	std::function<void(QMenu &menu, int line)> extendMenu;
+
 protected:
 	QVariant loadResource(int type, const QUrl &url) override;
+	void contextMenuEvent(QContextMenuEvent *event) override;
 
 private:
 	QNetworkAccessManager *network = nullptr;
@@ -80,12 +87,13 @@ signals:
 	/* A sub, gift, raid or cheer: who, and what they did, for the
 	 * Activity dock ("raided with 38 viewers"). */
 	/* `at`: when it happened (seconds since 1970), or 0 for now. */
-	void Activity(const QString &who, const QString &what, qint64 at = 0);
+	void Activity(ActivityKind kind, const QString &who, const QString &what, qint64 at = 0);
 
 private:
 	/* A chat line in parts, so a chatter's name and 7TV badge can be
 	 * drawn again when their 7TV cosmetics arrive. */
 	struct Line {
+		int number = -1; /* finds the line under a right click */
 		QString id;
 		QString login;
 		QString userId;
@@ -110,8 +118,14 @@ private:
 	bool wanted = false;
 	bool useTls = true;
 	int retrySeconds = 2;
+	/* A dropped internet connection says nothing: after a quiet spell the
+	 * dock asks Twitch, and reconnects without an answer. */
+	QTimer *chatWatchdog = nullptr;
+	bool chatAsked = false;
+	bool chatLost = false;
 
 	std::deque<Line> lines;
+	int nextLine = 0;
 
 	/* 7TV, BetterTTV and FrankerFaceZ emotes and Twitch badge art. */
 	obs_chat_catalog *catalog = nullptr;
@@ -150,6 +164,16 @@ private:
 	bool twitchChecked = false;
 	bool hasEveryScope = false;
 	QWidget *reconnectNotice = nullptr;
+	/* Raids (channel:manage:raids) and moderation (moderator:manage:
+	 * banned_users and chat_messages). Twitch counts a raid down for 90
+	 * seconds, then sends the viewers; the bar shows that and cancels. */
+	bool canRaid = false;
+	bool canModerate = false;
+	QWidget *raidBar = nullptr;
+	QLabel *raidLabel = nullptr;
+	QTimer *raidTimer = nullptr;
+	QString raidTarget;
+	qint64 raidEnds = 0;
 	/* New followers into Activity (moderator:read:followers), polled. */
 	bool canReadFollows = false;
 	QTimer *followTimer = nullptr;
@@ -207,6 +231,24 @@ private:
 	void ReconnectTwitch();
 	QWidget *MakeReconnectNotice(QWidget *parent);
 	void UpdateReconnectNotice();
+	using HelixDone = std::function<void(int httpStatus, const QByteArray &body)>;
+	bool OwnChannel() const;
+	/* Runs a typed "/command"; false for plain chat. */
+	bool RunCommand(const QString &typed);
+	void LookUpUser(const QString &login, const std::function<void(const QString &id, const QString &name)> &done);
+	QWidget *MakeRaidBar(QWidget *parent);
+	void AskForRaid();
+	void StartRaid(const QString &login);
+	void CancelRaid();
+	void UpdateRaidBar();
+	void EndRaidBar();
+	QString ModerationUrl(const char *path) const;
+	void BanUser(const QString &userId, const QString &name, uint32_t seconds, const QString &reason);
+	void UnbanUser(const QString &userId, const QString &name);
+	void DeleteMessage(const QString &messageId);
+	void ClearChat();
+	void AddModerationActions(QMenu &menu, int number);
+	void ShowHelixError(int httpStatus, const QByteArray &body);
 	void PollFollows();
 	void FollowsArrived(int httpStatus, const QByteArray &body);
 	void UpdateEventSub(const QString &room);
@@ -246,6 +288,7 @@ private:
 	void OnReadyRead();
 	void OnSocketGone();
 	void ScheduleRetry();
+	void ChatQuiet();
 	void SetStatus(const QString &text, bool error = false);
 	/* The channel row shows only while no channel is read. */
 	void UpdateChannelUi();

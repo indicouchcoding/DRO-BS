@@ -1026,7 +1026,7 @@ pub unsafe extern "C" fn obs_chat_stream_live(
     true
 }
 
-/// A `GET /search/categories` answer as `id\tname\n` lines. Free with
+/// A `GET /search/categories` answer as `id\tname\tbox art URL\n` lines. Free with
 /// `obs_chat_string_free`.
 ///
 /// # Safety
@@ -1036,8 +1036,11 @@ pub unsafe extern "C" fn obs_chat_categories(json: *const c_char) -> *mut c_char
     // SAFETY: the caller's contract.
     let found = crate::stream_info::parse_categories(unsafe { text(json) }.unwrap_or(""));
     let mut out = String::new();
-    for (id, name) in found {
-        out.push_str(&format!("{id}\t{}\n", name.replace(['\t', '\n'], " ")));
+    for (id, name, art) in found {
+        out.push_str(&format!(
+            "{id}\t{}\t{art}\n",
+            name.replace(['\t', '\n'], " ")
+        ));
     }
     owned(out)
 }
@@ -1475,4 +1478,113 @@ pub unsafe extern "C" fn obs_chat_kick_normalize(
         None => unsafe { obs_chat_string_free(v) },
     }
     kind
+}
+
+// ---- Typed commands and moderation ----
+
+pub const OBS_CHAT_COMMAND_NONE: c_int = 0;
+pub const OBS_CHAT_COMMAND_RAID: c_int = 1;
+pub const OBS_CHAT_COMMAND_CANCEL_RAID: c_int = 2;
+pub const OBS_CHAT_COMMAND_BAN: c_int = 3;
+pub const OBS_CHAT_COMMAND_UNBAN: c_int = 4;
+pub const OBS_CHAT_COMMAND_CLEAR: c_int = 5;
+pub const OBS_CHAT_COMMAND_USAGE: c_int = 6;
+pub const OBS_CHAT_COMMAND_UNSUPPORTED: c_int = 7;
+
+/// What the user typed, as an `OBS_CHAT_COMMAND_*`. `*name` gets the
+/// person's login (RAID, BAN, UNBAN) or the command (USAGE, UNSUPPORTED),
+/// `*reason` and `*seconds` (0: for good) a ban's. Free both strings with
+/// `obs_chat_string_free`.
+///
+/// # Safety
+/// `typed` is null or a NUL-terminated string; the out-pointers are null or
+/// writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_chat_command(
+    typed: *const c_char,
+    name: *mut *mut c_char,
+    reason: *mut *mut c_char,
+    seconds: *mut u32,
+) -> c_int {
+    use crate::moderation::Command as C;
+    // SAFETY: the caller's contract.
+    let command = crate::moderation::command(unsafe { text(typed) }.unwrap_or(""));
+    let none = String::new;
+    let (kind, who, why, time) = match command {
+        C::None => (OBS_CHAT_COMMAND_NONE, none(), none(), 0),
+        C::Raid(login) => (OBS_CHAT_COMMAND_RAID, login, none(), 0),
+        C::CancelRaid => (OBS_CHAT_COMMAND_CANCEL_RAID, none(), none(), 0),
+        C::Ban {
+            login,
+            seconds,
+            reason,
+        } => (OBS_CHAT_COMMAND_BAN, login, reason, seconds),
+        C::Unban(login) => (OBS_CHAT_COMMAND_UNBAN, login, none(), 0),
+        C::Clear => (OBS_CHAT_COMMAND_CLEAR, none(), none(), 0),
+        C::Usage(name) => (OBS_CHAT_COMMAND_USAGE, name, none(), 0),
+        C::Unsupported(name) => (OBS_CHAT_COMMAND_UNSUPPORTED, name, none(), 0),
+    };
+    // SAFETY: the caller's contract.
+    unsafe {
+        put(name, &who);
+        put(reason, &why);
+        if let Some(out) = seconds.as_mut() {
+            *out = time;
+        }
+    }
+    kind
+}
+
+/// The `POST /moderation/bans` body (`seconds` 0: for good); NULL for a bad
+/// user id. Free with `obs_chat_string_free`.
+///
+/// # Safety
+/// Both strings are null or NUL-terminated.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_chat_ban_body(
+    user_id: *const c_char,
+    seconds: u32,
+    reason: *const c_char,
+) -> *mut c_char {
+    // SAFETY: the caller's contract.
+    let (id, why) = unsafe { (text(user_id).unwrap_or(""), text(reason).unwrap_or("")) };
+    crate::moderation::ban_body(id, seconds, why).map_or(std::ptr::null_mut(), owned)
+}
+
+/// Reads a `GET /users?login=` answer: the user's id and display name (free
+/// both with `obs_chat_string_free`); false, setting nothing, without one.
+///
+/// # Safety
+/// `json` is null or a NUL-terminated string; the out-pointers are null or
+/// writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_chat_user(
+    json: *const c_char,
+    id: *mut *mut c_char,
+    display: *mut *mut c_char,
+) -> bool {
+    // SAFETY: the caller's contract.
+    let Some((found, name)) = crate::moderation::parse_user(unsafe { text(json) }.unwrap_or(""))
+    else {
+        return false;
+    };
+    // SAFETY: the caller's contract.
+    unsafe {
+        put(id, &found);
+        put(display, &name);
+    }
+    true
+}
+
+/// Why Helix refused, in Twitch's words (maybe empty). Free with
+/// `obs_chat_string_free`.
+///
+/// # Safety
+/// `json` is null or a NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn obs_chat_helix_error(json: *const c_char) -> *mut c_char {
+    // SAFETY: the caller's contract.
+    owned(crate::moderation::helix_error(
+        unsafe { text(json) }.unwrap_or(""),
+    ))
 }

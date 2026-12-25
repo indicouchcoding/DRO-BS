@@ -15,6 +15,7 @@
 class QLabel;
 class QLineEdit;
 class QListWidget;
+class QNetworkAccessManager;
 class QTimer;
 class QToolButton;
 
@@ -69,6 +70,10 @@ private:
 	StreamInfoBar::Request request;
 	QString broadcasterId;
 	QString chosenCategoryId;
+	/* The name that belongs to the id: other text in the box is a search,
+	 * not a choice. */
+	QString chosenCategory;
+	QNetworkAccessManager *images = nullptr;
 	QLineEdit *titleEdit = nullptr;
 	QLineEdit *categoryEdit = nullptr;
 	QListWidget *results = nullptr;
@@ -78,5 +83,7 @@ private:
 
 	void Search();
 	void ShowResults(const QByteArray &body);
+	/* A category's box art as its icon in the list. */
+	void LoadBoxArt(int row, const QString &url, int asked);
 	void Save();
 };

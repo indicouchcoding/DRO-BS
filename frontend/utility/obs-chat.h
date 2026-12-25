@@ -118,8 +118,28 @@ bool obs_chat_channel_info(const char *json, char **title, char **category, char
 /* A GET /streams answer's viewers and start (seconds since 1970); false
  * when offline. */
 bool obs_chat_stream_live(const char *json, uint64_t *viewers, int64_t *started_unix);
-/* A GET /search/categories answer as "id\tname\n" lines. */
+/* A GET /search/categories answer as "id\tname\tbox art URL\n" lines (the
+ * URL may be empty). */
 char *obs_chat_categories(const char *json);
+/* Typed chat commands: Twitch doesn't run them when an app sends them as
+ * chat. *name: the person's login (RAID, BAN, UNBAN) or the command (USAGE,
+ * UNSUPPORTED); *reason and *seconds (0: for good) are a ban's. Free both
+ * strings with obs_chat_string_free. */
+#define OBS_CHAT_COMMAND_NONE 0 /* plain chat */
+#define OBS_CHAT_COMMAND_RAID 1
+#define OBS_CHAT_COMMAND_CANCEL_RAID 2
+#define OBS_CHAT_COMMAND_BAN 3
+#define OBS_CHAT_COMMAND_UNBAN 4
+#define OBS_CHAT_COMMAND_CLEAR 5
+#define OBS_CHAT_COMMAND_USAGE 6 /* no (valid) name or time */
+#define OBS_CHAT_COMMAND_UNSUPPORTED 7
+int obs_chat_command(const char *typed, char **name, char **reason, uint32_t *seconds);
+/* The POST /moderation/bans body; NULL for a bad user id. */
+char *obs_chat_ban_body(const char *user_id, uint32_t seconds, const char *reason);
+/* A GET /users?login= answer's id and display name; false without one. */
+bool obs_chat_user(const char *json, char **id, char **display);
+/* Why Helix refused, in Twitch's words (maybe empty). */
+char *obs_chat_helix_error(const char *json);
 /* The PATCH /channels body; NULL for an empty or too long title. An empty
  * category_id keeps the category. */
 char *obs_chat_channel_update_body(const char *title, const char *category_id);
