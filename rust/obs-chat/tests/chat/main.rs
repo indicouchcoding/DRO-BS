@@ -7,6 +7,7 @@ mod eventsub;
 mod ffi;
 mod irc;
 mod kick;
+mod moderation;
 mod seventv;
 mod stream_info;
 mod twitch;

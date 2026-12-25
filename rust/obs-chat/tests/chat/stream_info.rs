@@ -43,14 +43,21 @@ fn rfc3339_times() {
 
 #[test]
 fn category_search_results() {
-    let json = r#"{"data":[{"id":"509658","name":"Just Chatting","box_art_url":"x"},
-        {"id":"33214","name":"Fortnite"},{"id":"","name":"Broken"}]}"#;
+    let json = r#"{"data":[
+        {"id":"509658","name":"Just Chatting","box_art_url":"https://static-cdn.jtvnw.net/ttv-boxart/509658-52x72.jpg"},
+        {"id":"33214","name":"Fortnite","box_art_url":"https://static-cdn.jtvnw.net/ttv-boxart/33214-{width}x{height}.jpg"},
+        {"id":"1","name":"Odd","box_art_url":"https://evil.example/1-52x72.jpg"},
+        {"id":"2","name":"None"},{"id":"","name":"Broken"}]}"#;
+    let art = |id: &str| format!("https://static-cdn.jtvnw.net/ttv-boxart/{id}-104x144.jpg");
+    let want = [
+        ("509658", "Just Chatting", art("509658")),
+        ("33214", "Fortnite", art("33214")),
+        ("1", "Odd", String::new()),
+        ("2", "None", String::new()),
+    ];
     assert_eq!(
         parse_categories(json),
-        [
-            ("509658".to_owned(), "Just Chatting".to_owned()),
-            ("33214".to_owned(), "Fortnite".to_owned())
-        ]
+        want.map(|(id, name, art)| (id.to_owned(), name.to_owned(), art))
     );
     assert!(parse_categories("{}").is_empty());
 }
